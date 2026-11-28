@@ -370,7 +370,8 @@ func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *tes
 	require.Error(t, err)
 	require.Contains(t, rec.Body.String(), "Grok STT returned 402")
 	require.NotNil(t, upstream.lastReq)
-	require.Empty(t, upstream.lastReq.Header["x-end-user"])
+	require.NotContains(t, upstream.lastReq.Header, "x-end-user")
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 }

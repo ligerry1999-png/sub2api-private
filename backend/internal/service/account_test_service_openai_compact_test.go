@@ -176,7 +176,8 @@ func TestAccountTestService_TestAccountConnection_OpenAICompactAPIKeyUsesNativeR
 	require.Contains(t, upstream.lastReq.Header.Get("x-codex-beta-features"), "remote_compaction_v2")
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String(),
 		"原生 v2 探测不应用 compact_model_mapping")
-	require.Empty(t, upstream.lastReq.Header["x-end-user"])
+	require.NotContains(t, upstream.lastReq.Header, "x-end-user")
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
 	require.Len(t, updateCalls, 1, "compaction output still confirms support without an optional identity")
 	updates := <-updateCalls
 	require.Equal(t, true, updates["openai_compact_supported"])
