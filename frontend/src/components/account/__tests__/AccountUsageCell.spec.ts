@@ -1015,6 +1015,34 @@ describe('AccountUsageCell', () => {
       wrapper.unmount()
     })
 
+    it('does not let an earlier active result replace a newer forced list refresh', async () => {
+      let finishActive!: (result: AccountUsageInfo) => void
+      getUsage.mockReturnValueOnce(new Promise(resolve => { finishActive = resolve }))
+      const account = makeAccount({ id: 8105, platform: 'openai', type: 'oauth' })
+      const requestBatchedUsage = vi.fn()
+      const wrapper = mount(AccountUsageCell, {
+        props: { account, batchedUsage: snapshot(), requestBatchedUsage },
+        global: { stubs }
+      })
+      await flushPromises()
+      const previousEvents = wrapper.emitted('usage-loaded')?.length ?? 0
+      await wrapper.get('button').trigger('click')
+      await wrapper.setProps({ manualRefreshToken: 1, batchedUsageLoading: true })
+      expect(requestBatchedUsage).toHaveBeenLastCalledWith(account, { force: true })
+
+      finishActive({ ...snapshot(), seven_day: { utilization: 15, resets_at: null, remaining_seconds: 0 } })
+      await flushPromises()
+      expect(wrapper.emitted('usage-loaded')?.length ?? 0).toBe(previousEvents)
+      expect(wrapper.text()).toContain('7d|100')
+
+      await wrapper.setProps({
+        batchedUsage: { ...snapshot(), seven_day: { utilization: 73, resets_at: null, remaining_seconds: 0 } },
+        batchedUsageLoading: false
+      })
+      expect(wrapper.text()).toContain('7d|73')
+      wrapper.unmount()
+    })
+
     it('shows batch refresh failure alongside the retained snapshot', async () => {
       const wrapper = mount(AccountUsageCell, {
         props: {

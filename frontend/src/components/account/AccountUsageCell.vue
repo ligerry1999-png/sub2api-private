@@ -1706,11 +1706,15 @@ const loadActiveUsage = async () => {
   const accountID = props.account.id
   const generation = ++usageRequestGeneration
   const refreshKey = usageRefreshKey.value
+  const manualRefreshToken = props.manualRefreshToken
+  const isCurrentActiveQuery = () =>
+    isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value &&
+    (!isBatchManaged.value || manualRefreshToken === props.manualRefreshToken)
   activeQueryLoading.value = true
   if (!isBatchManaged.value) loading.value = false
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
-    if (isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value) {
+    if (isCurrentActiveQuery()) {
       if (props.account.platform === 'antigravity' && (result.is_forbidden || result.needs_reauth)) {
         activeQueryError.value = null
         usageInfo.value = result
@@ -1727,7 +1731,7 @@ const loadActiveUsage = async () => {
       _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
     }
   } catch (e: any) {
-    if (isCurrentUsageRequest(accountID, generation)) {
+    if (isCurrentActiveQuery()) {
       activeQueryError.value = t('common.error')
       console.error('Failed to load active usage:', e)
     }
