@@ -2655,13 +2655,14 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 			}
 			incomingArgsSize := argsSize
 			incoming, text := call["args"].(string)
+			priorArgs, _ := priorCall["args"].(string)
 			switch {
 			case call["args"] == nil || (text && strings.TrimSpace(incoming) == ""):
 				call["args"] = priorCall["args"]
 				argsSize = existing.argsSize
-			case text && geminiIncompleteArguments(priorCall["args"]):
+			case text && geminiIncompleteArguments(priorArgs):
 				if existing.args.seen.Len() == 0 {
-					existing.args.next(priorCall["args"].(string))
+					existing.args.next(priorArgs)
 				}
 				existing.args.next(incoming)
 				value := existing.args.seen.String()
