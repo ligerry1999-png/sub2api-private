@@ -517,6 +517,12 @@ func (r *usageLogRepository) getModelStatsWithFiltersBySource(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
+	// Legacy account-only model statistics expose account cost in actual_cost.
+	if accountID > 0 && userID == 0 && apiKeyID == 0 {
+		for index := range results {
+			results[index].ActualCost = results[index].AccountCost
+		}
+	}
 	return results, nil
 }
 

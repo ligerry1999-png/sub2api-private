@@ -1563,7 +1563,7 @@ func (s *UsageLogRepoSuite) TestGetModelStatsWithFilters() {
 	s.Require().Len(stats, 2)
 	for _, stat := range stats {
 		if stat.Model == "claude-3-opus" {
-			s.Require().InEpsilon(1.0, stat.ActualCost, 0.0001)
+			s.Require().InEpsilon(0.2, stat.ActualCost, 0.0001)
 			s.Require().InEpsilon(0.2, stat.AccountCost, 0.0001)
 		}
 	}

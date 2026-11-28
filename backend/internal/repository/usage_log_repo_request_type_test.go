@@ -819,6 +819,34 @@ func TestUsageLogRepositoryGetStatsWithFiltersAlwaysReturnsAccountCost(t *testin
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestUsageLogRepositoryAccountOnlyEndpointStatsPreserveAccountCosts(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+	const accountID = int64(42)
+	rows := sqlmock.NewRows([]string{
+		"inbound_grouped", "upstream_grouped", "inbound_endpoint", "upstream_endpoint",
+		"requests", "input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens",
+		"cost", "actual_cost", "account_cost", "avg_duration_ms",
+	}).
+		AddRow(1, 1, nil, nil, 1, 3, 2, 0, 0, 0.5, 1.0, 0.2, 100.0).
+		AddRow(0, 1, "/v1/responses", nil, 1, 3, 2, 0, 0, 0.5, 1.0, 0.2, 100.0).
+		AddRow(1, 0, nil, "/upstream/responses", 1, 3, 2, 0, 0, 0.5, 1.0, 0.2, 100.0).
+		AddRow(0, 0, "/v1/responses", "/upstream/responses", 1, 3, 2, 0, 0, 0.5, 1.0, 0.2, 100.0)
+	mock.ExpectQuery(`(?s)WHERE account_id = \$1.*GROUP BY GROUPING SETS`).
+		WithArgs(accountID).
+		WillReturnRows(rows)
+
+	stats, err := repo.GetStatsWithFilters(t.Context(), usagestats.UsageLogFilters{AccountID: accountID})
+	require.NoError(t, err)
+	require.Equal(t, 1.0, stats.TotalActualCost)
+	for _, grouped := range [][]EndpointStat{stats.Endpoints, stats.UpstreamEndpoints, stats.EndpointPaths} {
+		require.Len(t, grouped, 1)
+		require.Equal(t, 0.2, grouped[0].ActualCost)
+		require.Equal(t, 0.2, grouped[0].AccountCost)
+	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestUsageLogRepositoryGetUserSpendingRanking(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}
@@ -1188,7 +1216,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 
 }
 
-func TestUsageLogRepositoryGetModelStatsAccountFilterKeepsActualCost(t *testing.T) {
+func TestUsageLogRepositoryGetModelStatsAccountFilterReportsAccountCost(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}
 
@@ -1207,12 +1235,12 @@ func TestUsageLogRepositoryGetModelStatsAccountFilterKeepsActualCost(t *testing.
 	results, err := repo.GetModelStatsWithUsageFiltersBySource(context.Background(), start, end, usagestats.UsageLogFilters{AccountID: accountID}, usagestats.ModelSourceRequested)
 	require.NoError(t, err)
 	require.Len(t, results, 1)
-	require.Equal(t, 2.4, results[0].ActualCost)
+	require.Equal(t, 0.9, results[0].ActualCost)
 	require.Equal(t, 0.9, results[0].AccountCost)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUsageLogRepositoryGetEndpointStatsAccountFilterKeepsActualCost(t *testing.T) {
+func TestUsageLogRepositoryGetEndpointStatsAccountFilterReportsAccountCost(t *testing.T) {
 	db, mock := newSQLMock(t)
 	repo := &usageLogRepository{sql: db}
 
@@ -1228,7 +1256,7 @@ func TestUsageLogRepositoryGetEndpointStatsAccountFilterKeepsActualCost(t *testi
 	results, err := repo.GetEndpointStatsWithFilters(context.Background(), start, end, 0, 0, accountID, 0, "", nil, nil, nil)
 	require.NoError(t, err)
 	require.Len(t, results, 1)
-	require.Equal(t, 2.4, results[0].ActualCost)
+	require.Equal(t, 0.9, results[0].ActualCost)
 	require.Equal(t, 0.9, results[0].AccountCost)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -230,12 +230,9 @@ func (r *dashboardAggregationRepository) CleanupAggregates(ctx context.Context, 
 }
 
 // CleanupUsageLogs 删除服务端配置时区内 cutoff 所在自然日零点之前的 usage_logs。
-// 删除前先把分组日汇总的保留下界推进到该零点，被删除的记录不触发日桶失效。
+// 全部删除成功后才推进保留下界，保留失败时仍存在的记录。
 func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, cutoff time.Time) error {
 	cutoff = service.GroupUsageTodayStart(cutoff)
-	if err := expireGroupUsageRollupsBefore(ctx, r.sql, cutoff); err != nil {
-		return err
-	}
 	isPartitioned, err := r.isUsageLogsPartitioned(ctx)
 	if err != nil {
 		return err
@@ -248,6 +245,9 @@ func (r *dashboardAggregationRepository) CleanupUsageLogs(ctx context.Context, c
 	// Remove the expired part of the boundary partition as well, so a retention
 	// window measured in days does not silently round up to a whole month.
 	if err := r.cleanupUsageLogsBatches(ctx, cutoff); err != nil {
+		return err
+	}
+	if err := expireGroupUsageRollupsBefore(ctx, r.sql, cutoff); err != nil {
 		return err
 	}
 	return r.SyncGroupUsageRollups(ctx, service.GroupUsageTodayStart(r.now()))
@@ -590,6 +590,7 @@ func isPostgresLockNotAvailable(err error) bool {
 // DROP 需要父表 ACCESS EXCLUSIVE 锁，排队期间会挡住 usage_logs 写入，因此限定锁等待时长。
 func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string, cutoff time.Time) error {
 	drop := func(q sqlExecutor) error {
+		table := pq.QuoteIdentifier(name)
 		var stateID int
 		// Match the rollup's state-before-usage_logs lock order before queuing
 		// for the parent lock.
@@ -601,7 +602,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", pq.QuoteIdentifier(name))); err != nil {
+		if _, err := q.ExecContext(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", table)); err != nil {
 			var pqErr *pq.Error
 			if errors.As(err, &pqErr) && pqErr.Code == "42P01" {
 				return errUsageLogsPartitionMissing
@@ -610,7 +611,7 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		}
 		var hasRetained bool
 		if err := scanSingleRow(ctx, q,
-			fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE created_at >= $1)", pq.QuoteIdentifier(name)),
+			fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE created_at >= $1)", table),
 			[]any{cutoff.UTC()}, &hasRetained,
 		); err != nil {
 			return err
@@ -618,7 +619,18 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		if hasRetained {
 			return nil
 		}
-		_, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name)))
+		// Dropping a partition skips row-level triggers. Invalidate in the same
+		// transaction so a later failure cannot leave the dropped rows counted.
+		var firstLog sql.NullTime
+		if err := scanSingleRow(ctx, q, fmt.Sprintf("SELECT MIN(created_at) FROM %s", table), nil, &firstLog); err != nil {
+			return err
+		}
+		if firstLog.Valid {
+			if err := invalidateGroupUsageRollupsAt(ctx, q, firstLog.Time); err != nil {
+				return err
+			}
+		}
+		_, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table))
 		return err
 	}
 

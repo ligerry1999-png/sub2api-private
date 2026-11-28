@@ -527,11 +527,11 @@ func publishGroupUsageRollups(ctx context.Context, q sqlExecutor, plan *groupUsa
 }
 
 // expireGroupUsageRollupsBefore 把保留下界推进到 cutoff：早于 cutoff 的 usage_logs 不属于任何可读日桶，
-// 删除它们不触发失效。cutoff 须为服务端配置时区的自然日零点，使边界日桶不包含被删除的记录。
+// 后续对这些历史记录的操作不触发失效。cutoff 须为服务端配置时区的自然日零点。
 func expireGroupUsageRollupsBefore(ctx context.Context, q sqlExecutor, cutoff time.Time) error {
 	// While a deployment changes timezones, the cleaner and builder may
 	// disagree about midnight. Invalidate the partially retained bucket in
-	// the stored timezone before deleting any of its source rows.
+	// the stored timezone when publishing the new floor.
 	const localCutoff = `($1::timestamptz AT TIME ZONE COALESCE(NULLIF(timezone_name, ''), 'UTC'))`
 	const partialBucket = `$1 > expired_before AND ` + localCutoff + `::time <> TIME '00:00'`
 	if _, err := q.ExecContext(ctx, `

@@ -361,7 +361,7 @@ func prepareUsageLogPartitionCostIndexes(ctx context.Context, db migrationConnec
 			continue
 		}
 		if err == nil {
-			if _, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+pq.QuoteIdentifier(leaf.schema)+"."+pq.QuoteIdentifier(indexName)); err != nil {
+			if _, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+pq.QuoteIdentifier(leaf.schema)+"."+pq.QuoteIdentifier(indexName)); err != nil {
 				return err
 			}
 		} else if !errors.Is(err, sql.ErrNoRows) {
@@ -370,6 +370,12 @@ func prepareUsageLogPartitionCostIndexes(ctx context.Context, db migrationConnec
 		query := fmt.Sprintf("CREATE INDEX CONCURRENTLY %s ON %s.%s (api_key_id, created_at) INCLUDE (actual_cost)",
 			pq.QuoteIdentifier(indexName), pq.QuoteIdentifier(leaf.schema), pq.QuoteIdentifier(leaf.name))
 		if _, err := db.ExecContext(ctx, query); err != nil {
+			// Retention may have dropped this leaf after the catalog query.
+			// The parent statement will attach indexes for the current tree.
+			var pgErr *pq.Error
+			if errors.As(err, &pgErr) && pgErr.Code == "42P01" {
+				continue
+			}
 			return err
 		}
 	}

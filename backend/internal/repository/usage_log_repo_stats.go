@@ -811,6 +811,7 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 
 	stats := &UsageStats{}
 	var totalAccountCost float64
+	useAccountCostForEndpoint := filters.AccountID > 0 && filters.UserID == 0 && filters.APIKeyID == 0
 	rows, err := r.sql.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -843,6 +844,10 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		}
 
 		totalTokens := inputTokens + outputTokens + cacheCreationTokens + cacheReads
+		endpointActualCost := actualCost
+		if useAccountCostForEndpoint {
+			endpointActualCost = accountCost
+		}
 
 		switch {
 		case inboundGrouped == 1 && upstreamGrouped == 1:
@@ -859,17 +864,17 @@ func (r *usageLogRepository) GetStatsWithFilters(ctx context.Context, filters Us
 		case inboundGrouped == 0 && upstreamGrouped == 1:
 			stats.Endpoints = append(stats.Endpoints, EndpointStat{
 				Endpoint: inboundEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				Cost: cost, ActualCost: endpointActualCost, AccountCost: accountCost,
 			})
 		case inboundGrouped == 1 && upstreamGrouped == 0:
 			stats.UpstreamEndpoints = append(stats.UpstreamEndpoints, EndpointStat{
 				Endpoint: upstreamEndpoint.String, Requests: requests, TotalTokens: totalTokens,
-				Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				Cost: cost, ActualCost: endpointActualCost, AccountCost: accountCost,
 			})
 		case inboundGrouped == 0 && upstreamGrouped == 0:
 			stats.EndpointPaths = append(stats.EndpointPaths, EndpointStat{
 				Endpoint: inboundEndpoint.String + " -> " + upstreamEndpoint.String,
-				Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: actualCost, AccountCost: accountCost,
+				Requests: requests, TotalTokens: totalTokens, Cost: cost, ActualCost: endpointActualCost, AccountCost: accountCost,
 			})
 		}
 	}
@@ -958,10 +963,14 @@ func (r *usageLogRepository) getEndpointStatsByColumnWithFilters(ctx context.Con
 	}()
 
 	results = make([]EndpointStat, 0)
+	useAccountCost := accountID > 0 && userID == 0 && apiKeyID == 0
 	for rows.Next() {
 		var row EndpointStat
 		if err := rows.Scan(&row.Endpoint, &row.Requests, &row.TotalTokens, &row.Cost, &row.ActualCost, &row.AccountCost); err != nil {
 			return nil, err
+		}
+		if useAccountCost {
+			row.ActualCost = row.AccountCost
 		}
 		results = append(results, row)
 	}
@@ -1152,16 +1161,6 @@ func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID
 	if upstreamEndpointErr != nil {
 		logger.LegacyPrintf("repository.usage_log", "GetUpstreamEndpointStatsWithFilters failed in GetAccountUsageStats: %v", upstreamEndpointErr)
 		upstreamEndpoints = []EndpointStat{}
-	}
-	// The account details endpoint has always reported account cost in
-	// actual_cost. Keep it consistent with the history in this response.
-	for index := range models {
-		models[index].ActualCost = models[index].AccountCost
-	}
-	for _, stats := range [][]EndpointStat{endpoints, upstreamEndpoints} {
-		for index := range stats {
-			stats[index].ActualCost = stats[index].AccountCost
-		}
 	}
 
 	resp = &AccountUsageStatsResponse{

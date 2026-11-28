@@ -470,7 +470,7 @@ func TestDashboardAggregationRepositoryRecomputeRangeStopsWhenInvalidationFails(
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDeleting(t *testing.T) {
+func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysAfterDeleting(t *testing.T) {
 	setGroupUsageRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := newDashboardAggregationRepositoryWithSQL(db)
@@ -480,9 +480,6 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDel
 	fixedNow := time.Date(2026, 8, 14, 8, 0, 0, 0, time.UTC)
 	repo.clock = func() time.Time { return fixedNow }
 
-	mock.ExpectExec(groupRollupExpireExec).
-		WithArgs(alignedCutoff).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*ORDER BY created_at ASC, id ASC.*DELETE FROM usage_logs`).
@@ -491,6 +488,9 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDel
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*FOR UPDATE.*DELETE FROM usage_logs`).
 		WithArgs(alignedCutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(groupRollupExpireExec).
+		WithArgs(alignedCutoff).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "Asia/Shanghai", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))
@@ -505,9 +505,6 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	fixedNow := time.Date(2026, 9, 29, 8, 0, 0, 0, time.UTC)
 	repo.clock = func() time.Time { return fixedNow }
 
-	mock.ExpectExec(groupRollupExpireExec).
-		WithArgs(cutoff).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(`SELECT c.relname`).
@@ -527,6 +524,12 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM "usage_logs_202604" WHERE created_at >= \$1\)`).
 		WithArgs(cutoff).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	firstLog := time.Date(2026, 4, 2, 2, 0, 0, 0, time.UTC)
+	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202604"`).
+		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(firstLog))
+	mock.ExpectExec(groupRollupInvalidateSQL).
+		WithArgs(firstLog, "UTC").
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202604"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
@@ -552,6 +555,9 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*WHERE created_at < \$1.*WHERE \(tableoid, ctid\) IN`).
 		WithArgs(cutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(groupRollupExpireExec).
+		WithArgs(cutoff).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "UTC", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))
@@ -564,6 +570,11 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsStopsWhenExpireFails(t *t
 	repo := newDashboardAggregationRepositoryWithSQL(db)
 	cutoff := time.Date(2026, 6, 30, 16, 0, 0, 0, time.UTC)
 
+	mock.ExpectQuery(`SELECT EXISTS`).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
+		WithArgs(cutoff, usageLogsCleanupBatchSize).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(groupRollupExpireExec).
 		WithArgs(cutoff).
 		WillReturnError(sql.ErrConnDone)
@@ -573,15 +584,12 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsStopsWhenExpireFails(t *t
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestDashboardAggregationRepositoryCleanupUsageLogsBatchFailureStopsWithoutSync(t *testing.T) {
+func TestDashboardAggregationRepositoryCleanupUsageLogsBatchFailureKeepsRetentionFloor(t *testing.T) {
 	setGroupUsageRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := newDashboardAggregationRepositoryWithSQL(db)
 	cutoff := time.Date(2026, 6, 30, 16, 0, 0, 0, time.UTC)
 
-	mock.ExpectExec(groupRollupExpireExec).
-		WithArgs(cutoff).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
@@ -601,9 +609,6 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsSkipsPartitionWhenDropLoc
 	fixedNow := time.Date(2026, 8, 14, 8, 0, 0, 0, time.UTC)
 	repo.clock = func() time.Time { return fixedNow }
 
-	mock.ExpectExec(groupRollupExpireExec).
-		WithArgs(cutoff).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(`SELECT c.relname`).
@@ -618,6 +623,9 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsSkipsPartitionWhenDropLoc
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
 		WithArgs(cutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 5))
+	mock.ExpectExec(groupRollupExpireExec).
+		WithArgs(cutoff).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "Asia/Shanghai", true)
 
 	require.NoError(t, repo.CleanupUsageLogs(context.Background(), cutoff))
@@ -631,9 +639,6 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionFailureRollsBack
 	cutoff := time.Date(2026, 7, 17, 16, 0, 0, 0, time.UTC)
 	dropErr := errors.New("drop partition failed")
 
-	mock.ExpectExec(groupRollupExpireExec).
-		WithArgs(cutoff).
-		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectQuery(`SELECT c.relname`).
@@ -647,6 +652,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionFailureRollsBack
 	mock.ExpectExec(`LOCK TABLE "usage_logs_202604" IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM "usage_logs_202604"`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT MIN\(created_at\) FROM "usage_logs_202604"`).
+		WillReturnRows(sqlmock.NewRows([]string{"min"}).AddRow(nil))
 	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202604"`).
 		WillReturnError(dropErr)
 	mock.ExpectRollback()

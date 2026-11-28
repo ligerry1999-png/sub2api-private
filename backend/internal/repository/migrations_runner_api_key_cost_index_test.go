@@ -7,6 +7,7 @@ import (
 	"testing/fstest"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
 
@@ -68,17 +69,23 @@ func TestApplyMigrationsFS_APIKeyCostIndexSupportsPartitionedUsageLogs(t *testin
 	mock.ExpectQuery("SELECT child.oid.*FROM pg_partition_tree").
 		WillReturnRows(sqlmock.NewRows([]string{"oid", "nspname", "relname"}).
 			AddRow(101, "public", "usage_logs_202611").
-			AddRow(102, "public", "usage_logs_202612"))
+			AddRow(102, "public", "usage_logs_202612").
+			AddRow(103, "public", "usage_logs_202610"))
 	mock.ExpectQuery("SELECT i.indisvalid").
 		WithArgs(uint32(101), "idx_usage_logs_api_key_created_cost_101").
 		WillReturnRows(sqlmock.NewRows([]string{"indisvalid"}).AddRow(false))
-	mock.ExpectExec(`DROP INDEX CONCURRENTLY "public"\."idx_usage_logs_api_key_created_cost_101"`).
+	mock.ExpectExec(`DROP INDEX CONCURRENTLY IF EXISTS "public"\."idx_usage_logs_api_key_created_cost_101"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`CREATE INDEX CONCURRENTLY "idx_usage_logs_api_key_created_cost_101" ON "public"\."usage_logs_202611"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT i.indisvalid").
 		WithArgs(uint32(102), "idx_usage_logs_api_key_created_cost_102").
 		WillReturnRows(sqlmock.NewRows([]string{"indisvalid"}).AddRow(true))
+	mock.ExpectQuery("SELECT i.indisvalid").
+		WithArgs(uint32(103), "idx_usage_logs_api_key_created_cost_103").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(`CREATE INDEX CONCURRENTLY "idx_usage_logs_api_key_created_cost_103" ON "public"\."usage_logs_202610"`).
+		WillReturnError(&pq.Error{Code: "42P01"})
 	mock.ExpectExec("CREATE INDEX IF NOT EXISTS idx_usage_logs_api_key_created_cost").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
