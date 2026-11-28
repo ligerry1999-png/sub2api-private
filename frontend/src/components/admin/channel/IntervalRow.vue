@@ -25,7 +25,7 @@
             type="number" step="any" min="0" class="input mt-0.5 text-xs" />
         </div>
         <div>
-          <label class="text-xs text-gray-400">{{ t(props.platform === 'openai' ? 'admin.channels.form.cacheWrite30mPrice' : 'admin.channels.form.cacheWrite5mPriceShort') }} <span class="text-gray-300">$/M</span></label>
+          <label class="text-xs text-gray-400">{{ cacheWriteBasePriceLabel }} <span class="text-gray-300">$/M</span></label>
           <input :value="interval.cache_write_price" @input="emitField('cache_write_price', ($event.target as HTMLInputElement).value)"
             type="number" step="any" min="0" class="input mt-0.5 text-xs" />
         </div>
@@ -123,6 +123,12 @@ const emit = defineEmits<{
 }>()
 
 // 检测所有价格字段是否都为空
+const cacheWriteBasePriceLabel = computed(() => {
+  if (props.platform !== 'openai') return t('admin.channels.form.cacheWrite5mPriceShort')
+  const price12h = props.interval.cache_write_12h_price
+  return t(price12h == null || price12h === '' ? 'admin.channels.form.cacheWritePrice' : 'admin.channels.form.cacheWrite30mPrice')
+})
+
 const isEmpty = computed(() => {
   const iv = props.interval
   return (iv.input_price == null || iv.input_price === '') &&

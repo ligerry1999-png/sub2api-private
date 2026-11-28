@@ -118,7 +118,7 @@
                 type="number" step="any" min="0" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.pricePlaceholder')" />
             </div>
             <div>
-              <label class="text-xs text-gray-400">{{ t(props.platform === 'openai' ? 'admin.channels.form.cacheWrite30mPrice' : 'admin.channels.form.cacheWrite5mPrice') }}</label>
+              <label class="text-xs text-gray-400">{{ cacheWriteBasePriceLabel }}</label>
               <input :value="entry.cache_write_price" @input="emitField('cache_write_price', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0" class="input mt-0.5 text-sm" :placeholder="t('admin.channels.form.pricePlaceholder')" />
             </div>
@@ -361,7 +361,16 @@ const reasoningEffortMultiplierError = computed(() =>
   validateReasoningEffortMultipliers(props.entry.reasoning_effort_multipliers, t)
 )
 
+const cacheWriteBasePriceLabel = computed(() => {
+  if (props.platform !== 'openai') return t('admin.channels.form.cacheWrite5mPrice')
+  const price12h = props.entry.cache_write_12h_price
+  return t(price12h == null || price12h === '' ? 'admin.channels.form.cacheWritePrice' : 'admin.channels.form.cacheWrite30mPrice')
+})
+
+const editedDefaultPricingFields = new Set<keyof PricingFormEntry>()
+
 function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: string) {
+  editedDefaultPricingFields.add('reasoning_effort_multipliers')
   const multipliers = { ...props.entry.reasoning_effort_multipliers }
   if (value === '') delete multipliers[effort]
   else multipliers[effort] = value
@@ -372,6 +381,7 @@ function updateReasoningEffortMultiplier(effort: ReasoningEffortLevel, value: st
 }
 
 function emitField(field: keyof PricingFormEntry, value: string) {
+  editedDefaultPricingFields.add(field)
   emit('update', { ...props.entry, [field]: value === '' ? null : value })
 }
 
@@ -423,6 +433,7 @@ function removeInterval(idx: number) {
 let defaultPricingGeneration = 0
 async function onModelsUpdate(newModels: string[]) {
   const generation = ++defaultPricingGeneration
+  editedDefaultPricingFields.clear()
   const oldModels = props.entry.models
   emit('update', { ...props.entry, models: newModels })
 
@@ -443,18 +454,23 @@ async function onModelsUpdate(newModels: string[]) {
     const result = await channelsAPI.getModelDefaultPricing(addedModels[0])
     if (result.found && generation === defaultPricingGeneration) {
       const current = props.entry
+      const tokenPrice = (field: 'input_price' | 'output_price' | 'cache_write_price' |
+        'cache_write_1h_price' | 'cache_write_12h_price' | 'cache_read_price' | 'image_input_price' | 'image_output_price') =>
+        editedDefaultPricingFields.has(field) ? current[field] : current[field] ?? perTokenToMTok(result[field] ?? null)
       emit('update', {
         ...current,
         models: newModels,
-        input_price: current.input_price ?? perTokenToMTok(result.input_price ?? null),
-        output_price: current.output_price ?? perTokenToMTok(result.output_price ?? null),
-        cache_write_price: current.cache_write_price ?? perTokenToMTok(result.cache_write_price ?? null),
-        cache_write_1h_price: current.cache_write_1h_price ?? perTokenToMTok(result.cache_write_1h_price ?? null),
-        cache_write_12h_price: current.cache_write_12h_price ?? perTokenToMTok(result.cache_write_12h_price ?? null),
-        cache_read_price: current.cache_read_price ?? perTokenToMTok(result.cache_read_price ?? null),
-        image_input_price: current.image_input_price ?? perTokenToMTok(result.image_input_price ?? null),
-        image_output_price: current.image_output_price ?? perTokenToMTok(result.image_output_price ?? null),
-        reasoning_effort_multipliers: current.reasoning_effort_multipliers ?? result.reasoning_effort_multipliers ?? null,
+        input_price: tokenPrice('input_price'),
+        output_price: tokenPrice('output_price'),
+        cache_write_price: tokenPrice('cache_write_price'),
+        cache_write_1h_price: tokenPrice('cache_write_1h_price'),
+        cache_write_12h_price: tokenPrice('cache_write_12h_price'),
+        cache_read_price: tokenPrice('cache_read_price'),
+        image_input_price: tokenPrice('image_input_price'),
+        image_output_price: tokenPrice('image_output_price'),
+        reasoning_effort_multipliers: editedDefaultPricingFields.has('reasoning_effort_multipliers')
+          ? current.reasoning_effort_multipliers
+          : current.reasoning_effort_multipliers ?? result.reasoning_effort_multipliers ?? null,
       })
     }
   } catch {

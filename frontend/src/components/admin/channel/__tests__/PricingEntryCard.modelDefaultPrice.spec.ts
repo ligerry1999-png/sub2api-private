@@ -92,6 +92,27 @@ describe('PricingEntryCard default price auto-fill', () => {
     expect(emittedEntries(wrapper).at(-1)).toMatchObject({ cache_write_1h_price: null, cache_write_12h_price: 6 })
   })
 
+  it('preserves a price explicitly cleared while other defaults are loading', async () => {
+    let finish!: (result: Awaited<ReturnType<typeof channelsAPI.getModelDefaultPricing>>) => void
+    getModelDefaultPricing.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = shallowMount(PricingEntryCard, {
+      props: { entry: createEntry(), platform: 'openai' }
+    })
+    wrapper.findComponent({ name: 'ModelTagInput' }).vm.$emit('update:models', ['gpt-6.2-sol'])
+    await wrapper.setProps({ entry: emittedEntries(wrapper).at(-1)! })
+    const label = wrapper.findAll('label').find(label => label.text() === 'admin.channels.form.cacheWrite12hPrice')
+    const input = wrapper.findAll('input').find(input => input.element.parentElement === label?.element.parentElement)!
+    await input.setValue('4')
+    await wrapper.setProps({ entry: emittedEntries(wrapper).at(-1)! })
+    await input.setValue('')
+    await wrapper.setProps({ entry: emittedEntries(wrapper).at(-1)! })
+    finish({ found: true, input_price: 3e-6, cache_write_12h_price: 6e-6 })
+    await flushPromises()
+    expect(emittedEntries(wrapper).at(-1)).toMatchObject({ input_price: 3, cache_write_12h_price: null })
+    expect(wrapper.text()).toContain('admin.channels.form.cacheWritePrice')
+    expect(wrapper.text()).not.toContain('admin.channels.form.cacheWrite30mPrice')
+  })
+
   it('does not overwrite prices when appending a model to an entry that already has one', async () => {
     const entry = createEntry(['claude-opus-4-7'])
     const wrapper = addModels(entry, ['claude-opus-4-7', 'claude-opus-4-8'])
