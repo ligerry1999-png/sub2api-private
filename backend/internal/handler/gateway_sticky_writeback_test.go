@@ -252,10 +252,11 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			name = "streaming"
 		}
 		for _, tt := range []struct {
-			name   string
-			bound  int64
-			cancel bool
-			fail   bool
+			name    string
+			bound   int64
+			cancel  bool
+			fail    bool
+			partial bool
 			// failover makes account 9401 fail with a 500 and account 9499 serve,
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
@@ -282,6 +283,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			{name: "refresh after disconnect", bound: 9401, cancel: true, wantWrites: 1},
 			{name: "different binding", bound: 9499, cancel: true},
 			{name: "forward failed", cancel: true, fail: true},
+			{
+				name: "profit gate metered partial stream", partial: true, profitGate: true,
+				wantWrites: 1, checkFinal: true, wantFinal: 9401,
+			},
 			{
 				name: "rebound during forward", bound: 9401, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 				during: func(c *stickyWritebackCache) { c.accountID = 9499 },
@@ -338,6 +343,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				during: func(c *stickyWritebackCache) { c.accountID = 9401 },
 			},
 		} {
+			if tt.partial && !stream {
+				continue
+			}
 			t.Run(name+"/"+tt.name, func(t *testing.T) {
 				groupID := int64(9400)
 				group := &service.Group{
@@ -379,7 +387,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				responseBody := `{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4.5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 				contentType := "application/json"
 				if stream {
-					responseBody = compatStreamUsagePartialStream + compatStreamUsageCompletion
+					responseBody = compatStreamUsagePartialStream
+					if !tt.partial {
+						responseBody += compatStreamUsageCompletion
+					}
 					contentType = "text/event-stream"
 				}
 				status := http.StatusOK

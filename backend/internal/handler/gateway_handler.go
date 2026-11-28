@@ -1000,6 +1000,20 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				})
 			}
 
+			// A served request can establish or refresh a binding without replacing
+			// an account another request bound in the meantime.
+			bindServedSession := func() {
+				upstreamServedSession = true
+				if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
+					bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+					bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID, nil)
+					cancelBind()
+					if bindErr != nil {
+						reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
+					}
+				}
+			}
+
 			if err != nil {
 				// Beta policy block: return 400 immediately, no failover
 				var betaBlockedErr *service.BetaBlockedError
@@ -1111,8 +1125,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 不会走到这里重复计费。
 				if result != nil {
 					submitForwardUsage(result)
-					// 上游已接受并计量本次会话（流中断），会话槽保持既有语义
-					upstreamServedSession = true
+					bindServedSession()
 				}
 				return
 			}
@@ -1126,26 +1139,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 
-			// 绑定粘性会话（成功转发后绑定/刷新）
-			// - 无现有绑定（首次请求）：创建绑定
-			// - 选中账号与粘性账号一致：刷新 TTL
-			// - 粘性账号因负载/RPM 被跳过、选中了其他账号：不覆盖原绑定，
-			//   下次请求粘性账号恢复后仍可命中
-			// 原子写回仅创建缺失的绑定或刷新当前账号，保留并发请求绑定的其他账号。
-			// 利润门推迟了绑定，写回时以当前分组的实际缓存为准。
-			if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
-				// Forward has completed; finish the bounded write even if the client disconnects.
-				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-				bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID, nil)
-				cancelBind()
-				if bindErr != nil {
-					reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
-				}
-			}
-
+			bindServedSession()
 			submitForwardUsage(result)
-			// 转发成功，会话槽保持既有空闲超时语义
-			upstreamServedSession = true
 			return
 		}
 		if !retryWithFallback {
