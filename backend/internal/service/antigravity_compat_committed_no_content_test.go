@@ -210,6 +210,25 @@ func TestCompleteAntigravityCompatStickyBinding(t *testing.T) {
 		require.Equal(t, int64(5), cache.sessionBindings["sess"])
 	})
 
+	t.Run("empty client disconnect cannot cancel pending cleanup", func(t *testing.T) {
+		for _, failureFirst := range []bool{true, false} {
+			cache := newCache(5)
+			svc := &GatewayService{cache: cache}
+			disconnected := svc.MarkAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5)
+			cache.revision = "other-attempt"
+			other := svc.MarkAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5)
+			result := &ForwardResult{ClientDisconnect: true, Usage: ClaudeUsage{InputTokens: 1}}
+			if failureFirst {
+				require.False(t, svc.CompleteAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5, other, nil, committed))
+				require.True(t, svc.CompleteAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5, disconnected, result, nil))
+			} else {
+				require.False(t, svc.CompleteAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5, disconnected, result, nil))
+				require.True(t, svc.CompleteAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5, other, nil, committed))
+			}
+			require.NotContains(t, cache.sessionBindings, "sess")
+		}
+	})
+
 	t.Run("no session hash is a no-op", func(t *testing.T) {
 		cache := newCache(5)
 		svc := &GatewayService{cache: cache}

@@ -63,7 +63,8 @@ func (s *GatewayService) CompleteAntigravityCompatStickyBinding(ctx context.Cont
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	release := IsAntigravityCompatCommittedNoContent(err)
-	if err != nil && (result == nil || release) {
+	disconnectedBeforeContent := result != nil && result.ClientDisconnect && result.FirstTokenMs == nil
+	if disconnectedBeforeContent || (err != nil && (result == nil || release)) {
 		return s.finishFailedAntigravityCompatStickyAttempt(ctx, groupID, sessionHash, accountID, revision, release)
 	}
 	cache, ok := s.cache.(GatewayStickySessionCompareCache)
