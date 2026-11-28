@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -19,11 +20,12 @@ import (
 // account upgraded or reset upstream otherwise keeps showing old figures for the cache TTL.
 func TestCachedAntigravityUsage_ForceSkipsFreshCache(t *testing.T) {
 	s := &AccountUsageService{cache: NewUsageCache()}
+	account := &Account{ID: 6}
 	resetsAt := time.Now().Add(2 * time.Hour)
 	stored := &UsageInfo{FiveHour: &UsageProgress{ResetsAt: &resetsAt}}
-	s.cache.antigravityCache.Store(int64(6), &antigravityUsageCache{usageInfo: stored, timestamp: time.Now()})
+	s.storeAntigravityUsage(t.Context(), account, &antigravityUsageCache{usageInfo: stored, timestamp: time.Now()})
 
-	usage, ok := s.cachedAntigravityUsage(6, false)
+	usage, ok := s.cachedAntigravityUsage(t.Context(), account, false)
 	if !ok || usage == nil {
 		t.Fatalf("fresh cache should answer a normal query, got ok=%v", ok)
 	}
@@ -33,22 +35,23 @@ func TestCachedAntigravityUsage_ForceSkipsFreshCache(t *testing.T) {
 	if stored.FiveHour.RemainingSeconds != 0 {
 		t.Fatal("recalculating a response must leave the cached observation untouched")
 	}
-	if usage, ok := s.cachedAntigravityUsage(6, true); ok || usage != nil {
+	if usage, ok := s.cachedAntigravityUsage(t.Context(), account, true); ok || usage != nil {
 		t.Fatalf("a forced query must skip the cache")
 	}
 }
 
 func TestAntigravityQuotaCacheKeepsLatestStartedObservation(t *testing.T) {
 	s := &AccountUsageService{cache: NewUsageCache()}
+	account := &Account{ID: 7}
 	now := time.Now()
-	s.cache.storeAntigravityUsage(7, &antigravityUsageCache{
+	s.storeAntigravityUsage(t.Context(), account, &antigravityUsageCache{
 		usageInfo: &UsageInfo{Source: "newer"}, timestamp: now, startedAt: now.Add(-time.Second),
 	})
-	s.cache.storeAntigravityUsage(7, &antigravityUsageCache{
+	s.storeAntigravityUsage(t.Context(), account, &antigravityUsageCache{
 		usageInfo: &UsageInfo{Error: "older request failed"}, timestamp: now, startedAt: now.Add(-time.Minute),
 		degraded: true,
 	})
-	usage, ok := s.cachedAntigravityUsage(7, false)
+	usage, ok := s.cachedAntigravityUsage(t.Context(), account, false)
 	if !ok || usage.Source != "newer" || usage.Error != "" {
 		t.Fatalf("expected the latest observation, got %+v", usage)
 	}
@@ -57,6 +60,7 @@ func TestAntigravityQuotaCacheKeepsLatestStartedObservation(t *testing.T) {
 func TestAntigravityQuotaCacheKeepsSuccessfulObservationThroughTransientFailure(t *testing.T) {
 	for _, failureFirst := range []bool{false, true} {
 		s := &AccountUsageService{cache: NewUsageCache()}
+		account := &Account{ID: 7}
 		now := time.Now()
 		good := &antigravityUsageCache{
 			usageInfo: &UsageInfo{Source: "upstream", FiveHour: &UsageProgress{Utilization: 12}},
@@ -67,13 +71,13 @@ func TestAntigravityQuotaCacheKeepsSuccessfulObservationThroughTransientFailure(
 			timestamp: now, startedAt: now.Add(-time.Second), degraded: true,
 		}
 		if failureFirst {
-			s.cache.storeAntigravityUsage(7, failed)
-			s.cache.storeAntigravityUsage(7, good)
+			s.storeAntigravityUsage(t.Context(), account, failed)
+			s.storeAntigravityUsage(t.Context(), account, good)
 		} else {
-			s.cache.storeAntigravityUsage(7, good)
-			s.cache.storeAntigravityUsage(7, failed)
+			s.storeAntigravityUsage(t.Context(), account, good)
+			s.storeAntigravityUsage(t.Context(), account, failed)
 		}
-		if usage, ok := s.cachedAntigravityUsage(7, false); !ok || usage.FiveHour == nil || usage.Error != "" {
+		if usage, ok := s.cachedAntigravityUsage(t.Context(), account, false); !ok || usage.FiveHour == nil || usage.Error != "" {
 			t.Fatalf("expected the successful observation, got %+v", usage)
 		}
 	}
@@ -95,7 +99,7 @@ func TestAntigravityForcedUnauthorizedReplacesFreshQuota(t *testing.T) {
 		cache: NewUsageCache(), antigravityQuotaFetcher: NewAntigravityQuotaFetcher(nil, &config.Config{}),
 	}
 	now := time.Now()
-	svc.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+	svc.storeAntigravityUsage(t.Context(), account, &antigravityUsageCache{
 		usageInfo: &UsageInfo{FiveHour: &UsageProgress{Utilization: 12}}, timestamp: now, startedAt: now.Add(-time.Second),
 	})
 
@@ -145,7 +149,9 @@ func TestAntigravityOlderSuccessfulProbeCannotRecoverAfterUnauthorized(t *testin
 		ErrorMessage: "token refresh failed",
 		Credentials:  map[string]any{"access_token": "fixture", "project_id": "fixture"},
 	}
-	repo := &usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}}
+	repo := &antigravityUsageErrorRepo{
+		usageErrorAccountRepo: usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}},
+	}
 	svc := &AccountUsageService{
 		accountRepo: repo, cache: NewUsageCache(),
 		antigravityQuotaFetcher: NewAntigravityQuotaFetcher(nil, &config.Config{}),
@@ -187,11 +193,80 @@ func TestAntigravityOlderSuccessfulProbeCannotRecoverAfterUnauthorized(t *testin
 
 func TestCachedAntigravityUsage_ExpiredOrMissing(t *testing.T) {
 	s := &AccountUsageService{cache: NewUsageCache()}
-	if _, ok := s.cachedAntigravityUsage(7, false); ok {
+	account := &Account{ID: 7}
+	if _, ok := s.cachedAntigravityUsage(t.Context(), account, false); ok {
 		t.Fatalf("missing entry must miss")
 	}
-	s.cache.antigravityCache.Store(int64(7), &antigravityUsageCache{usageInfo: &UsageInfo{}, timestamp: time.Now().Add(-time.Hour)})
-	if _, ok := s.cachedAntigravityUsage(7, false); ok {
+	s.storeAntigravityUsage(t.Context(), account, &antigravityUsageCache{usageInfo: &UsageInfo{}, timestamp: time.Now().Add(-time.Hour)})
+	if _, ok := s.cachedAntigravityUsage(t.Context(), account, false); ok {
 		t.Fatalf("expired entry must miss")
+	}
+}
+
+type antigravityUsageErrorRepo struct {
+	usageErrorAccountRepo
+	failRecovery bool
+	onClear      func()
+}
+
+func (r *antigravityUsageErrorRepo) ClearUsageErrorIfUnchanged(ctx context.Context, id int64, message string, revision time.Time) (bool, error) {
+	if r.onClear != nil {
+		r.onClear()
+	}
+	account, err := r.GetByID(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	if account.Status != StatusError || account.ErrorMessage != message || !account.UpdatedAt.Equal(revision) {
+		return false, nil
+	}
+	if r.failRecovery {
+		r.failRecovery = false
+		r.clearCalls++
+		return false, errors.New("temporary write failure")
+	}
+	err = r.ClearError(ctx, id)
+	return err == nil, err
+}
+
+func TestAntigravityCachedQuotaRetriesOnlyTheAcceptedRecovery(t *testing.T) {
+	now := time.Now()
+	account := Account{ID: 7, Status: StatusError, ErrorMessage: "token refresh failed", UpdatedAt: now}
+	for _, newerUnauthorized := range []bool{false, true} {
+		repo := &antigravityUsageErrorRepo{
+			usageErrorAccountRepo: usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}},
+			failRecovery:          true,
+		}
+		svc := &AccountUsageService{cache: NewUsageCache(), accountRepo: repo}
+		repo.onClear = func() {
+			state := svc.cache.antigravityUsageState(account.ID)
+			if state.mu.TryLock() {
+				state.mu.Unlock()
+				t.Fatal("recovery write must be serialized with observation changes")
+			}
+		}
+		good := &antigravityUsageCache{
+			usageInfo: &UsageInfo{FiveHour: &UsageProgress{Utilization: 12}}, timestamp: now, startedAt: now,
+		}
+		require.True(t, svc.storeAntigravityUsage(t.Context(), &account, good))
+		require.Equal(t, 1, repo.clearCalls)
+		if newerUnauthorized {
+			require.True(t, svc.storeAntigravityUsage(t.Context(), &account, &antigravityUsageCache{
+				usageInfo: &UsageInfo{NeedsReauth: true, ErrorCode: errorCodeUnauthenticated},
+				timestamp: now, startedAt: now.Add(time.Second),
+			}))
+		}
+		usage, ok := svc.cachedAntigravityUsage(t.Context(), &account, false)
+		require.True(t, ok)
+		require.Equal(t, newerUnauthorized, usage.NeedsReauth)
+		if newerUnauthorized {
+			require.Equal(t, 1, repo.clearCalls)
+		} else {
+			require.Equal(t, 2, repo.clearCalls)
+			require.Equal(t, 12.0, usage.FiveHour.Utilization)
+			_, ok = svc.cachedAntigravityUsage(t.Context(), &account, false)
+			require.True(t, ok)
+			require.Equal(t, 2, repo.clearCalls)
+		}
 	}
 }

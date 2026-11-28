@@ -1930,22 +1930,38 @@ func (r *accountRepository) syncSchedulerAccountSnapshots(ctx context.Context, a
 }
 
 func (r *accountRepository) ClearError(ctx context.Context, id int64) error {
+	_, err := r.clearAccountError(ctx, id)
+	return err
+}
+
+// ClearUsageErrorIfUnchanged recovers only the error row that a usage
+// request observed. A newer error or account edit supersedes that request.
+func (r *accountRepository) ClearUsageErrorIfUnchanged(ctx context.Context, id int64, expectedMessage string, expectedRevision time.Time) (bool, error) {
+	return r.clearAccountError(ctx, id, dbaccount.StatusEQ(service.StatusError),
+		dbaccount.ErrorMessageEQ(expectedMessage), dbaccount.UpdatedAtEQ(expectedRevision))
+}
+
+func (r *accountRepository) clearAccountError(ctx context.Context, id int64, expected ...dbpredicate.Account) (bool, error) {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.ClearError(ctx, id)
+		return scoped.clearAccountError(ctx, id, expected...)
 	}
-	_, err := r.client.Account.Update().
+	updated, err := r.client.Account.Update().
 		Where(dbaccount.IDEQ(id)).
+		Where(expected...).
 		SetStatus(service.StatusActive).
 		SetErrorMessage("").
 		Save(ctx)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if updated == 0 && len(expected) > 0 {
+		return false, nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue clear error failed: account=%d err=%v", id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
-	return nil
+	return updated > 0, nil
 }
 
 func (r *accountRepository) AddToGroup(ctx context.Context, accountID, groupID int64, priority int) error {

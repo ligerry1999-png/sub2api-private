@@ -119,10 +119,17 @@ type windowStatsCacheKey struct {
 
 // antigravityUsageCache 缓存 Antigravity 额度数据
 type antigravityUsageCache struct {
-	usageInfo *UsageInfo
-	timestamp time.Time
-	startedAt time.Time
-	degraded  bool
+	usageInfo        *UsageInfo
+	timestamp        time.Time
+	startedAt        time.Time
+	degraded         bool
+	recoveryError    string
+	recoveryRevision time.Time
+}
+
+type antigravityUsageState struct {
+	mu          sync.Mutex
+	observation *antigravityUsageCache
 }
 
 const (
@@ -140,7 +147,7 @@ const (
 type UsageCache struct {
 	apiCache          sync.Map           // accountID -> *apiUsageCache
 	windowStatsCache  sync.Map           // windowStatsCacheKey -> *windowStatsCache
-	antigravityCache  sync.Map           // accountID -> *antigravityUsageCache
+	antigravityCache  sync.Map           // accountID -> *antigravityUsageState
 	apiFlight         singleflight.Group // 防止同一账号的并发请求击穿缓存（Anthropic）
 	antigravityFlight singleflight.Group // 防止同一 Antigravity 账号的并发请求击穿缓存
 	openAIProbeCache  sync.Map           // accountID -> time.Time
@@ -1176,17 +1183,24 @@ func (s *AccountUsageService) getGeminiUsage(ctx context.Context, account *Accou
 // cachedAntigravityUsage returns the account's cached usage while it is fresh, unless force is
 // set: a manual refresh (the usage cell's query button, force=true) must reach Google, or an
 // account upgraded or reset upstream keeps showing the old figures for the cache TTL.
-func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool) (*UsageInfo, bool) {
+func (s *AccountUsageService) cachedAntigravityUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, bool) {
 	if force {
 		return nil, false
 	}
-	cached, ok := s.cache.antigravityCache.Load(accountID)
-	if !ok {
+	state := s.cache.antigravityUsageState(account.ID)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	cache := state.observation
+	if cache == nil || cache.usageInfo == nil || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
 		return nil, false
 	}
-	cache, ok := cached.(*antigravityUsageCache)
-	if !ok || cache.usageInfo == nil || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
-		return nil, false
+	// Retry only a failed recovery for the same database revision and the
+	// still-current successful observation.
+	if cache.recoveryError != "" && cache.recoveryError == account.ErrorMessage &&
+		cache.recoveryRevision.Equal(account.UpdatedAt) && canClearUsageAccountError(ctx, account) {
+		if !s.retryAntigravityAccountRecovery(ctx, account) {
+			cache.recoveryError = ""
+		}
 	}
 	usage := *cache.usageInfo
 	if usage.FiveHour != nil {
@@ -1198,27 +1212,52 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 	return &usage, true
 }
 
-func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) bool {
-	for {
-		existing, loaded := c.antigravityCache.LoadOrStore(accountID, entry)
-		if !loaded {
-			return true
+func (c *UsageCache) antigravityUsageState(accountID int64) *antigravityUsageState {
+	state, _ := c.antigravityCache.LoadOrStore(accountID, &antigravityUsageState{})
+	return state.(*antigravityUsageState)
+}
+
+func (s *AccountUsageService) storeAntigravityUsage(ctx context.Context, account *Account, entry *antigravityUsageCache) bool {
+	state := s.cache.antigravityUsageState(account.ID)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if previous := state.observation; previous != nil {
+		if entry.degraded && !previous.degraded && previous.usageInfo != nil &&
+			time.Since(previous.timestamp) < antigravityCacheTTL(previous.usageInfo) {
+			// A forced caller sees its transient failure, and later ordinary
+			// reads can still use the recent successful quota.
+			return false
 		}
-		if previous, ok := existing.(*antigravityUsageCache); ok {
-			if entry.degraded && !previous.degraded && previous.usageInfo != nil &&
-				time.Since(previous.timestamp) < antigravityCacheTTL(previous.usageInfo) {
-				// A forced refresh still reports its failure to the caller. Keep
-				// recent good quota available for later ordinary reads.
-				return false
-			}
-			if (entry.degraded || !previous.degraded) && !previous.startedAt.Before(entry.startedAt) {
-				return false
-			}
-		}
-		if c.antigravityCache.CompareAndSwap(accountID, existing, entry) {
-			return true
+		if (entry.degraded || !previous.degraded) && !previous.startedAt.Before(entry.startedAt) {
+			return false
 		}
 	}
+	// Apply recovery and publish the observation under the same account lock.
+	// An accepted authentication error cannot race a previous recovery write.
+	if entry.usageInfo.Error == "" && entry.usageInfo.ErrorCode == "" && canClearUsageAccountError(ctx, account) {
+		if s.retryAntigravityAccountRecovery(ctx, account) {
+			entry.recoveryError = account.ErrorMessage
+			entry.recoveryRevision = account.UpdatedAt
+		}
+	}
+	state.observation = entry
+	return true
+}
+
+// retryAntigravityAccountRecovery reports whether a failed write should be
+// attempted again while this successful quota observation stays current.
+func (s *AccountUsageService) retryAntigravityAccountRecovery(ctx context.Context, account *Account) bool {
+	repo, ok := s.accountRepo.(interface {
+		ClearUsageErrorIfUnchanged(context.Context, int64, string, time.Time) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	_, err := repo.ClearUsageErrorIfUnchanged(ctx, account.ID, account.ErrorMessage, account.UpdatedAt)
+	if err != nil {
+		log.Printf("[usage] failed to clear recoverable account error for account %d: %v", account.ID, err)
+	}
+	return err != nil
 }
 
 // getAntigravityUsage 获取 Antigravity 账户额度；force 跳过缓存（仍经 singleflight 合并并发请求）。
@@ -1229,7 +1268,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	}
 
 	// 1. 检查缓存
-	if usage, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+	if usage, ok := s.cachedAntigravityUsage(ctx, account, force); ok {
 		return usage, nil
 	}
 
@@ -1237,7 +1276,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	flightKey := fmt.Sprintf("ag-usage:%d:%t", account.ID, force)
 	result, flightErr, _ := s.cache.antigravityFlight.Do(flightKey, func() (any, error) {
 		// 再次检查缓存（等待期间可能已被填充）
-		if usage, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+		if usage, ok := s.cachedAntigravityUsage(ctx, account, force); ok {
 			return usage, nil
 		}
 
@@ -1258,17 +1297,14 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		// a confirmed authentication failure visible to subsequent reads.
 		degraded := err != nil && !usage.NeedsReauth
 		enrichUsageWithAccountError(usage, account)
-		accepted := s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+		accepted := s.storeAntigravityUsage(fetchCtx, account, &antigravityUsageCache{
 			usageInfo: usage,
 			timestamp: time.Now(),
 			startedAt: startedAt,
 			degraded:  degraded,
 		})
-		if accepted && err == nil && usage.Error == "" && usage.ErrorCode == "" {
-			s.tryClearRecoverableAccountError(fetchCtx, account)
-		}
 		if !accepted {
-			if cached, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+			if cached, ok := s.cachedAntigravityUsage(fetchCtx, account, force); ok {
 				return cached, nil
 			}
 		}
@@ -1897,24 +1933,24 @@ func parseTime(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unable to parse time: %s", s)
 }
 
-func (s *AccountUsageService) tryClearRecoverableAccountError(ctx context.Context, account *Account) {
+func canClearUsageAccountError(ctx context.Context, account *Account) bool {
 	// 额度读取不能隐式恢复账户状态或调度。
 	if adminaccess.RestrictedFromContext(ctx) != nil {
-		return
+		return false
 	}
 	if account == nil || account.Status != StatusError {
-		return
+		return false
 	}
 
 	msg := strings.ToLower(strings.TrimSpace(account.ErrorMessage))
-	if msg == "" {
-		return
-	}
+	return strings.Contains(msg, "token refresh failed") ||
+		strings.Contains(msg, "invalid_client") ||
+		strings.Contains(msg, "missing_project_id") ||
+		strings.Contains(msg, "unauthenticated")
+}
 
-	if !strings.Contains(msg, "token refresh failed") &&
-		!strings.Contains(msg, "invalid_client") &&
-		!strings.Contains(msg, "missing_project_id") &&
-		!strings.Contains(msg, "unauthenticated") {
+func (s *AccountUsageService) tryClearRecoverableAccountError(ctx context.Context, account *Account) {
+	if !canClearUsageAccountError(ctx, account) {
 		return
 	}
 

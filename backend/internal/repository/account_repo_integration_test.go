@@ -1454,6 +1454,36 @@ func (s *AccountRepoSuite) TestClearError_SyncSchedulerSnapshotOnRecovery() {
 	s.Require().Equal(service.StatusActive, cacheRecorder.setAccounts[0].Status)
 }
 
+func (s *AccountRepoSuite) TestClearUsageErrorIfUnchangedPreservesNewerRevision() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "antigravity-recovery", Platform: service.PlatformAntigravity,
+		Status: service.StatusError, ErrorMessage: "token refresh failed",
+	})
+	old, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().NoError(s.repo.SetError(s.ctx, old.ID, old.ErrorMessage))
+	current, err := s.repo.GetByID(s.ctx, old.ID)
+	s.Require().NoError(err)
+	s.Require().True(current.UpdatedAt.After(old.UpdatedAt))
+	cacheRecorder := &schedulerCacheRecorder{}
+	s.repo.schedulerCache = cacheRecorder
+
+	applied, err := s.repo.ClearUsageErrorIfUnchanged(s.ctx, old.ID, old.ErrorMessage, old.UpdatedAt)
+	s.Require().NoError(err)
+	s.Require().False(applied)
+	s.Require().Empty(cacheRecorder.setAccounts)
+	got, err := s.repo.GetByID(s.ctx, old.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(service.StatusError, got.Status)
+
+	applied, err = s.repo.ClearUsageErrorIfUnchanged(s.ctx, current.ID, current.ErrorMessage, current.UpdatedAt)
+	s.Require().NoError(err)
+	s.Require().True(applied)
+	s.Require().Len(cacheRecorder.setAccounts, 1)
+	s.Require().Equal(service.StatusActive, cacheRecorder.setAccounts[0].Status)
+	s.Require().Empty(cacheRecorder.setAccounts[0].ErrorMessage)
+}
+
 // --- UpdateSessionWindow ---
 
 func (s *AccountRepoSuite) TestUpdateSessionWindow() {
