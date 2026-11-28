@@ -2,6 +2,7 @@ package requestmodel
 
 import (
 	"bytes"
+	"encoding/json"
 	"hash/maphash"
 	"io"
 	"mime"
@@ -57,7 +58,7 @@ func LooksLikeJSON(body []byte) bool {
 //     isFreeformMember）内只比较精确名字，因为 id 与 ID 在那里是合法的不同键。
 //     字段路径形如 reasoning.effort、messages[1].role。
 //   - multipart（按 Content-Type 声明）：见 multipartConflictingField。
-//   - 声明为 multipart、请求体又以 JSON 开头且解析出了表单 part：除空对象前导行外，
+//   - 声明为 multipart、请求体又以有效 JSON 开头且解析出了表单 part：除空对象前导值外，
 //     两种解读并存，报告 Content-Type。
 //
 // 扫描是一次线性遍历，键名以带随机种子的 64 位哈希判重，CPU 与内存都与请求体
@@ -83,11 +84,15 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 		return field, true
 	}
 	if looksJSON && parts > 0 {
-		firstLine, _, _ := bytes.Cut(bytes.TrimLeft(doc, " \t\r\n"), []byte("\n"))
-		firstLine = bytes.TrimSpace(firstLine)
+		// The preamble can be prose beginning with a brace or bracket.
+		// Check the first complete JSON value before reporting ambiguity.
+		var firstValue json.RawMessage
+		if err := json.NewDecoder(bytes.NewReader(doc)).Decode(&firstValue); err != nil {
+			return "", false
+		}
 		// A standalone empty object in the preamble cannot supply any JSON fields.
-		if n := len(firstLine); n >= 2 && firstLine[0] == '{' && firstLine[n-1] == '}' &&
-			len(bytes.Trim(firstLine[1:n-1], " \t\r")) == 0 {
+		if n := len(firstValue); n >= 2 && firstValue[0] == '{' && firstValue[n-1] == '}' &&
+			len(bytes.TrimSpace(firstValue[1:n-1])) == 0 {
 			return "", false
 		}
 		// 同一请求体既是 JSON 又含 multipart 字段：合成路由、白名单、JSON 与

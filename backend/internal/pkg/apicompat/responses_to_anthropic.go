@@ -230,9 +230,6 @@ type ResponsesEventToAnthropicState struct {
 	HasToolCall              bool
 	toolSearchEmitted        map[string]bool
 	webSearchEmitted         map[string]bool
-	webSearchAwaitingSources map[string]*AnthropicContentBlock
-	deferredWebEvents        []AnthropicStreamEvent
-	deferredWebBytes         int
 
 	// XAIServerSideSearch is set by callers whose upstream is xAI. A
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
@@ -274,48 +271,6 @@ func ResponsesEventToAnthropicEvents(
 	evt *ResponsesStreamEvent,
 	state *ResponsesEventToAnthropicState,
 ) []AnthropicStreamEvent {
-	events := resToAnthConvertEvent(evt, state)
-	if len(state.webSearchAwaitingSources) == 0 {
-		return state.flushDeferredWebEvents(events)
-	}
-	var ready []AnthropicStreamEvent
-	if len(state.deferredWebEvents) == 0 {
-		for i, event := range events {
-			if block := event.ContentBlock; block != nil && state.webSearchAwaitingSources[block.ToolUseID] == block {
-				// Send the tool use immediately. Its result and later blocks
-				// retain their original positions behind it.
-				ready, events = events[:i], events[i:]
-				break
-			}
-		}
-	}
-	// Preserve content block order while waiting for late sources. Long
-	// searches keep streaming after a bounded amount of buffering.
-	for _, event := range events {
-		encoded, err := json.Marshal(event)
-		if err != nil {
-			return append(ready, state.flushDeferredWebEvents(events)...)
-		}
-		state.deferredWebBytes += len(encoded)
-	}
-	if state.deferredWebBytes > 1<<20 || len(state.deferredWebEvents)+len(events) > 512 {
-		return append(ready, state.flushDeferredWebEvents(events)...)
-	}
-	state.deferredWebEvents = append(state.deferredWebEvents, events...)
-	return ready
-}
-
-func (state *ResponsesEventToAnthropicState) flushDeferredWebEvents(events []AnthropicStreamEvent) []AnthropicStreamEvent {
-	if len(state.deferredWebEvents) > 0 {
-		events = append(state.deferredWebEvents, events...)
-	}
-	state.webSearchAwaitingSources = nil
-	state.deferredWebEvents = nil
-	state.deferredWebBytes = 0
-	return events
-}
-
-func resToAnthConvertEvent(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	switch evt.Type {
 	case "response.created":
 		return resToAnthHandleCreated(evt, state)
@@ -384,7 +339,7 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 		AnthropicStreamEvent{Type: "message_stop"},
 	)
 	state.MessageStopSent = true
-	return state.flushDeferredWebEvents(events)
+	return events
 }
 
 // ResponsesAnthropicEventToSSE formats an AnthropicStreamEvent as an SSE line pair.
@@ -714,7 +669,7 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 
 	// Handle web_search_call → synthesize server_tool_use + web_search_tool_result blocks.
 	if evt.Item.Type == "web_search_call" && evt.Item.Status == "completed" {
-		return resToAnthCollectWebSearch(evt.Item, evt.OutputIndex, state, true)
+		return resToAnthCollectWebSearch(evt.Item, evt.OutputIndex, state)
 	}
 	// The native tool_search_call carries its arguments only on done.
 	if evt.Item.Type == "tool_search_call" {
@@ -737,44 +692,29 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	return nil
 }
 
-// Convert a completed web search to its server tool use and result pair.
-func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState, waitForSources bool) []AnthropicStreamEvent {
+// Convert a completed web search to its server tool use and result pair. The
+// pair uses the sources available when it is emitted so later text can stream.
+func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	id := item.ID
 	if id == "" {
 		id = fmt.Sprintf("index_%d", outputIndex)
 	}
 	toolUseID := "srvtoolu_" + id
-	results := webSearchCallResults(item)
-	sourcesKnown := string(results) != "[]"
-	query := ""
-	if item.Action != nil {
-		query = item.Action.Query
-		if !sourcesKnown && len(item.Action.Sources) > 0 {
-			var reported []json.RawMessage
-			sourcesKnown = json.Unmarshal(item.Action.Sources, &reported) == nil && reported != nil
-		}
-	}
 	if state.webSearchEmitted[toolUseID] {
-		if result := state.webSearchAwaitingSources[toolUseID]; result != nil && sourcesKnown {
-			result.Content = results
-			delete(state.webSearchAwaitingSources, toolUseID)
-		}
 		return nil
 	}
 	if state.webSearchEmitted == nil {
 		state.webSearchEmitted = make(map[string]bool)
 	}
 	state.webSearchEmitted[toolUseID] = true
+	query := ""
+	if item.Action != nil {
+		query = item.Action.Query
+	}
 	events := closeCurrentBlock(state)
 	inputJSON, _ := json.Marshal(map[string]string{"query": query})
 	use := &AnthropicContentBlock{Type: "server_tool_use", ID: toolUseID, Name: "web_search", Input: inputJSON}
-	result := &AnthropicContentBlock{Type: "web_search_tool_result", ToolUseID: toolUseID, Content: results}
-	if waitForSources && !sourcesKnown {
-		if state.webSearchAwaitingSources == nil {
-			state.webSearchAwaitingSources = make(map[string]*AnthropicContentBlock)
-		}
-		state.webSearchAwaitingSources[toolUseID] = result
-	}
+	result := &AnthropicContentBlock{Type: "web_search_tool_result", ToolUseID: toolUseID, Content: webSearchCallResults(item)}
 
 	// Emit server_tool_use block (start + stop).
 	idx1 := state.ContentBlockIndex
@@ -810,10 +750,9 @@ func resToAnthFinalizeWebSearches(output []ResponsesOutput, state *ResponsesEven
 	for index := range output {
 		item := &output[index]
 		if item.Type == "web_search_call" && item.Status == "completed" {
-			events = append(events, resToAnthCollectWebSearch(item, index, state, false)...)
+			events = append(events, resToAnthCollectWebSearch(item, index, state)...)
 		}
 	}
-	state.webSearchAwaitingSources = nil
 	return events
 }
 

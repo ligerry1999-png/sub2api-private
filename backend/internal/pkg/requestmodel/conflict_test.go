@@ -381,3 +381,11 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 	_, conflict = ConflictingField(contentType, body)
 	require.False(t, conflict, "quoted semicolons stay inside the filename")
 }
+
+func TestMultipartTextPreambleCanStartWithBrackets(t *testing.T) {
+	for _, preamble := range []string{"[image edit]\r\n", "{image edit}\r\n"} {
+		contentType, body := rawMultipart(preamble, textPart("model", "gpt-image-2"))
+		field, conflict := ConflictingField(contentType, body)
+		require.False(t, conflict, field)
+	}
+}

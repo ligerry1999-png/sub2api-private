@@ -49,7 +49,7 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
-			fields := strings.SplitN(strings.TrimSpace(line), ":", 3)
+			fields := strings.SplitN(line, ":", 3)
 			if len(fields) != 3 {
 				continue
 			}

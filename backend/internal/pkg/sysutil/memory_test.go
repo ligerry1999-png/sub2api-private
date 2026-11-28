@@ -46,6 +46,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(8<<30), cgroupMemoryLimit(root, self))
 	})
 
+	t.Run("v2 preserves spaces in group path", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		writeFile(t, self, "0::/tenant/relay \n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+root+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "4294967296\n")
+		writeFile(t, filepath.Join(root, "relay ", "memory.max"), "536870912\n")
+		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("v2 unlimited", func(t *testing.T) {
 		root := t.TempDir()
 		self := filepath.Join(t.TempDir(), "cgroup")

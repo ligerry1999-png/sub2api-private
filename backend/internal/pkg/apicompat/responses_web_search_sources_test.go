@@ -79,35 +79,43 @@ func TestResponsesEventToAnthropic_WebSearchSources(t *testing.T) {
 	require.JSONEq(t, webSearchSourcesWantWS2, got["srvtoolu_ws_2"])
 }
 
-func TestResponsesEventToAnthropic_DeliversTerminalWebSearchSourcesOnce(t *testing.T) {
+func TestResponsesEventToAnthropic_WebSearchSourcesDoNotDelayText(t *testing.T) {
 	state := NewResponsesEventToAnthropicState()
 	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
 		Type: "response.created", Response: &ResponsesResponse{ID: "resp_search"},
 	}, state)
 	item := decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q1"}}`)
 	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state)
-	require.Len(t, events, 2)
+	require.Len(t, events, 4)
 	require.Equal(t, "server_tool_use", events[0].ContentBlock.Type)
+	textEvents := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+		Type: "response.output_text.delta", OutputIndex: 2, Delta: "First words",
+	}, state)
+	require.NotEmpty(t, textEvents)
+	require.NotNil(t, textEvents[len(textEvents)-1].Delta)
+	require.Equal(t, "First words", textEvents[len(textEvents)-1].Delta.Text)
 	item = decodeWebSearchItem(t, webSearchCallWithTwoSources)
 	item.Action.Query = ""
+	terminalOnly := decodeWebSearchItem(t, webSearchCallWithOneSource)
 	events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
 		Type:     "response.completed",
-		Response: &ResponsesResponse{ID: "resp_search", Status: "completed", Output: []ResponsesOutput{item}},
+		Response: &ResponsesResponse{ID: "resp_search", Status: "completed", Output: []ResponsesOutput{item, terminalOnly}},
 	}, state)...)
 	var results []json.RawMessage
 	for _, event := range events {
 		if event.Type != "content_block_start" {
 			continue
 		}
-		if event.ContentBlock.Type == "server_tool_use" {
+		if event.ContentBlock.Type == "server_tool_use" && event.ContentBlock.ID == "srvtoolu_ws_1" {
 			require.JSONEq(t, `{"query":"q1"}`, string(event.ContentBlock.Input))
 		}
 		if event.ContentBlock.Type == "web_search_tool_result" {
 			results = append(results, event.ContentBlock.Content)
 		}
 	}
-	require.Len(t, results, 1)
-	require.JSONEq(t, webSearchSourcesWantWS1, string(results[0]))
+	require.Len(t, results, 2)
+	require.JSONEq(t, "[]", string(results[0]))
+	require.JSONEq(t, webSearchSourcesWantWS2, string(results[1]))
 	require.Empty(t, FinalizeResponsesAnthropicStream(state))
 }
 
