@@ -1719,6 +1719,9 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 	}
 	var lastBody string
 	var lastCode int
+	var lastRetryable *http.Response
+	var lastRetryableBody []byte
+	var lastRetryableOmittedIdentity bool
 	for i, payload := range payloads {
 		payloadBytes, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
@@ -1728,14 +1731,19 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 		omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "audio/*, application/json, */*")
 		resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 		if err != nil {
+			if lastRetryable != nil {
+				s.recordGrokTestResponse(ctx, account, lastRetryable, lastRetryableBody, lastRetryableOmittedIdentity)
+			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS failed: %s", err.Error()))
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		lastCode = resp.StatusCode
 		// A rejected payload shape can still succeed with the next variant.
-		// Persist only the final result or an explicit account-wide limit.
+		// Use the final HTTP result when available. If the next attempt cannot
+		// reach the upstream, the last completed response is still observable.
 		if lastCode >= 400 && lastCode < 500 && i+1 < len(payloads) && !grokTestHasAccountLimit(lastCode, body) {
+			lastRetryable, lastRetryableBody, lastRetryableOmittedIdentity = resp, body, omittedIdentity
 			continue
 		}
 		s.recordGrokTestResponse(ctx, account, resp, body, omittedIdentity)

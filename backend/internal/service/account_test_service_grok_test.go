@@ -479,6 +479,53 @@ func TestAccountTestService_GrokTTSKeepsAccountAvailableAfterSuccessfulRetry(t *
 	require.Zero(t, repo.rateLimitedCalls)
 }
 
+func TestAccountTestService_GrokTTSObservesLastHTTPResultWhenRetryCannotConnect(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name            string
+		omittedIdentity bool
+		cooldownCalls   int
+	}{
+		{name: "ordinary account", cooldownCalls: 1},
+		{name: "identity unavailable", omittedIdentity: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := &Account{
+				ID: 1953, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive,
+				Credentials: map[string]any{"api_key": "test-key"},
+			}
+			if tc.omittedIdentity {
+				account = headerOverrideVarsAccount(PlatformGrok, AccountTypeAPIKey, map[string]any{
+					"x-end-user": "{{user_id}}",
+				})
+				account.Credentials["api_key"] = "test-key"
+				account.Status = StatusActive
+			}
+			repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+				accountsByID: map[int64]*Account{account.ID: account},
+			}}
+			upstream := &queuedHTTPUpstreamStub{
+				responses: []*http.Response{
+					{StatusCode: http.StatusPaymentRequired, Header: make(http.Header), Body: http.NoBody},
+				},
+				errors: []error{nil, errors.New("connection interrupted")},
+			}
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/test", nil)
+
+			require.Error(t, svc.TestAccountConnection(c, account.ID, "", "hello", AccountTestModeGrokTTS))
+			require.Equal(t, 2, upstream.callCount)
+			require.Contains(t, rec.Body.String(), "connection interrupted")
+			require.Equal(t, tc.cooldownCalls, repo.tempUnschedCalls)
+			if tc.cooldownCalls > 0 {
+				require.Equal(t, "grok payment required", repo.lastTempUnschedReason)
+			}
+		})
+	}
+}
+
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	account := &Account{
