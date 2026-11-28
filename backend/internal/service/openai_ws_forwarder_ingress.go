@@ -1619,7 +1619,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		hasFunctionCallOutput = hasFunctionCallOutput || replayHasFunctionCallOutput
 		chainsFromLastTurn := currentPreviousResponseID != "" && currentPreviousResponseID == lastTurnResponseID
 		storedSearchParent := storeDisabled && currentPreviousResponseID != "" &&
-			!(chainsFromLastTurn && lastTurnStoreDisabled) && account.IsOpenAIOAuthLike() &&
+			(!chainsFromLastTurn || !lastTurnStoreDisabled) && account.IsOpenAIOAuthLike() &&
 			s.isOpenAIWSStoreRecoveryAllowed(account) && openAIWSWebSearchDeclared(currentPayload)
 		if storeDisabled && turn > 1 && currentPreviousResponseID != "" && !storedSearchParent {
 			shouldKeepPreviousResponseID := false
