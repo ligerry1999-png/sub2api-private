@@ -51,13 +51,7 @@ func RejectConflictingRequestFields(maxNormalizedBytes int64) gin.HandlerFunc {
 
 		openAIJSONRoute := openAIMetadataRoute(c)
 		contentType := c.GetHeader("Content-Type")
-		var body []byte
-		var err error
-		if openAIJSONRoute && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "multipart/") {
-			body, err = httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, maxNormalizedBytes)
-		} else {
-			body, err = httputil.ReadRequestBodyWithPrealloc(c.Request)
-		}
+		body, err := readGatewayRequestBody(c, maxNormalizedBytes)
 		if err != nil {
 			if RejectRequestBodyReadError(c, "middleware.request_field_conflict", err) {
 				return
@@ -96,6 +90,14 @@ func RejectConflictingRequestFields(maxNormalizedBytes int64) gin.HandlerFunc {
 		}
 		abortConflictingRequestField(c, field)
 	}
+}
+
+func readGatewayRequestBody(c *gin.Context, maxNormalizedBytes int64) ([]byte, error) {
+	contentType := strings.ToLower(strings.TrimSpace(c.GetHeader("Content-Type")))
+	if openAIMetadataRoute(c) && !strings.HasPrefix(contentType, "multipart/") {
+		return httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, maxNormalizedBytes)
+	}
+	return httputil.ReadRequestBodyWithPrealloc(c.Request)
 }
 
 func openAIMetadataRoute(c *gin.Context) bool {

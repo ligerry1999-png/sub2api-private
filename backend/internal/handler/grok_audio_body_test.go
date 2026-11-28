@@ -42,7 +42,7 @@ func TestGrokVoiceRequestBodyMemoryOverload(t *testing.T) {
 			})
 			// A normal Grok group without an allowlist reaches the handler before
 			// any middleware reads its body.
-			router.Use(middleware.GroupModelAllowlist())
+			router.Use(middleware.GroupModelAllowlist(0))
 			router.POST("/v1/"+endpoint, func(c *gin.Context) { h.GrokVoice(c, endpoint) })
 			req := httptest.NewRequest(http.MethodPost, "/v1/"+endpoint, strings.NewReader(`{"input":"hello"}`))
 			req.Header.Set("Content-Type", "application/json")

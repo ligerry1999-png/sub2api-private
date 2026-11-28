@@ -25,7 +25,7 @@ func newGroupModelAllowlistTestRouter(apiKey *service.APIKey, pathPrefix string)
 		}
 		c.Next()
 	})
-	router.Use(GroupModelAllowlist())
+	router.Use(GroupModelAllowlist(0))
 	register := func(method, path string) {
 		router.Handle(method, path, func(c *gin.Context) {
 			calls = append(calls, "handler:"+path)
@@ -107,7 +107,7 @@ func TestGroupModelAllowlistEnabledModelFreeRequestRestoresBody(t *testing.T) {
 		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "claude-sonnet-4.5"))
 		c.Next()
 	})
-	router.Use(GroupModelAllowlist())
+	router.Use(GroupModelAllowlist(0))
 	router.POST("/v1/messages", func(c *gin.Context) {
 		body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
 		if err != nil {
@@ -319,7 +319,7 @@ func TestGroupModelAllowlistBodyRestoredForHandler(t *testing.T) {
 		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "claude-sonnet-4.5"))
 		c.Next()
 	})
-	router.Use(GroupModelAllowlist())
+	router.Use(GroupModelAllowlist(0))
 	router.POST("/v1/messages", func(c *gin.Context) {
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
@@ -346,7 +346,7 @@ func TestGroupModelAllowlistWebSocketUpgradeSkipsBodyExtraction(t *testing.T) {
 		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "claude-sonnet-4.5"))
 		c.Next()
 	})
-	router.Use(GroupModelAllowlist())
+	router.Use(GroupModelAllowlist(0))
 	router.GET("/v1/responses", func(c *gin.Context) {
 		c.Status(http.StatusSwitchingProtocols)
 	})
@@ -423,7 +423,7 @@ func TestGroupModelAllowlistMarksRejectionReasons(t *testing.T) {
 		c.Set(string(ContextKeyAPIKey), allowlistAPIKey(true, "claude-sonnet-4.5"))
 		c.Next()
 	})
-	router.Use(GroupModelAllowlist())
+	router.Use(GroupModelAllowlist(0))
 	router.POST("/v1/responses", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := doJSON(t, router, http.MethodPost, "/v1/responses", `{"model":"gpt-5.4"}`)

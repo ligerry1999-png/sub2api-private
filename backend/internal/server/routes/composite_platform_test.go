@@ -156,7 +156,7 @@ func TestCompositeMetadataFollowsResolvedProtocol(t *testing.T) {
 				})
 				c.Next()
 			})
-			router.Use(servermiddleware.GroupModelAllowlist(), servermiddleware.RejectConflictingRequestFields(0), compositeTargetPlatformMiddleware(resolver))
+			router.Use(servermiddleware.GroupModelAllowlist(0), servermiddleware.RejectConflictingRequestFields(0), compositeTargetPlatformMiddleware(resolver))
 			router.POST(path, func(c *gin.Context) {
 				require.Equal(t, service.PlatformOpenAI, getGroupPlatform(c))
 				body, err := io.ReadAll(c.Request.Body)
