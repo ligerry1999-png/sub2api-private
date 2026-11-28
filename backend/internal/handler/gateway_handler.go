@@ -1006,7 +1006,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				upstreamServedSession = true
 				if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
 					bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-					bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID, nil)
+					bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID)
 					cancelBind()
 					if bindErr != nil {
 						reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))

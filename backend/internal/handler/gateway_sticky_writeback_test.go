@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,14 +24,13 @@ import (
 type stickyWritebackContextKey struct{}
 
 type stickyWritebackCall struct {
-	err         error
-	groupID     int64
-	account     int64
-	session     string
-	ttl         time.Duration
-	value       any
-	deadline    time.Time
-	replaceable []int64
+	err      error
+	groupID  int64
+	account  int64
+	session  string
+	ttl      time.Duration
+	value    any
+	deadline time.Time
 }
 
 type stickyWritebackCache struct {
@@ -61,18 +59,17 @@ func (s *stickyWritebackCache) GetSessionAccountID(_ context.Context, groupID in
 	return s.accountID, nil
 }
 
-func (s *stickyWritebackCache) record(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration, replaceable []int64) {
+func (s *stickyWritebackCache) record(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration) {
 	deadline, _ := ctx.Deadline()
 	s.calls = append(s.calls, stickyWritebackCall{
 		err: ctx.Err(), groupID: groupID, account: account, session: session, ttl: ttl,
 		value: ctx.Value(stickyWritebackContextKey{}), deadline: deadline,
-		replaceable: append([]int64(nil), replaceable...),
 	})
 }
 
 func (s *stickyWritebackCache) SetSessionAccountID(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration) error {
 	if s.finished {
-		s.record(ctx, groupID, session, account, ttl, nil)
+		s.record(ctx, groupID, session, account, ttl)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -85,28 +82,15 @@ func (s *stickyWritebackCache) SetSessionAccountID(ctx context.Context, groupID 
 	return nil
 }
 
-// CompareAndBindSessionAccountID mirrors the Redis compare-and-bind script: a
-// key already holding the account only gets its TTL refreshed, a missing key or
-// one holding an account this request failed over from is overwritten, anything
-// else was rebound by another request and is left alone.
-func (s *stickyWritebackCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, session string, account int64, replaceable []int64, ttl time.Duration) (bool, error) {
+// CompareAndBindSessionAccountID mirrors the production Redis comparison.
+func (s *stickyWritebackCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if s.accountID == account {
-		if s.finished {
-			s.record(ctx, groupID, session, account, ttl, replaceable)
-		}
-		return true, nil
+	if s.accountID != 0 && s.accountID != account {
+		return false, nil
 	}
-	if s.accountID == 0 || slices.Contains(replaceable, s.accountID) {
-		if s.finished {
-			s.record(ctx, groupID, session, account, ttl, replaceable)
-		}
-		s.accountID = account
-		return true, nil
-	}
-	return false, nil
+	return true, s.SetSessionAccountID(ctx, groupID, session, account, ttl)
 }
 
 func (s *stickyWritebackCache) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {

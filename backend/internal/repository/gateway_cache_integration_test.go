@@ -90,29 +90,13 @@ func (s *GatewayCacheSuite) TestDeleteSessionAccountID() {
 	require.True(s.T(), errors.Is(err, service.ErrStickySessionNotFound), "expected ErrStickySessionNotFound after delete")
 }
 
-func (s *GatewayCacheSuite) TestCompareAndBindSessionAccountID_BindsWhenHoldingReplaceable() {
-	sessionID := "cas-replaceable"
-	groupID := int64(1)
-	replaceable := int64(9499)
-	accountID := int64(9500)
-
-	require.NoError(s.T(), s.cache.SetSessionAccountID(s.ctx, groupID, sessionID, replaceable, time.Minute), "SetSessionAccountID")
-	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, accountID, []int64{9400, replaceable}, time.Minute)
-
-	require.NoError(s.T(), err)
-	require.True(s.T(), bound, "a key holding a replaceable account must be rewritten")
-	sid, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionID)
-	require.NoError(s.T(), err)
-	require.Equal(s.T(), accountID, sid)
-}
-
 func (s *GatewayCacheSuite) TestCompareAndBindSessionAccountID_RefreshesBoundAccount() {
 	sessionID := "cas-refresh"
 	groupID := int64(1)
 	accountID := int64(9501)
 
 	require.NoError(s.T(), s.cache.SetSessionAccountID(s.ctx, groupID, sessionID, accountID, time.Minute), "SetSessionAccountID")
-	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, accountID, nil, 5*time.Minute)
+	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, accountID, 5*time.Minute)
 
 	require.NoError(s.T(), err)
 	require.True(s.T(), bound)
@@ -130,25 +114,10 @@ func (s *GatewayCacheSuite) TestCompareAndBindSessionAccountID_LeavesThirdAccoun
 	third := int64(9499)
 
 	require.NoError(s.T(), s.cache.SetSessionAccountID(s.ctx, groupID, sessionID, third, time.Minute), "SetSessionAccountID")
-	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, 9401, []int64{9400, 9402}, time.Minute)
+	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, 9401, time.Minute)
 
 	require.NoError(s.T(), err)
 	require.False(s.T(), bound, "a key holding a third account must be left alone")
-	sid, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionID)
-	require.NoError(s.T(), err)
-	require.Equal(s.T(), third, sid)
-}
-
-func (s *GatewayCacheSuite) TestCompareAndBindSessionAccountID_LeavesThirdAccountWithoutReplaceables() {
-	sessionID := "cas-third-nil"
-	groupID := int64(1)
-	third := int64(9498)
-
-	require.NoError(s.T(), s.cache.SetSessionAccountID(s.ctx, groupID, sessionID, third, time.Minute), "SetSessionAccountID")
-	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, 9401, nil, time.Minute)
-
-	require.NoError(s.T(), err)
-	require.False(s.T(), bound, "a key holding any other account must be left alone")
 	sid, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionID)
 	require.NoError(s.T(), err)
 	require.Equal(s.T(), third, sid)
@@ -159,10 +128,10 @@ func (s *GatewayCacheSuite) TestCompareAndBindSessionAccountID_BindsMissingKey()
 	groupID := int64(1)
 	accountID := int64(9402)
 
-	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, accountID, []int64{9401}, time.Minute)
+	bound, err := s.cache.(service.GatewayStickySessionCompareCache).CompareAndBindSessionAccountID(s.ctx, groupID, sessionID, accountID, time.Minute)
 
 	require.NoError(s.T(), err)
-	require.True(s.T(), bound, "a missing key must be written even when replaceables were passed")
+	require.True(s.T(), bound, "a missing key must be written")
 	sid, err := s.cache.GetSessionAccountID(s.ctx, groupID, sessionID)
 	require.NoError(s.T(), err)
 	require.Equal(s.T(), accountID, sid)

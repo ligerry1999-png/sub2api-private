@@ -123,12 +123,8 @@ func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, gro
 	return deleted == 1, err
 }
 
-// compareAndBindStickySessionScript writes the served account unless another
-// request rebound the key during the forward. ARGV[1] is the account, ARGV[2]
-// the TTL in milliseconds and ARGV[3..] the accounts this request failed over
-// from, which it may have written itself. A key already holding the account only
-// gets its TTL refreshed; a missing key and one holding a replaceable account
-// are written; any other value is left alone and 0 is returned.
+// compareAndBindStickySessionScript writes a missing binding or refreshes an
+// existing binding to the served account. A different account is preserved.
 var compareAndBindStickySessionScript = redis.NewScript(`
 local current = redis.call('GET', KEYS[1])
 if current == ARGV[1] then
@@ -141,17 +137,10 @@ if current == false then
   redis.call('DEL', KEYS[2])
   return 1
 end
-for i = 3, #ARGV do
-  if current == ARGV[i] then
-    redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-    redis.call('DEL', KEYS[2])
-    return 1
-  end
-end
 return 0
 `)
 
-func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, replaceableAccountIDs []int64, ttl time.Duration) (bool, error) {
+func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (bool, error) {
 	if c == nil || c.rdb == nil {
 		return false, errors.New("gateway cache unavailable")
 	}
@@ -159,17 +148,13 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 		return false, errors.New("invalid sticky session bind")
 	}
 	// The bound values are stored as decimal strings (see SetSessionAccountID).
-	args := make([]any, 0, 2+len(replaceableAccountIDs))
-	args = append(args, strconv.FormatInt(accountID, 10), ttl.Milliseconds())
-	for _, replaceableAccountID := range replaceableAccountIDs {
-		args = append(args, strconv.FormatInt(replaceableAccountID, 10))
-	}
 	key := buildSessionKey(groupID, sessionHash)
 	n, err := compareAndBindStickySessionScript.Run(
 		ctx,
 		c.rdb,
 		[]string{key, sessionRevisionKey(key)},
-		args...,
+		strconv.FormatInt(accountID, 10),
+		ttl.Milliseconds(),
 	).Int()
 	return n == 1, err
 }
