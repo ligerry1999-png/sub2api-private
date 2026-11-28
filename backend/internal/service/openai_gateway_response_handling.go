@@ -554,13 +554,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
 			suppressCurrentEvent = codexFailureTerminal && (eventType == "error" || (sawBareError && !sawResponseFailed && eventType != "response.failed"))
-			if !guardedEventHasData && forwardsKeepaliveDirect(eventType) {
-				keepaliveEventDirect = true
-				eventInProgress = true
-				holdKeepaliveLine(line)
-				return
-			}
 		}
+		// Classify keepalives only when the payload arrives, after preceding
+		// event fields have resolved to the last value.
 		// Extract data from SSE line (supports both "data: " and "data:" formats)
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)

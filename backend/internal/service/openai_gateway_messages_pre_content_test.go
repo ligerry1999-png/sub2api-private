@@ -90,6 +90,19 @@ func TestForwardAsAnthropic_PreContentMissingTerminalFailsOver(t *testing.T) {
 	require.False(t, c.Writer.Written())
 }
 
+func TestForwardAsAnthropic_CompletedSearchResultCommitsBeforeEOF(t *testing.T) {
+	stream := preContentCreatedFrame +
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"web_search_call","id":"ws_done","status":"completed","action":{"type":"search","query":"example","sources":[{"url":"https://example.com/result"}]}}}` + "\n\n"
+	rec, c, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(strings.NewReader(stream)))
+
+	require.ErrorContains(t, err, "missing terminal event")
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr))
+	require.True(t, c.Writer.Written())
+	require.Contains(t, rec.Body.String(), "web_search_tool_result")
+	require.Contains(t, rec.Body.String(), "https://example.com/result")
+}
+
 func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOver(t *testing.T) {
 	reader := &errAfterReader{data: strings.NewReader(preContentCreatedFrame), err: io.ErrUnexpectedEOF}
 	rec, _, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(reader))

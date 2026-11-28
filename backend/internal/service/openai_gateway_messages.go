@@ -1092,7 +1092,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		return out
 	}
 
-	// Until the first content_block_delta the translated prelude is held, so a
+	// Until content or a complete search result arrives, the prelude is held, so a
 	// failure before any content reaches the client still fails over and the
 	// next attempt starts a fresh message.
 	var held strings.Builder
@@ -1242,7 +1242,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					)
 					continue
 				}
-				if err := emit(sse, isTerminalEvent || evt.Type == "content_block_delta"); err != nil {
+				visibleContent := evt.Type == "content_block_delta" ||
+					(evt.Type == "content_block_start" && evt.ContentBlock != nil && evt.ContentBlock.Type == "web_search_tool_result")
+				if err := emit(sse, isTerminalEvent || visibleContent); err != nil {
 					clientDisconnected = true
 					logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
 						zap.String("request_id", requestID),

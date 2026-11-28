@@ -194,6 +194,25 @@ func (s *modelsListAccountRepoStub) ListSchedulable(ctx context.Context) ([]Acco
 	return out, nil
 }
 
+func TestExpandAnthropicLongContextModelsIncludesSchedulableFallback(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	group := &Group{
+		ID: 9, Platform: PlatformAnthropic, ModelRoutingEnabled: true,
+		ModelRouting: map[string][]int64{model: {1}},
+	}
+	primary := Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	primary.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Models: map[string]UpstreamModelMetadata{model: {ContextWindow: 200_000}},
+	})
+	fallback := Account{ID: 2, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+	fallback.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Models: map[string]UpstreamModelMetadata{model: {ContextWindow: 900_000}},
+	})
+	repo := &modelsListAccountRepoStub{byGroup: map[int64][]Account{group.ID: {primary, fallback}}}
+	svc := &GatewayService{accountRepo: repo}
+	require.Equal(t, []string{model, model + claudeCodeLongContextModelSuffix}, svc.ExpandAnthropicLongContextModels(context.Background(), group, []string{model}))
+}
+
 func resetGatewayHotpathStatsForTest() {
 	windowCostPrefetchCacheHitTotal.Store(0)
 	windowCostPrefetchCacheMissTotal.Store(0)
