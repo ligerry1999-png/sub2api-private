@@ -13,8 +13,8 @@ import (
 )
 
 // runCompatStreamToEnd drives the compat stream handler with an upstream that
-// sends nothing and closes after closeAfter.
-func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter time.Duration, closeErr error) error {
+// closes without content, optionally waiting for the first downstream write.
+func runCompatStreamToEnd(t *testing.T, afterKeepalive bool, closeErr error) error {
 	t.Helper()
 	svc := newAntigravityCompatService(config.GatewayConfig{
 		MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30, StreamKeepaliveInterval: 0,
@@ -22,17 +22,32 @@ func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter t
 	c, _ := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
 	reader, pipeWriter := io.Pipe()
 	defer func() { _ = reader.Close() }()
+	defer func() { _ = pipeWriter.Close() }()
+	interval := time.Second
+	wrote := make(chan struct{}, 1)
+	if afterKeepalive {
+		interval = 10 * time.Millisecond
+		c.Writer = &antigravityCompatNotifyingWriter{ResponseWriter: c.Writer, wrote: wrote}
+	} else {
+		require.NoError(t, pipeWriter.CloseWithError(closeErr))
+	}
 	resp := &http.Response{StatusCode: http.StatusOK, Body: reader}
 	done := make(chan error, 1)
 	go func() {
 		_, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(
 			c, resp, time.Now(), "gemini-4-hydrogen-high",
-			newAntigravityResponsesStreamAdapter("gemini-4-hydrogen-high"), "test", keepaliveInterval, maxWait,
+			newAntigravityResponsesStreamAdapter("gemini-4-hydrogen-high"), "test", interval, 2*time.Second,
 		)
 		done <- err
 	}()
-	time.Sleep(closeAfter)
-	_ = pipeWriter.CloseWithError(closeErr)
+	if afterKeepalive {
+		select {
+		case <-wrote:
+			require.NoError(t, pipeWriter.CloseWithError(closeErr))
+		case <-time.After(time.Second):
+			t.Fatal("compat stream did not write a keepalive")
+		}
+	}
 	select {
 	case err := <-done:
 		return err
@@ -43,27 +58,40 @@ func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter t
 }
 
 func TestAntigravityCompatEmptyStreamAfterKeepaliveIsCommittedNoContent(t *testing.T) {
-	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond, nil)
+	err := runCompatStreamToEnd(t, true, nil)
 	require.Error(t, err)
 	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
 }
 
 func TestAntigravityCompatPreContentTimeoutAfterKeepaliveIsCommittedNoContent(t *testing.T) {
-	err := runCompatStreamToEnd(t, 10*time.Millisecond, 40*time.Millisecond, 200*time.Millisecond, nil)
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	c, _ := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	MarkResponseCommitted(c)
+	_, err := c.Writer.Write([]byte(": ping\n\n"))
+	require.NoError(t, err)
+	c.Writer.Flush()
+	reader, pipeWriter := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = pipeWriter.Close() }()
+	_, err = svc.handleAntigravityCompatStreamWithKeepaliveInterval(
+		c, &http.Response{StatusCode: http.StatusOK, Body: reader}, time.Now().Add(-time.Second),
+		"gemini-4-hydrogen-high", newAntigravityResponsesStreamAdapter("gemini-4-hydrogen-high"), "test",
+		10*time.Millisecond, 50*time.Millisecond,
+	)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "pre-content stream timeout")
 	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
 }
 
 func TestAntigravityCompatEmptyStreamBeforeKeepaliveStaysFailover(t *testing.T) {
-	err := runCompatStreamToEnd(t, time.Second, 2*time.Second, 10*time.Millisecond, nil)
+	err := runCompatStreamToEnd(t, false, nil)
 	var failoverErr *UpstreamFailoverError
 	require.True(t, errors.As(err, &failoverErr), "got %v", err)
 	require.False(t, IsAntigravityCompatCommittedNoContent(err))
 }
 
 func TestAntigravityCompatReadFailureAfterKeepaliveIsCommittedNoContent(t *testing.T) {
-	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond, io.ErrUnexpectedEOF)
+	err := runCompatStreamToEnd(t, true, io.ErrUnexpectedEOF)
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	require.True(t, IsAntigravityCompatCommittedNoContent(err))
 }
