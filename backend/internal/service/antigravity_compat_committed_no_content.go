@@ -25,7 +25,7 @@ func (e *antigravityCompatCommittedNoContentError) Error() string { return e.msg
 func (e *antigravityCompatCommittedNoContentError) Unwrap() error { return e.cause }
 
 type gatewayCompatStickySessionCache interface {
-	MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64) (string, error)
+	MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64, attemptTTL time.Duration) (string, error)
 	FinishSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, release bool) (bool, error)
 	ConfirmSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, ttl time.Duration) error
 }
@@ -47,7 +47,7 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 	if !ok {
 		return ""
 	}
-	revision, err := cache.MarkSessionBindingRevision(ctx, derefGroupID(groupID), sessionHash, accountID)
+	revision, err := cache.MarkSessionBindingRevision(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
 	if err != nil {
 		slog.Warn("antigravity_compat_sticky_mark_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 		return ""

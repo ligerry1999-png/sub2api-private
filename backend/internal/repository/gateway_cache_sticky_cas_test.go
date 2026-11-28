@@ -21,14 +21,14 @@ func TestGatewayCacheCompletesOverlappingStickyAttempts(t *testing.T) {
 	const groupID, oldAccount, newAccount int64 = 7, 9401, 9499
 	const session = "rebound-session"
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, newAccount, time.Minute))
-	missing, err := cache.MarkSessionBindingRevision(ctx, groupID, session, oldAccount)
+	missing, err := cache.MarkSessionBindingRevision(ctx, groupID, session, oldAccount, time.Hour)
 	require.NoError(t, err)
 	require.Empty(t, missing)
-	oldRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount)
+	oldRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, oldRevision)
 
-	newRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount)
+	newRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, newRevision)
 	require.NotEqual(t, oldRevision, newRevision)
@@ -58,12 +58,12 @@ func TestGatewayCacheCompletesStickyAttemptAfterLaterOrdinaryFailure(t *testing.
 	const session = "ordinary-failure-overlap"
 	const ttl = time.Minute
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, first)
 	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl))
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, second)
 
@@ -87,9 +87,9 @@ func TestGatewayCacheConfirmedStickyBindingCancelsPendingCleanup(t *testing.T) {
 	const session = "success-overlap"
 	const ttl = time.Minute
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
-	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
 	require.NoError(t, err)
@@ -113,13 +113,13 @@ func TestGatewayCacheOldCompatibilityAttemptCannotConfirmReboundSession(t *testi
 	const session = "rebound-compat-session"
 	const ttl = time.Minute
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	old, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	old, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, old)
 
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID+1, ttl))
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	current, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	current, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, current)
 	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, 2*ttl))
@@ -209,14 +209,14 @@ func TestGatewayCacheCompatibilityAttemptUsesRenewedBindingTTL(t *testing.T) {
 	const session = "renewed-compat-session"
 	const ttl = time.Minute
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
-	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, first)
 
 	mr.FastForward(ttl - time.Second)
 	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl))
 	require.Equal(t, ttl, mr.TTL(sessionCompatAttemptsKey(buildSessionKey(groupID, session))))
-	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, second)
 	mr.FastForward(2 * time.Second)
@@ -227,6 +227,36 @@ func TestGatewayCacheCompatibilityAttemptUsesRenewedBindingTTL(t *testing.T) {
 	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, true)
 	require.NoError(t, err)
 	require.True(t, deleted)
+}
+
+func TestGatewayCacheExpiredCompatibilityAttemptDoesNotBlockCleanup(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "compat-abandoned"
+	const attemptTTL = time.Minute
+	now := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
+	mr.SetTime(now)
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, time.Hour))
+	old, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, old)
+
+	mr.SetTime(now.Add(2 * attemptTTL))
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, time.Hour))
+	fresh, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, fresh)
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, time.Hour))
+
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, fresh, true)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = cache.GetSessionAccountID(ctx, groupID, session)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
 }
 
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {

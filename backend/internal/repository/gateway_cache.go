@@ -118,6 +118,24 @@ func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64
 	return c.rdb.Del(ctx, key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)).Err()
 }
 
+// Use Redis time consistently across processes. Refreshing the binding can
+// keep the attempt hash alive, but it never extends an attempt's deadline.
+const stickyAttemptClock = `
+redis.replicate_commands()
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+`
+
+const pruneExpiredStickyAttempts = `
+local attempts = redis.call('HGETALL', KEYS[2])
+for i=1,#attempts,2 do
+  local expires = tonumber(attempts[i+1])
+  if attempts[i] ~= 'cleanup_requested' and (not expires or expires <= now) then
+    redis.call('HDEL', KEYS[2], attempts[i])
+  end
+end
+`
+
 // Each compatibility attempt receives its own marker. Concurrent attempts
 // share a cleanup decision for the current binding without overwriting markers.
 var markStickySessionRevisionScript = redis.NewScript(`
@@ -125,18 +143,20 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0
 end
 local ttl = redis.call('PTTL', KEYS[1])
-if ttl <= 0 then
+local attemptTTL = tonumber(ARGV[3])
+if ttl <= 0 or attemptTTL <= 0 then
   return 0
 end
-redis.call('HSET', KEYS[2], ARGV[2], 1)
+` + stickyAttemptClock + pruneExpiredStickyAttempts + `
+redis.call('HSET', KEYS[2], ARGV[2], now + attemptTTL)
 redis.call('PEXPIRE', KEYS[2], ttl)
 return 1
 `)
 
-func (c *gatewayCache) MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64) (string, error) {
+func (c *gatewayCache) MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64, attemptTTL time.Duration) (string, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	revision := uuid.NewString()
-	marked, err := markStickySessionRevisionScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
+	marked, err := markStickySessionRevisionScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision, attemptTTL.Milliseconds()).Int()
 	if err != nil || marked != 1 {
 		return "", err
 	}
@@ -144,7 +164,11 @@ func (c *gatewayCache) MarkSessionBindingRevision(ctx context.Context, groupID i
 }
 
 var finishStickySessionAttemptScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('HDEL', KEYS[2], ARGV[2]) == 0 then
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+` + stickyAttemptClock + pruneExpiredStickyAttempts + `
+if redis.call('HDEL', KEYS[2], ARGV[2]) == 0 then
   return 0
 end
 if ARGV[3] == '1' then
@@ -169,7 +193,12 @@ func (c *gatewayCache) FinishSessionBindingAttempt(ctx context.Context, groupID 
 }
 
 var confirmStickySessionAttemptScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('HEXISTS', KEYS[2], ARGV[2]) == 0 then
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+` + stickyAttemptClock + `
+local expires = tonumber(redis.call('HGET', KEYS[2], ARGV[2]) or '0')
+if not expires or expires <= now then
   return 0
 end
 redis.call('PEXPIRE', KEYS[1], ARGV[3])

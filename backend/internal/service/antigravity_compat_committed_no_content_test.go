@@ -100,7 +100,7 @@ type compatStickyRevisionCache struct {
 	cleanupPending bool
 }
 
-func (c *compatStickyRevisionCache) MarkSessionBindingRevision(_ context.Context, _ int64, sessionHash string, accountID int64) (string, error) {
+func (c *compatStickyRevisionCache) MarkSessionBindingRevision(_ context.Context, _ int64, sessionHash string, accountID int64, _ time.Duration) (string, error) {
 	if c.sessionBindings[sessionHash] != accountID {
 		return "", nil
 	}
