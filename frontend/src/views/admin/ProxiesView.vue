@@ -1508,11 +1508,11 @@ const applyLatencyResult = (
     region?: string
     city?: string
   },
-  checkedAt: string
+  checkedAt?: string
 ) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
-  if (target.latency_checked_at && Date.parse(target.latency_checked_at) > Date.parse(checkedAt)) return
+  if (checkedAt && target.latency_checked_at && Date.parse(target.latency_checked_at) > Date.parse(checkedAt)) return
   if (result.success) {
     target.latency_status = 'success'
     target.latency_ms = result.latency_ms
@@ -1536,7 +1536,7 @@ const applyLatencyResult = (
 
 // Mirrors the backend quality snapshot: it overwrites latency/IP/location whether or not
 // base connectivity passed, so the row stays consistent without a reload.
-const applyQualityLatencyResult = (proxyId: number, result: ProxyQualityCheckResult) => {
+const applyQualityLatencyResult = (proxyId: number, result: ProxyQualityCheckResult, observedAt: string) => {
   const baseStep = result.items.find((item) => item.target === 'base_connectivity')
   applyLatencyResult(proxyId, {
     success: baseStep?.status === 'pass',
@@ -1547,7 +1547,7 @@ const applyQualityLatencyResult = (proxyId: number, result: ProxyQualityCheckRes
     country_code: result.country_code,
     region: result.region,
     city: result.city
-  }, result.latency_checked_at ?? new Date(result.checked_at * 1000).toISOString())
+  }, observedAt)
 }
 
 const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality_status'] => {
@@ -1560,12 +1560,18 @@ const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality
 const applyQualityResult = (proxyId: number, result: ProxyQualityCheckResult) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
-  if ((target.quality_checked ?? 0) > result.checked_at) return
+  const observedAt = result.latency_checked_at ?? new Date(result.checked_at * 1000).toISOString()
+  const previousObservation = target.quality_observed_at
+    ? Date.parse(target.quality_observed_at)
+    : (target.quality_checked ?? 0) * 1000
+  if (previousObservation > Date.parse(observedAt)) return
+  applyQualityLatencyResult(proxyId, result, observedAt)
   target.quality_status = summarizeQualityStatus(result)
   target.quality_score = result.score
   target.quality_grade = result.grade
   target.quality_summary = result.summary
   target.quality_checked = result.checked_at
+  target.quality_observed_at = result.latency_checked_at
 }
 
 const formatLocation = (proxy: Proxy) => {
@@ -1597,11 +1603,10 @@ const stopQualityCheckingProxy = (proxyId: number) => {
 }
 
 const runProxyTest = async (proxyId: number, notify: boolean) => {
-  const startedAt = new Date().toISOString()
   startTestingProxy(proxyId)
   try {
     const result = await adminAPI.proxies.testProxy(proxyId)
-    applyLatencyResult(proxyId, result, result.latency_checked_at ?? startedAt)
+    applyLatencyResult(proxyId, result, result.latency_checked_at)
     if (notify) {
       if (result.success) {
         const message = result.latency_ms
@@ -1637,7 +1642,6 @@ const handleQualityCheck = async (proxy: Proxy) => {
     qualityReport.value = result
     showQualityReportDialog.value = true
 
-    applyQualityLatencyResult(proxy.id, result)
     applyQualityResult(proxy.id, result)
 
     appStore.showSuccess(
@@ -1669,7 +1673,6 @@ const runBatchProxyQualityChecks = async (ids: number[]) => {
       startQualityCheckingProxy(current)
       try {
         const result = await adminAPI.proxies.checkProxyQuality(current)
-        applyQualityLatencyResult(current, result)
         applyQualityResult(current, result)
         if (result.challenge_count > 0) {
           challenge++

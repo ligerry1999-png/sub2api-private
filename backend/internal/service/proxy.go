@@ -52,21 +52,22 @@ func (p *Proxy) URL() string {
 
 type ProxyWithAccountCount struct {
 	Proxy
-	AccountCount   int64
-	LatencyMs      *int64
-	LatencyStatus  string
-	LatencyMessage string
-	IPAddress      string
-	Country        string
-	CountryCode    string
-	Region         string
-	City           string
-	QualityStatus  string
-	QualityScore   *int
-	QualityGrade   string
-	QualitySummary string
-	QualityChecked *int64
-	LatencyChecked *time.Time
+	AccountCount      int64
+	LatencyMs         *int64
+	LatencyStatus     string
+	LatencyMessage    string
+	IPAddress         string
+	Country           string
+	CountryCode       string
+	Region            string
+	City              string
+	QualityStatus     string
+	QualityScore      *int
+	QualityGrade      string
+	QualitySummary    string
+	QualityChecked    *int64
+	QualityObservedAt *time.Time
+	LatencyChecked    *time.Time
 }
 
 type ProxyAccountSummary struct {

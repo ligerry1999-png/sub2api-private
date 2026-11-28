@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
 import ProxiesView from '../ProxiesView.vue'
 
-const { listProxies, getAllWithCount } = vi.hoisted(() => ({
+const { listProxies, getAllWithCount, checkProxyQuality, testProxy } = vi.hoisted(() => ({
   listProxies: vi.fn(),
-  getAllWithCount: vi.fn()
+  getAllWithCount: vi.fn(),
+  checkProxyQuality: vi.fn(),
+  testProxy: vi.fn()
 }))
 
 vi.mock('@/api/admin', () => ({
-  adminAPI: { proxies: { list: listProxies, getAllWithCount } }
+  adminAPI: { proxies: { list: listProxies, getAllWithCount, checkProxyQuality, testProxy } }
 }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn() }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
   useI18n: () => ({ t: (key: string) => key })
@@ -24,8 +26,9 @@ const mountView = () => shallowMount(ProxiesView, {
         template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
       },
       DataTable: {
+        name: 'DataTable',
         props: ['data'],
-        template: '<div data-test="rows">{{ data.map(row => row.name).join(",") }}</div>'
+        template: '<div><div data-test="rows">{{ data.map(row => row.name).join(",") }}</div><div v-for="row in data" :key="row.id"><slot name="cell-actions" :row="row" /></div></div>'
       },
       Pagination: {
         props: ['page'],
@@ -100,5 +103,62 @@ describe('proxy list filter pagination', () => {
 
     expect(listProxies.mock.lastCall?.[0]).toBe(2)
     expect(wrapper.get('[data-test="page"]').text()).toBe('2')
+  })
+
+  it('keeps the most recent quality and latency when an earlier probe finishes in the same second', async () => {
+    const row = { id: 1, name: 'proxy', status: 'active' }
+    const checkedAt = '2026-11-28T12:00:00'
+    const report = (millisecond: string, score: number, latency: number) => ({
+      proxy_id: row.id, grade: 'A', score, summary: `score ${score}`, base_latency_ms: latency,
+      passed_count: 1, warn_count: 0, failed_count: 0, challenge_count: 0,
+      checked_at: Date.parse(`${checkedAt}Z`) / 1000,
+      latency_checked_at: `${checkedAt}.${millisecond}Z`,
+      items: [{ target: 'base_connectivity', status: 'pass' }]
+    })
+    const newer = report('900', 98, 41)
+    let finishOlder!: (result: ReturnType<typeof report>) => void
+    checkProxyQuality.mockReturnValueOnce(new Promise(resolve => { finishOlder = resolve })).mockResolvedValueOnce(newer)
+    listProxies
+      .mockResolvedValueOnce({ items: [row], total: 1, pages: 1 })
+      .mockResolvedValueOnce({ items: [row], total: 1, pages: 1 })
+      .mockResolvedValueOnce({ items: [{
+        ...row, quality_checked: newer.checked_at, quality_observed_at: newer.latency_checked_at,
+        quality_score: newer.score, quality_summary: newer.summary, latency_ms: newer.base_latency_ms,
+        latency_checked_at: newer.latency_checked_at
+      }], total: 1, pages: 1 })
+    wrapper = mountView()
+    await flushPromises()
+    const rowActions = wrapper.findAll('button')
+    const quality = rowActions.find(button => button.text() === 'admin.proxies.qualityCheck')
+    expect(quality).toBeDefined()
+    await quality?.trigger('click')
+    await wrapper.get('button[title="admin.proxies.batchQualityCheck"]').trigger('click')
+    await flushPromises()
+    expect(checkProxyQuality).toHaveBeenCalledTimes(2)
+    const table = wrapper.getComponent({ name: 'DataTable' })
+    expect(table.props('data')[0]?.quality_observed_at).toBe(newer.latency_checked_at)
+    finishOlder(report('100', 67, 95))
+    await flushPromises()
+
+    expect(table.props('data')[0]).toMatchObject({ quality_score: 98, quality_summary: 'score 98', latency_ms: 41 })
+  })
+
+  it('applies a legacy test response without comparing browser and server clocks', async () => {
+    listProxies.mockResolvedValueOnce({
+      items: [{ id: 1, name: 'proxy', status: 'active', latency_ms: 41, latency_checked_at: '2099-01-01T00:00:00Z' }],
+      total: 1, pages: 1
+    })
+    testProxy.mockResolvedValueOnce({ success: true, latency_ms: 26, ip_address: '192.0.2.1' })
+    wrapper = mountView()
+    await flushPromises()
+
+    const testConnection = wrapper.getComponent({ name: 'DataTable' }).findAll('button')
+      .find(button => button.text() === 'admin.proxies.testConnection')
+    expect(testConnection).toBeDefined()
+    await testConnection?.trigger('click')
+    await flushPromises()
+    const row = wrapper.getComponent({ name: 'DataTable' }).props('data')[0]
+    expect(row).toMatchObject({ latency_ms: 26, ip_address: '192.0.2.1' })
+    expect(row.latency_checked_at).toBeUndefined()
   })
 })
