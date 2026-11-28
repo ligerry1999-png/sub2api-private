@@ -13,6 +13,7 @@ const props = withDefaults(defineProps<{
 })
 
 const show = ref(false)
+let tooltipHovered = false
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
 const tooltipStyle = ref<CSSProperties>({ top: '0px', left: '0px' })
@@ -26,6 +27,7 @@ function openTooltip() {
 }
 
 function closeTooltip() {
+  tooltipHovered = false
   show.value = false
 }
 
@@ -41,18 +43,28 @@ function isInside(container: HTMLElement | null, target: EventTarget | null): bo
 // 悬停模式下指针在触发图标与提示框之间往返时保持打开，便于选中提示里的文字。
 function onLeave(event: MouseEvent) {
   if (props.trigger !== 'hover') return
-  if (isInside(tooltipRef.value, event.relatedTarget)) return
+  if (isInside(tooltipRef.value, event.relatedTarget) || hasTooltipFocus(document.activeElement)) return
   closeTooltip()
+}
+
+function onTooltipEnter() {
+  tooltipHovered = true
 }
 
 function onTooltipLeave(event: MouseEvent) {
+  tooltipHovered = false
   if (props.trigger !== 'hover') return
-  if (isInside(triggerRef.value, event.relatedTarget)) return
+  if (isInside(triggerRef.value, event.relatedTarget) || hasTooltipFocus(document.activeElement)) return
   closeTooltip()
 }
 
+function hasTooltipFocus(target: EventTarget | null): boolean {
+  return isInside(triggerRef.value, target) || isInside(tooltipRef.value, target)
+}
+
 function onFocusOut(event: FocusEvent) {
-  if (props.trigger === 'hover' && !isInside(triggerRef.value, event.relatedTarget)) closeTooltip()
+  if (props.trigger !== 'hover' || tooltipHovered || hasTooltipFocus(event.relatedTarget)) return
+  closeTooltip()
 }
 
 function onClick(event: MouseEvent) {
@@ -96,7 +108,8 @@ function updatePosition() {
   const spaceBelow = viewportHeight - rect.bottom - gap * 2
   const content = tip.querySelector('[data-tooltip-content]')
   const hiddenHeight = content ? Math.max(0, content.scrollHeight - content.clientHeight) : 0
-  const naturalHeight = Math.max(height, tip.scrollHeight) + hiddenHeight
+  // The pointer bridge extends outside the box and contributes to scrollHeight.
+  const naturalHeight = height + hiddenHeight
   const fittedHeight = Math.min(naturalHeight, Math.max(0, spaceAbove, spaceBelow))
   const { left, top } = getTooltipPosition(
     rect,
@@ -171,7 +184,9 @@ onBeforeUnmount(() => {
           props.widthClass,
         ]"
         :style="tooltipStyle"
+        @mouseenter="onTooltipEnter"
         @mouseleave="onTooltipLeave"
+        @focusout="onFocusOut"
       >
         <button
           v-if="props.trigger === 'click'"

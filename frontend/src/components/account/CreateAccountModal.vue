@@ -4302,10 +4302,11 @@ const apiKeyHint = computed(() => {
 })
 
 // Base URL / API Key 占位符：国产供应商随账号类型变化。
-const apiKeyBaseUrlPlaceholder = computed(() => {
+const apiKeyBaseUrlPlaceholder = computed(() => defaultApiKeyBaseUrl.value || 'https://api.example.com')
+
+const defaultApiKeyBaseUrl = computed(() => {
   if (isMultiProtocolPlatform.value) {
-    const mode = form.platform === 'opencode_go' ? openCodeAccountMode.value : accountMode.value
-    return defaultCNBaseUrl(form.platform, mode, apiProtocol.value) || 'https://api.example.com'
+    return defaultCNBaseUrl(form.platform, currentOpenCodeOrCNMode(), apiProtocol.value)
   }
   switch (form.platform) {
     case 'openai':
@@ -4647,19 +4648,7 @@ const resolvedAdaptiveBaseUrls = computed(() => {
   ]))
 })
 
-const defaultApiKeyBaseUrl = computed(() =>
-  form.platform === 'openai'
-    ? 'https://api.openai.com'
-    : form.platform === 'gemini'
-      ? 'https://generativelanguage.googleapis.com'
-      : form.platform === 'grok'
-        ? 'https://api.x.ai/v1'
-        : form.platform === 'typesafe'
-          ? 'https://api.typesafe.ai'
-          : 'https://api.anthropic.com'
-)
-
-const previewBaseUrl = computed(() =>
+const resolvedApiKeyBaseUrl = computed(() =>
   isMultiProtocolPlatform.value && apiProtocol.value === 'adaptive'
     ? resolvedAdaptiveBaseUrls.value.chat_completions
     : apiKeyBaseUrl.value.trim() || defaultApiKeyBaseUrl.value
@@ -4667,7 +4656,7 @@ const previewBaseUrl = computed(() =>
 
 const upstreamGroupSource = computed(() => {
   const antigravity = form.platform === 'antigravity'
-  const baseURL = antigravity ? upstreamBaseUrl.value.trim() : previewBaseUrl.value
+  const baseURL = antigravity ? upstreamBaseUrl.value.trim() : resolvedApiKeyBaseUrl.value
   const apiKey = (antigravity ? upstreamApiKey.value : apiKeyValue.value).trim()
   return baseURL && apiKey
     ? { platform: form.platform, base_url: baseURL, api_key: apiKey, proxy_id: form.proxy_id }
@@ -4684,7 +4673,7 @@ const syncPreviewCredentials = computed(() => {
   return {
     platform: form.platform,
     type: form.type,
-    base_url: previewBaseUrl.value || undefined,
+    base_url: resolvedApiKeyBaseUrl.value || undefined,
     api_key: apiKeyValue.value,
     ...(modelMapping ? { model_mapping: modelMapping } : {})
   }
@@ -6198,7 +6187,7 @@ const handleSubmit = async () => {
 
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {
-    base_url: apiKeyBaseUrl.value.trim() || defaultApiKeyBaseUrl.value,
+    base_url: resolvedApiKeyBaseUrl.value,
     api_key: apiKeyValue.value.trim()
   }
   if (form.platform === 'gemini' && isOfficialGeminiBaseUrl(apiKeyBaseUrl.value)) {
@@ -6212,15 +6201,7 @@ const handleSubmit = async () => {
     credentials.account_mode = form.platform === 'opencode_go' ? openCodeAccountMode.value : accountMode.value
     credentials.api_protocol = apiProtocol.value
     if (apiProtocol.value === 'adaptive') {
-      const protocolBaseUrls = resolvedAdaptiveBaseUrls.value
-      credentials.api_base_urls = protocolBaseUrls
-      credentials.base_url = protocolBaseUrls.chat_completions
-    }
-    const resolvedCNBase = (
-      apiKeyBaseUrl.value.trim() || defaultCNBaseUrl(form.platform, currentOpenCodeOrCNMode(), apiProtocol.value)
-    ).trim()
-    if (apiProtocol.value !== 'adaptive' && resolvedCNBase) {
-      credentials.base_url = resolvedCNBase
+      credentials.api_base_urls = resolvedAdaptiveBaseUrls.value
     }
     // 智谱团队版 Coding Plan：组织/项目 ID 写入凭据（非空才写）
     if (form.platform === 'zhipu' && accountMode.value === 'coding') {

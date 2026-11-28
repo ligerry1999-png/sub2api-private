@@ -850,6 +850,31 @@ describe('CreateAccountModal OpenAI long-context billing', () => {
     })
   })
 
+  it('previews and saves the same native Kimi default when its URL is cleared', async () => {
+    const wrapper = mountModal()
+    const baseUrl = 'https://api.moonshot.cn/v1'
+    await selectButtonByText(wrapper, 'Kimi')
+    await selectButtonByText(wrapper, 'admin.accounts.cnProviders.apiProtocol.chatCompletions')
+    await wrapper.get('input[placeholder="https://api.moonshot.cn/v1"]').setValue('')
+    await wrapper.get('[data-tour="account-form-name"]').setValue('Kimi native')
+    await wrapper.get('form#create-account-form input[type="password"]').setValue('test-key')
+
+    expect(wrapper.getComponent(ModelWhitelistSelectorStub).props('syncCredentials')).toMatchObject({
+      platform: 'kimi', base_url: baseUrl
+    })
+    await selectButtonByText(wrapper, 'admin.accounts.upstreamBilling.syncGroup')
+    await flushPromises()
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({
+      platform: 'kimi', base_url: baseUrl, api_key: 'test-key', proxy_id: null
+    }, expect.anything())
+    await wrapper.get('form#create-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(createAccountMock.mock.calls.at(-1)?.[0]?.credentials).toMatchObject({
+      api_protocol: 'chat_completions', base_url: baseUrl
+    })
+    wrapper.unmount()
+  })
+
   it('exposes Agent Identity in the OpenAI authorization methods', async () => {
     const wrapper = mountModal()
     await selectButtonByText(wrapper, 'OpenAI')

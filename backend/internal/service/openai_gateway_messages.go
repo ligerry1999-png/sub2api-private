@@ -1226,6 +1226,14 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		events := apicompat.ResponsesEventToAnthropicEvents(&event, state)
 		if !clientDisconnected {
 			for _, evt := range events {
+				if isTerminalEvent && evt.Type == "message_delta" && evt.Usage != nil {
+					// Report the same normalized usage selected for settlement.
+					tokens := usage.billingUsageTokens()
+					evt.Usage.InputTokens = tokens.InputTokens
+					evt.Usage.OutputTokens = tokens.OutputTokens
+					evt.Usage.CacheCreationInputTokens = tokens.CacheCreationTokens
+					evt.Usage.CacheReadInputTokens = tokens.CacheReadTokens
+				}
 				sse, err := apicompat.ResponsesAnthropicEventToSSE(evt)
 				if err != nil {
 					logger.L().Warn("openai messages stream: failed to marshal event",

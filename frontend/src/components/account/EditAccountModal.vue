@@ -4550,11 +4550,20 @@ const handleUpstreamBillingRateSyncChange = (enabled: boolean) => {
   }
 }
 
-const billingBaseUrl = computed(() => (
-  isCNApiKeyAccount.value && editApiProtocol.value === 'adaptive'
-    ? editAdaptiveBaseUrls.value.chat_completions
-    : editBaseUrl.value
-).trim())
+const resolvedAdaptiveBaseUrls = computed(() => {
+  const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
+  return Object.fromEntries(editAdaptiveProtocolOptions.value.map(({ value }) => [
+    value, editAdaptiveBaseUrls.value[value].trim() || defaults[value],
+  ]))
+})
+
+const billingBaseUrl = computed(() => {
+  if (props.account?.type !== 'apikey') return editBaseUrl.value.trim()
+  if (isCNApiKeyAccount.value && editApiProtocol.value === 'adaptive') {
+    return resolvedAdaptiveBaseUrls.value.chat_completions
+  }
+  return editBaseUrl.value.trim() || defaultBaseUrl.value
+})
 const savedBillingBaseUrl = ref('')
 const upstreamGroupSource = computed(() => {
   const account = props.account
@@ -5743,13 +5752,12 @@ const handleSubmit = async () => {
     // For apikey type, handle credentials update
     if (props.account.type === 'apikey') {
       const currentCredentials = (props.account.credentials as Record<string, unknown>) || {}
-      const newBaseUrl = editBaseUrl.value.trim() || defaultBaseUrl.value
       const shouldApplyModelMapping = !isOpenAIModelRestrictionDisabled.value
 
       // Always update credentials for apikey type to handle model mapping changes
       const newCredentials: Record<string, unknown> = {
         ...currentCredentials,
-        base_url: newBaseUrl
+        base_url: billingBaseUrl.value
       }
 
       // 国产供应商：模式与协议写入凭据（决定额度/余额探测与转发端点/格式）。
@@ -5757,13 +5765,7 @@ const handleSubmit = async () => {
         newCredentials.account_mode = currentOpenCodeOrCNMode()
         newCredentials.api_protocol = editApiProtocol.value
         if (editApiProtocol.value === 'adaptive') {
-          const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
-          const protocolBaseUrls: Record<string, string> = {}
-          for (const item of editAdaptiveProtocolOptions.value) {
-            protocolBaseUrls[item.value] = (editAdaptiveBaseUrls.value[item.value] || defaults[item.value]).trim()
-          }
-          newCredentials.api_base_urls = protocolBaseUrls
-          newCredentials.base_url = protocolBaseUrls.chat_completions
+          newCredentials.api_base_urls = resolvedAdaptiveBaseUrls.value
         } else {
           delete newCredentials.api_base_urls
         }

@@ -474,11 +474,13 @@ describe('admin UsageTable tooltip', () => {
   it.each([
     ['shows', 'gpt-5.5-2026-01-01', true],
     ['hides', null, false],
-  ])('%s the actual response model for user rows', (_label, responseModel, visible) => {
+    ['shows after mappings', 'gpt-5.5-2026-01-01', true, 'gpt-5.5 → relay-gpt'],
+  ])('%s the actual response model for user rows', (_label, responseModel, visible, mapping) => {
     const row = {
       request_id: 'req-user-model-1',
       model: 'gpt-5.5',
       response_model: responseModel,
+      model_mapping_chain: mapping,
       actual_cost: 0,
       total_cost: 0,
       rate_multiplier: 1,
@@ -509,7 +511,8 @@ describe('admin UsageTable tooltip', () => {
 
     const text = wrapper.text()
     expect(text).toContain('gpt-5.5')
-    expect(text.includes('↳gpt-5.5-2026-01-01') || text.includes('↳ gpt-5.5-2026-01-01')).toBe(visible)
+    expect(text.includes('usage.responseModel')).toBe(visible)
+    expect(text.includes('gpt-5.5-2026-01-01')).toBe(visible)
   })
 
   it('shows requested and forwarded reasoning effort separately when they differ', () => {

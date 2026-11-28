@@ -788,6 +788,84 @@ describe('AccountUsageCell', () => {
   })
 
 
+  describe('Claude usage after credit redemption', () => {
+    const window = (utilization: number) => ({ utilization, resets_at: null, remaining_seconds: 0 })
+    const snapshot = (utilization: number): AccountUsageInfo => ({
+      five_hour: window(utilization), seven_day: null, seven_day_sonnet: null
+    })
+    const stubs = {
+      UsageProgressBar: {
+        props: ['label', 'utilization'],
+        template: '<div>{{ label }}|{{ utilization }}</div>'
+      },
+      ClaudeResetCreditsCell: {
+        emits: ['redeemed'],
+        template: '<div><slot name="pre-actions" /><button class="redeem" @click="$emit(\'redeemed\')">Redeem</button></div>'
+      }
+    }
+
+    it.each([false, true])('refreshes after the pending %s usage query settles', async (hasActiveQuery) => {
+      let resolvePending!: (usage: AccountUsageInfo) => void
+      if (hasActiveQuery) getUsage.mockResolvedValueOnce(snapshot(50))
+      getUsage.mockReturnValueOnce(new Promise(resolve => { resolvePending = resolve }))
+      getUsage.mockResolvedValueOnce(snapshot(0))
+      const account = makeAccount({ id: hasActiveQuery ? 8130 : 8131, platform: 'anthropic', type: 'oauth' })
+      const wrapper = mount(AccountUsageCell, { props: { account }, global: { stubs } })
+      await flushPromises()
+      if (hasActiveQuery) await wrapper.get('button:not(.redeem)').trigger('click')
+      await wrapper.get('.redeem').trigger('click')
+      expect(getUsage).toHaveBeenCalledTimes(hasActiveQuery ? 2 : 1)
+      resolvePending(snapshot(75))
+      await flushPromises()
+      expect(getUsage).toHaveBeenCalledTimes(hasActiveQuery ? 3 : 2)
+      expect(getUsage).toHaveBeenLastCalledWith(account.id, 'active', true)
+      expect(wrapper.text()).toContain('5h|0')
+      wrapper.unmount()
+    })
+
+    it('preserves a successful passive response when the post-reset probe throws', async () => {
+      let resolvePassive!: (usage: AccountUsageInfo) => void
+      getUsage.mockReturnValueOnce(new Promise(resolve => { resolvePassive = resolve }))
+      getUsage.mockRejectedValueOnce(new Error('upstream unavailable'))
+      const account = makeAccount({ id: 8132, platform: 'anthropic', type: 'oauth' })
+      const wrapper = mount(AccountUsageCell, { props: { account }, global: { stubs } })
+      await flushPromises()
+      await wrapper.get('.redeem').trigger('click')
+      resolvePassive(snapshot(42))
+      await flushPromises()
+      expect(wrapper.text()).toContain('5h|42')
+      expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+      expect(wrapper.get<HTMLButtonElement>('button:not(.redeem)').element.disabled).toBe(false)
+      wrapper.unmount()
+    })
+
+    it.each([{ error: 'unavailable' }, { error_code: 'quota_refresh_failed' }])(
+      'keeps the last observation and permits retry when an active query returns %o',
+      async (degraded) => {
+        const account = makeAccount({
+          id: degraded.error ? 8133 : 8134, platform: 'anthropic', type: 'oauth'
+        })
+        getUsage.mockResolvedValueOnce(snapshot(29))
+        getUsage.mockResolvedValueOnce({ ...snapshot(0), ...degraded })
+        getUsage.mockResolvedValueOnce(snapshot(10))
+        const wrapper = mount(AccountUsageCell, { props: { account }, global: { stubs } })
+        await flushPromises()
+        const query = wrapper.get('button:not(.redeem)')
+        await query.trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[role="alert"]').text()).toBe('common.error')
+        expect(wrapper.text()).toContain('5h|29')
+
+        await query.trigger('click')
+        await flushPromises()
+        expect(wrapper.text()).toContain('5h|10')
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+        expect(getUsage).toHaveBeenCalledTimes(3)
+        wrapper.unmount()
+      }
+    )
+  })
+
   describe('OpenAI quota freshness', () => {
     const observedAt = '2026-11-11T03:33:55Z'
     const snapshot = (): AccountUsageInfo => ({

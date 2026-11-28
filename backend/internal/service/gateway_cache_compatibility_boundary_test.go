@@ -178,13 +178,19 @@ func TestResponsesTerminalUsageMatchesAnthropicOutput(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.NotNil(t, result)
-			require.Equal(t, 10, result.Usage.InputTokens)
-			require.Equal(t, 2, result.Usage.OutputTokens)
-			require.Equal(t, 1, result.Usage.CacheCreationInputTokens)
-			require.Equal(t, 2, result.Usage.CacheReadInputTokens)
+			// Streaming Messages historically treats terminal event usage as authoritative.
+			// Buffered Messages uses the completed response usage when it is present.
+			wantInput, wantOutput, wantCreation, wantRead := 10, 2, 1, 2
+			if stream {
+				wantInput, wantOutput, wantCreation, wantRead = 20, 4, 4, 5
+			}
+			require.Equal(t, wantInput, result.Usage.InputTokens)
+			require.Equal(t, wantOutput, result.Usage.OutputTokens)
+			require.Equal(t, wantCreation, result.Usage.CacheCreationInputTokens)
+			require.Equal(t, wantRead, result.Usage.CacheReadInputTokens)
 			tokens := result.Usage.billingUsageTokens()
-			require.Equal(t, 7, tokens.InputTokens)
-			require.Equal(t, 1, tokens.CacheCreationTokens)
+			require.Equal(t, wantInput-wantCreation-wantRead, tokens.InputTokens)
+			require.Equal(t, wantCreation, tokens.CacheCreationTokens)
 			outputUsage := gjson.Get(recorder.Body.String(), "usage")
 			if stream {
 				for _, line := range strings.Split(recorder.Body.String(), "\n") {

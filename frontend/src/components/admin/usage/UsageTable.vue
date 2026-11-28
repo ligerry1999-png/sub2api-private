@@ -75,15 +75,10 @@
                 <span class="mr-0.5">↳</span>{{ row.upstream_model }}
               </div>
             </div>
-            <div v-else-if="row.response_model && row.response_model !== row.model" class="space-y-0.5">
-              <div class="break-all font-medium text-gray-900 dark:text-white">
-                {{ row.model }}
-              </div>
-              <div class="break-all text-gray-500 dark:text-gray-400" :title="t('usage.responseModel')">
-                <span class="mr-0.5">↳</span>{{ row.response_model }}
-              </div>
-            </div>
             <span v-else class="font-medium text-gray-900 dark:text-white">{{ row.model }}</span>
+            <div v-if="hasDistinctResponseModel(row)" class="break-all pl-3 text-gray-500 dark:text-gray-400">
+              <span class="mr-1">↳ {{ t('usage.responseModel') }}</span>{{ row.response_model }}
+            </div>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
               class="break-all pl-3 text-[11px]"
@@ -659,6 +654,12 @@ const hasReasoningEffortMapping = (row: AdminUsageLog): boolean => {
 }
 
 const sentUpstreamModel = (row: AdminUsageLog): string => row.upstream_model?.trim() || row.model?.trim() || ''
+
+const hasDistinctResponseModel = (row: AdminUsageLog): boolean => {
+  const returned = row.response_model?.trim()
+  if (!returned || returned === row.model?.trim() || returned === sentUpstreamModel(row)) return false
+  return !row.model_mapping_chain?.split('→').some((step) => step.trim() === returned)
+}
 
 const normalizeModelVariant = (model: string): string => model
   .trim()

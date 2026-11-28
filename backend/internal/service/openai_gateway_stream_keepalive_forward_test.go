@@ -182,7 +182,7 @@ func TestCodexKeepaliveDoesNotCommitHeadersBeforeFailover(t *testing.T) {
 		accountType string
 		clientUA    string
 	}{
-		{accountType: AccountTypeOAuth},
+		{accountType: AccountTypeOAuth, clientUA: "codex_cli_rs/0.146.0"},
 		{accountType: AccountTypeAPIKey, clientUA: "codex_cli_rs/0.146.0"},
 	} {
 		t.Run(tc.accountType, func(t *testing.T) {

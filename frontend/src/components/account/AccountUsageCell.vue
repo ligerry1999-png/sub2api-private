@@ -92,7 +92,7 @@
         button shares its row once usage data exists.
       -->
       <div v-if="activeQueryError" role="alert" class="text-xs text-red-500">{{ activeQueryError }}</div>
-      <ClaudeResetCreditsCell :account="account" class="mt-1" @redeemed="loadActiveUsage">
+      <ClaudeResetCreditsCell :account="account" class="mt-1" @redeemed="handleClaudeRedeemed">
         <template v-if="usageInfo" #pre-actions>
           <span
             v-if="usageInfo.source === 'passive'"
@@ -843,6 +843,7 @@ onBeforeUnmount(() => { unmounted.value = true })
 const loading = ref(false)
 const activeQueryLoading = ref(false)
 let pendingUsageRefresh = false
+let pendingRedemptionRefresh = false
 const activeQueryError = ref<string | null>(null)
 const error = ref<string | null>(null)
 let usageRequestGeneration = 0
@@ -1600,6 +1601,7 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
       usageInfo.value = cached.data
       error.value = null
       loading.value = false
+      flushRedemptionRefresh()
       return
     }
   }
@@ -1625,7 +1627,10 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
       console.error('Failed to load usage:', e)
     }
   } finally {
-    if (isCurrentUsageRequest(accountID, generation)) loading.value = false
+    if (isCurrentUsageRequest(accountID, generation)) {
+      loading.value = false
+      flushRedemptionRefresh()
+    }
   }
 }
 
@@ -1706,6 +1711,11 @@ const loadActiveUsage = async () => {
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
     if (isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value) {
+      if (result.error || result.error_code) {
+        activeQueryError.value = t('common.error')
+        usageInfo.value ??= result
+        return
+      }
       activeQueryError.value = null
       error.value = null
       usageInfo.value = result
@@ -1719,12 +1729,27 @@ const loadActiveUsage = async () => {
   } finally {
     if (isCurrentUsageRequest(accountID, generation)) {
       activeQueryLoading.value = false
-      if (pendingUsageRefresh) {
+      if (!flushRedemptionRefresh() && pendingUsageRefresh) {
         pendingUsageRefresh = false
         refreshUsageManually()
       }
     }
   }
+}
+
+const handleClaudeRedeemed = () => {
+  if (activeQueryLoading.value || (!isBatchManaged.value && loading.value)) {
+    pendingRedemptionRefresh = true
+    return
+  }
+  void loadActiveUsage()
+}
+
+function flushRedemptionRefresh(): boolean {
+  if (!pendingRedemptionRefresh) return false
+  pendingRedemptionRefresh = false
+  handleClaudeRedeemed()
+  return true
 }
 
 // The probe persists upstream quota state; refresh this cell so its compact
@@ -1885,6 +1910,7 @@ watch(
     usageRequestGeneration++
     activeQueryLoading.value = false
     pendingUsageRefresh = false
+    pendingRedemptionRefresh = false
     activeQueryError.value = null
     loading.value = false
     error.value = null

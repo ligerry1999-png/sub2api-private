@@ -12,6 +12,18 @@ const interval: IntervalFormEntry = {
   cache_read_multiplier: null, per_request_price: null,
 }
 
+it('lets administrators clear a saved OpenAI one-hour cache write price', async () => {
+  const wrapper = mount(IntervalRow, {
+    props: { interval: { ...interval, cache_write_1h_price: 4 }, mode: 'token', platform: 'openai' }
+  })
+  const label = wrapper.findAll('label').find(el => el.text().includes('cacheWrite1hPriceShort'))
+  expect(label).toBeDefined()
+  const input = wrapper.findAll('input').find(el => el.element.parentElement === label?.element.parentElement)
+  expect(input?.element.value).toBe('4')
+  await input?.setValue('')
+  expect(wrapper.emitted('update')?.[0]?.[0]).toMatchObject({ cache_write_1h_price: null })
+})
+
 describe('pricing interval token bounds', () => {
   it.each([
     ['1e6', 1000000, 1000000],

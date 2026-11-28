@@ -70,6 +70,40 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).toBe('none')
   })
 
+  it('allows focus to move from the trigger into the tooltip and dismisses on focus outside', async () => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      slots: { trigger: '<button type="button">Help</button>', default: '<a href="#details">Details</a>' }
+    })
+    const trigger = wrapper.get('button').element as HTMLButtonElement
+    const tooltip = getTooltipElement()
+    const link = tooltip.querySelector('a')!
+    trigger.focus()
+    await nextTick()
+    expect(tooltip.style.display).not.toBe('none')
+
+    link.focus()
+    await nextTick()
+    expect(document.activeElement).toBe(link)
+    expect(tooltip.style.display).not.toBe('none')
+
+    link.blur()
+    await nextTick()
+    expect(tooltip.style.display).toBe('none')
+  })
+
+  it('does not include the hover bridge when fitting the tooltip above its trigger', async () => {
+    const wrapper = mount(HelpTooltip, { props: { content: 'copyable details' } })
+    const trigger = wrapper.get('.group')
+    const tooltip = getTooltipElement()
+    vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 100, 16, 16))
+    vi.spyOn(tooltip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 256, 40))
+    vi.spyOn(tooltip, 'scrollHeight', 'get').mockReturnValue(52)
+    await trigger.trigger('mouseenter')
+    await nextTick()
+    expect(tooltip.style.top).toBe('52px')
+  })
+
   it('supports click-to-toggle details and closes on outside click', async () => {
     const wrapper = mount(HelpTooltip, {
       attachTo: document.body,

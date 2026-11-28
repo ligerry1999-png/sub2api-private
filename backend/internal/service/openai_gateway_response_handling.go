@@ -85,7 +85,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	codexRequest := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) ||
 		strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader)) != "" ||
 		(s.cfg != nil && s.cfg.Gateway.ForceCodexCLI)
-	turnStatePending := !c.Writer.Written() && (account.IsOpenAIOAuthLike() || codexRequest ||
+	turnStatePending := !c.Writer.Written() && (codexRequest ||
 		strings.TrimSpace(attemptResponseHeaders.Get(openAICodexTurnStateHeader)) != "")
 
 	// Set SSE response headers

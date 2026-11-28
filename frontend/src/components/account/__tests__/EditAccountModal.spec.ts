@@ -357,6 +357,13 @@ describe('EditAccountModal', () => {
     expect(previewUpstreamGroup).toHaveBeenLastCalledWith({
       platform: 'openai', base_url: 'https://new-relay.example', api_key: 'replacement-key', proxy_id: null
     }, expect.anything())
+    await flushPromises()
+    await wrapper.get('input[placeholder="https://api.openai.com"]').setValue('')
+    expect(sync.element.disabled).toBe(false)
+    await sync.trigger('click')
+    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({
+      platform: 'openai', base_url: 'https://api.openai.com', api_key: 'replacement-key', proxy_id: null
+    }, expect.anything())
     wrapper.unmount()
   })
 
