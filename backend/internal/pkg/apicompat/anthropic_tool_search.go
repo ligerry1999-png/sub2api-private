@@ -279,7 +279,15 @@ func jsonObjectOrEmpty(raw string) json.RawMessage {
 	return json.RawMessage(raw)
 }
 
-func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+func sameToolSearchOutput(a, b ResponsesOutput) bool {
+	return a.Type == "tool_search_call" && b.Type == "tool_search_call" &&
+		(a.CallID == "" || b.CallID == "" || a.CallID == b.CallID) &&
+		(a.ID == "" || b.ID == "" || a.ID == b.ID) &&
+		(a.Execution == "" || b.Execution == "" || a.Execution == b.Execution) &&
+		(a.Arguments == "" || b.Arguments == "" || a.Arguments == b.Arguments)
+}
+
+func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	if item.Execution == "server" {
 		return nil
 	}
@@ -293,16 +301,22 @@ func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, state 
 	if len(keys) == 0 {
 		keys = append(keys, "index:"+strconv.Itoa(outputIndex))
 	}
-	for _, key := range keys {
-		if state.toolSearchEmitted[key] {
-			return nil
-		}
-	}
+	alreadyEmitted := terminal && sameToolSearchOutput(state.toolSearchEmittedAt[outputIndex], item)
 	if state.toolSearchEmitted == nil {
 		state.toolSearchEmitted = make(map[string]bool)
 	}
 	for _, key := range keys {
+		alreadyEmitted = alreadyEmitted || state.toolSearchEmitted[key]
 		state.toolSearchEmitted[key] = true
+	}
+	if alreadyEmitted {
+		return nil
+	}
+	if !terminal {
+		if state.toolSearchEmittedAt == nil {
+			state.toolSearchEmittedAt = make(map[int]ResponsesOutput)
+		}
+		state.toolSearchEmittedAt[outputIndex] = item
 	}
 	events := closeCurrentBlock(state)
 	block := toolSearchCallToolUse(item)

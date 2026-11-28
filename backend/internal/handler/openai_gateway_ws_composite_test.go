@@ -46,18 +46,23 @@ func TestOpenAIResponsesWebSocket_CompositeAlias(t *testing.T) {
 			for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeDedicated} {
 				t.Run(platform+"/"+endpoint+"/"+mode, func(t *testing.T) {
 					upstream := "gpt-5.4"
+					metadata := `,"metadata":{"user_id":"session-owner","USER_ID":"user label"}`
 					if platform == service.PlatformGrok {
 						upstream = "grok-4.3"
+						metadata = ""
 					}
 					got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
-						firstPayload:  `{"type":"response.create","model":"public-alias","input":"hi"}`,
-						secondPayload: `{"type":"response.create","input":"again"}`,
+						firstPayload:  `{"type":"response.create","model":"public-alias","input":"hi"` + metadata + `}`,
+						secondPayload: `{"type":"response.create","input":"again"` + metadata + `}`,
 						group:         compositeWSGroup("public-alias"), accountPlatform: platform, ingressMode: mode,
 						compositeResolver: compositeWSResolver(platform, endpoint, upstream),
 					})
 					require.Len(t, got.upstreamPayloads, 2)
 					for i, payload := range got.upstreamPayloads {
 						require.Equal(t, upstream, gjson.GetBytes(payload, "model").String())
+						if platform == service.PlatformOpenAI {
+							require.JSONEq(t, `{"user_id":"session-owner","USER_ID":"user label"}`, gjson.GetBytes(payload, "metadata").Raw)
+						}
 						require.Equal(t, "public-alias", gjson.GetBytes(got.clientEvents[i], "response.model").String())
 						require.Equal(t, "public-alias", got.logs[i].RequestedModel)
 						require.NotNil(t, got.logs[i].UpstreamModel)

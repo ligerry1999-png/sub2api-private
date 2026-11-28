@@ -1768,28 +1768,36 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 			}
 		}
 	}
-	if toolCall.Index != nil && toolCall.Function.Name == "" && state.hasUnindexedToolCall {
+	if toolCall.Index != nil && state.hasUnindexedToolCall {
 		// An upstream can add the index only on a later fragment. A sparse
 		// index may point at a different local slot, so try the last unindexed
 		// call as well if it has no conflicting identity.
 		for _, slot := range [...]int{*toolCall.Index, state.lastUnindexedToolCall} {
-			if prior := state.ToolCalls[slot]; prior != nil && prior.Index == nil &&
-				(toolCall.ID == "" || !state.toolCallHasUpstreamID[slot]) {
-				state.toolCallSlotsByIndex[*toolCall.Index] = slot
-				return slot
+			prior := state.ToolCalls[slot]
+			if prior == nil || prior.Index != nil ||
+				(toolCall.ID != "" && (*toolCall.Index != 0 || state.toolCallHasUpstreamID[slot])) {
+				continue
 			}
+			if name := toolCall.Function.Name; name != "" && prior.Function.Name != "" && name != prior.Function.Name {
+				continue
+			}
+			state.toolCallSlotsByIndex[*toolCall.Index] = slot
+			return slot
 		}
 	}
 	if toolCall.Index == nil {
 		last := state.lastToolCallSlot
 		if state.hasUnindexedToolCall {
 			last = state.lastUnindexedToolCall
-		} else if toolCall.ID == "" {
+		} else {
 			// Keep the implicit index zero used by legacy indexed streams.
 			if slot, exists := state.toolCallSlotsByIndex[0]; exists {
+				zero := state.ToolCalls[slot]
 				name := toolCall.Function.Name
-				zeroName := state.ToolCalls[slot].Function.Name
-				if name == "" || zeroName == "" || name == zeroName {
+				zeroName := zero.Function.Name
+				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
+					(zero.Function.Arguments != "" && !json.Valid([]byte(zero.Function.Arguments))))
+				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) {
 					return slot
 				}
 			}

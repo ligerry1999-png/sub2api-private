@@ -531,7 +531,7 @@ type bufferedFuncCall struct {
 	ServerSideSearch bool
 }
 
-type bufferedWebSearch struct {
+type bufferedIndexedOutput struct {
 	outputIndex int
 	item        ResponsesOutput
 }
@@ -541,8 +541,8 @@ type bufferedWebSearch struct {
 // (response.completed / response.done) carries an empty output array.
 type BufferedResponseAccumulator struct {
 	// tool_search_call items arrive complete on output_item.done.
-	toolSearchCalls []ResponsesOutput
-	webSearchCalls  []bufferedWebSearch
+	toolSearchCalls []bufferedIndexedOutput
+	webSearchCalls  []bufferedIndexedOutput
 
 	text                 strings.Builder
 	refusal              strings.Builder
@@ -613,10 +613,10 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 		}
 		switch event.Item.Type {
 		case "tool_search_call":
-			a.toolSearchCalls = append(a.toolSearchCalls, *event.Item)
+			a.toolSearchCalls = append(a.toolSearchCalls, bufferedIndexedOutput{event.OutputIndex, *event.Item})
 		case "web_search_call":
 			if event.Item.Status == "completed" {
-				a.webSearchCalls = append(a.webSearchCalls, bufferedWebSearch{event.OutputIndex, *event.Item})
+				a.webSearchCalls = append(a.webSearchCalls, bufferedIndexedOutput{event.OutputIndex, *event.Item})
 			}
 		case "function_call":
 			if idx, ok := a.outputIndexToFuncIdx[event.OutputIndex]; ok {
@@ -696,7 +696,9 @@ func (a *BufferedResponseAccumulator) BuildOutput() []ResponsesOutput {
 			Arguments:             a.funcCalls[i].Args.String(),
 		})
 	}
-	out = append(out, a.toolSearchCalls...)
+	for _, call := range a.toolSearchCalls {
+		out = append(out, call.item)
+	}
 	for _, call := range a.webSearchCalls {
 		out = append(out, call.item)
 	}
@@ -763,11 +765,15 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 		}
 	}
 	a.supplementWebSearchOutput(resp)
-	for _, call := range a.toolSearchCalls {
+	for _, buffered := range a.toolSearchCalls {
+		call := buffered.item
 		index := slices.IndexFunc(resp.Output, func(item ResponsesOutput) bool {
 			return item.Type == "tool_search_call" &&
 				((call.CallID != "" && item.CallID == call.CallID) || (call.ID != "" && item.ID == call.ID))
 		})
+		if n := buffered.outputIndex; index < 0 && n >= 0 && n < len(resp.Output) && sameToolSearchOutput(resp.Output[n], call) {
+			index = n
+		}
 		if index < 0 {
 			resp.Output = append(resp.Output, call)
 			continue
@@ -775,6 +781,9 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 		item := &resp.Output[index]
 		if item.Arguments == "" {
 			item.Arguments = call.Arguments
+		}
+		if item.Status == "" {
+			item.Status = call.Status
 		}
 		if item.Execution == "" {
 			item.Execution = call.Execution

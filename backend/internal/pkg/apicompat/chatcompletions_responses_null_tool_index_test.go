@@ -207,6 +207,60 @@ func TestStream_ImplicitZeroAfterUnindexedCallReceivesExplicitIndex(t *testing.T
 	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
 }
 
+func TestStream_ImplicitZeroReceivesLateIdentifierAfterAnotherIndexedTool(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 2)
+	for _, call := range calls {
+		switch call.CallID {
+		case "call_a":
+			require.JSONEq(t, `{"key":1}`, call.Arguments)
+		case "call_b":
+			require.JSONEq(t, `{}`, call.Arguments)
+		default:
+			t.Fatalf("unexpected tool call %s", call.CallID)
+		}
+	}
+}
+
+func TestStream_NewIndexedCallKeepsPreviouslyUnindexedToolSeparate(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"write","arguments":"2}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 2)
+	require.Equal(t, "read", calls[0].Name)
+	require.JSONEq(t, `{}`, calls[0].Arguments)
+	require.Equal(t, "call_b", calls[1].CallID)
+	require.JSONEq(t, `{"key":2}`, calls[1].Arguments)
+}
+
+func TestStream_LateIndexAndNameCompleteUnindexedCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 1)
+	require.Equal(t, "call_a", calls[0].CallID)
+	require.JSONEq(t, `{"key":1}`, calls[0].Arguments)
+}
+
 func TestStream_IndexedContinuationFindsPreviouslyUnindexedToolCall(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{

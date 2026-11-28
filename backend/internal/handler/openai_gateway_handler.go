@@ -2727,6 +2727,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if decision.Matched {
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			wsRouteModel = decision.UpstreamModel
+			if decision.TargetPlatform == service.PlatformOpenAI {
+				scanFields = requestmodel.ConflictingOpenAIField
+			}
 		}
 	}
 	ctx = c.Request.Context()

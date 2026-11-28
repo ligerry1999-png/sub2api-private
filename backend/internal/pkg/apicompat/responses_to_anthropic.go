@@ -232,6 +232,7 @@ type ResponsesEventToAnthropicState struct {
 	PendingThinkingSignature string
 	HasToolCall              bool
 	toolSearchEmitted        map[string]bool
+	toolSearchEmittedAt      map[int]ResponsesOutput
 	webSearchEmitted         map[string]bool
 	webSearchByOutputIndex   map[int]string
 
@@ -678,7 +679,7 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	// The native tool_search_call carries its arguments only on done.
 	if evt.Item.Type == "tool_search_call" {
 		if evt.Item.Arguments != "" {
-			return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, state)
+			return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, false, state)
 		}
 		return nil
 	}
@@ -836,7 +837,7 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			}
 			if evt.Response.Status == "completed" ||
 				(evt.Response.Status == "incomplete" && item.Status == "completed" && item.Arguments != "") {
-				events = append(events, resToAnthHandleToolSearchDone(item, index, state)...)
+				events = append(events, resToAnthHandleToolSearchDone(item, index, true, state)...)
 			}
 		}
 		switch evt.Response.Status {

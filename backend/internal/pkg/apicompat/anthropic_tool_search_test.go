@@ -168,6 +168,39 @@ func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
 	require.Equal(t, call, resp.Output[1])
 }
 
+func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
+	doneItem := ResponsesOutput{
+		Type: "tool_search_call", CallID: "call_search", Status: "completed",
+		Execution: "client", Arguments: `{"query":"docs"}`,
+	}
+	terminalItem := doneItem
+	terminalItem.CallID = ""
+	terminalItem.ID = "toolsearch_1"
+	done := &ResponsesStreamEvent{Type: "response.output_item.done", Item: &doneItem}
+	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{terminalItem}}
+	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: resp}
+
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	events := ResponsesEventToAnthropicEvents(done, state)
+	events = append(events, ResponsesEventToAnthropicEvents(terminal, state)...)
+	var issued []string
+	for _, event := range events {
+		if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
+			issued = append(issued, event.ContentBlock.ID)
+		}
+	}
+	require.Equal(t, []string{"call_search"}, issued)
+
+	acc := NewBufferedResponseAccumulator()
+	acc.ProcessEvent(done)
+	acc.SupplementResponseOutput(resp)
+	require.Len(t, resp.Output, 1)
+	require.Equal(t, "call_search", resp.Output[0].CallID)
+	require.Equal(t, "toolsearch_1", resp.Output[0].ID)
+	require.Len(t, ResponsesToAnthropic(resp, "test").Content, 1)
+}
+
 func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
 	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture"}
