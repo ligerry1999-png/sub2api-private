@@ -166,9 +166,8 @@ func TestImageEditMultipartModelComesFromForm(t *testing.T) {
 	apiKey := allowlistAPIKey(true, "gpt-image-2")
 	apiKey.Group.Platform = service.PlatformOpenAI
 	router, bodies := newRequestFieldConflictTestRouter(apiKey)
-	var body bytes.Buffer
-	body.WriteString(`{"model":"preamble-only"}` + "\r\n")
-	writer := multipart.NewWriter(&body)
+	body := bytes.NewBufferString(`{"model":"preamble-only"}` + "\r\n")
+	writer := multipart.NewWriter(body)
 	require.NoError(t, writer.WriteField("model", "gpt-image-2"))
 	require.NoError(t, writer.WriteField("prompt", "A blue circle"))
 	require.NoError(t, writer.Close())
