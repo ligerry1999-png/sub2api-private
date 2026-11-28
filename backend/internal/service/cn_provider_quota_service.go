@@ -56,7 +56,7 @@ type CNProviderQuotaProbeResult struct {
 	Provider        string        `json:"provider"`
 	Source          string        `json:"source"`
 	Success         bool          `json:"success"`
-	CredentialValid bool          `json:"credential_valid"` // false = 401/403 鉴权失败
+	CredentialValid bool          `json:"credential_valid"` // StatusCode distinguishes HTTP 401/403.
 	Tiers           []CNQuotaTier `json:"tiers,omitempty"`
 	PlanLevel       string        `json:"plan_level,omitempty"` // 智谱套餐等级
 	StatusCode      int           `json:"status_code,omitempty"`
@@ -234,6 +234,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return result, nil
 	}
 	if readErr != nil || !gjson.ValidBytes(bodyBytes) {
+		result.CredentialValid = true
 		result.Error = "Quota response was incomplete or invalid; keeping the previous snapshot"
 		return result, nil
 	}
@@ -454,17 +455,22 @@ func parseKimiUsageTiers(body []byte) []CNQuotaTier {
 		}
 	}
 
-	// 周窗口：usages.limit_7d 优先，顶层 usage（老套餐单数）兜底。
+	// 周窗口：usages.limit_7d 优先，顶层 usage（老套餐单数）补缺失的重置时间或用量。
+	legacyWeekly := gjson.GetBytes(body, "usage")
+	legacyReset := cnNormalizeResetTime(legacyWeekly.Get("resetTime").Value())
 	if tier, ok := kimiUsedRatioTier(body, "limit_7d", "weekly"); ok {
+		if tier.ResetAt == "" {
+			tier.ResetAt = legacyReset
+		}
 		tiers = append(tiers, tier)
-	} else if usage := gjson.GetBytes(body, "usage"); usage.Exists() {
-		limit, okLimit := cnParseF64(usage.Get("limit").Value())
-		remaining, okRemaining := cnParseF64(usage.Get("remaining").Value())
+	} else if legacyWeekly.Exists() {
+		limit, okLimit := cnParseF64(legacyWeekly.Get("limit").Value())
+		remaining, okRemaining := cnParseF64(legacyWeekly.Get("remaining").Value())
 		if okLimit && okRemaining && limit > 0 && remaining >= 0 && remaining <= limit {
 			tiers = append(tiers, CNQuotaTier{
 				Window:      "weekly",
 				UsedPercent: (limit - remaining) / limit * 100,
-				ResetAt:     cnNormalizeResetTime(usage.Get("resetTime").Value()),
+				ResetAt:     legacyReset,
 			})
 		}
 	}

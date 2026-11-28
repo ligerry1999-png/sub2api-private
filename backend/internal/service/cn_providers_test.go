@@ -183,6 +183,15 @@ func TestParseKimiUsageTiers_LegacyWithUsedRatio(t *testing.T) {
 	require.Equal(t, "2026-10-07T05:04:38Z", tiers[1].ResetAt)
 }
 
+func TestParseKimiWeeklyRatioRetainsTheReportedLegacyReset(t *testing.T) {
+	body := []byte(`{
+		"usage":{"limit":"100","remaining":"80","resetTime":"2026-12-03T05:04:39Z"},
+		"usages":{"limit_7d":{"used_ratio":1}}
+	}`)
+	tiers := parseKimiUsageTiers(body)
+	require.Equal(t, []CNQuotaTier{{Window: "weekly", UsedPercent: 100, ResetAt: "2026-12-03T05:04:39Z"}}, tiers)
+}
+
 // TestParseZhipuTokenTiers_UnitClassification 显式 unit（3=5h / 6=weekly）优先分类，
 // 不能被 reset 时间排序覆盖（周期末尾周窗口会更早重置）。
 func TestParseZhipuTokenTiers_UnitClassification(t *testing.T) {
