@@ -174,6 +174,24 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(512<<20), memoryLimitFromSources(16<<30, 512<<20, bound))
 	})
 
+	t.Run("matching mount without readable limit data is unresolved", func(t *testing.T) {
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		root := filepath.Join(t.TempDir(), "mount")
+		writeFile(t, self, "0::/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 / "+root+" rw - cgroup2 cgroup rw\n")
+		unknown := cgroupMemoryBound{limit: noCgroupMemoryLimit, unresolved: true}
+		require.Equal(t, unknown, cgroupMemoryLimit(root, self))
+		require.NoError(t, os.MkdirAll(filepath.Join(root, "relay", "memory.max"), 0o755))
+		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+		// The root read succeeds but cannot stand in for an unreadable leaf.
+		require.Equal(t, unknown, cgroupMemoryLimit(root, self))
+		require.Zero(t, memoryLimitFromSources(16<<30, 0, unknown))
+		require.NoError(t, os.Remove(filepath.Join(root, "relay", "memory.max")))
+		writeFile(t, filepath.Join(root, "relay", "memory.max"), "max\n")
+		require.Equal(t, cgroupMemoryBound{limit: noCgroupMemoryLimit}, cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("namespace can inherit an ancestor mount", func(t *testing.T) {
 		root := t.TempDir()
 		proc := t.TempDir()

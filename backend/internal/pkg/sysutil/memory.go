@@ -23,7 +23,8 @@ type cgroupMemoryBound struct {
 
 // MemoryLimitBytes returns the memory available to this process: the smallest
 // of physical memory, the cgroup (container/systemd) limit and GOMEMLIMIT.
-// It returns 0 for an explicit zero limit or when no limit can be determined.
+// It returns 0 for an explicit zero limit or an unresolved process hierarchy
+// without GOMEMLIMIT. A visible ancestor may only bound the unknown limit.
 func MemoryLimitBytes() uint64 {
 	goLimit := debug.SetMemoryLimit(-1)
 	if goLimit == 0 {
@@ -131,20 +132,22 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			relative, ok = "", true
 		}
 		if ok {
+			mountLimit, readable := cgroupPathMemoryLimit(mount.point, relative, limitFile)
 			// A v2 subtree mount exposes the process but can hide stricter
 			// ancestor limits above its mount root.
 			if root != "" && limitFile == "memory.max" {
 				partial = true
 			} else {
-				resolved = true
+				resolved = resolved || readable
 			}
-			limit = min(limit, cgroupPathMemoryLimit(mount.point, relative, limitFile))
+			limit = min(limit, mountLimit)
 		} else if root != "" && strings.ReplaceAll(root, "/..", "") == "" {
 			// A mount inherited across a cgroup namespace boundary can expose
 			// an ancestor root as /.. without exposing the namespace root's name.
 			partial = true
 			inheritedAncestor = true
-			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
+			mountLimit, _ := cgroupPathMemoryLimit(mount.point, "", limitFile)
+			limit = min(limit, mountLimit)
 		}
 	}
 	// A locally mounted v2 "/" may be only the namespace root. Seeing an
@@ -157,14 +160,15 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 // visible in this mount (e.g. a host path inside a container) are skipped.
 // Reads go through os.Root, so a cgroup path from /proc/self/cgroup can never
 // resolve outside the mount.
-func cgroupPathMemoryLimit(mount, cgroupPath, limitFile string) uint64 {
+func cgroupPathMemoryLimit(mount, cgroupPath, limitFile string) (uint64, bool) {
 	mountRoot, err := os.OpenRoot(mount)
 	if err != nil {
-		return noCgroupMemoryLimit
+		return noCgroupMemoryLimit, false
 	}
 	defer func() { _ = mountRoot.Close() }()
 	limit := noCgroupMemoryLimit
 	dir := path.Clean("/" + cgroupPath)
+	measured, readFailed := false, false
 	if limitFile == "memory.limit_in_bytes" {
 		// The v1 controller reports inherited limits even for ancestors outside
 		// the visible subtree mount.
@@ -172,7 +176,7 @@ func cgroupPathMemoryLimit(mount, cgroupPath, limitFile string) uint64 {
 		if raw, err := mountRoot.ReadFile(statFile); err == nil {
 			for _, line := range strings.Split(string(raw), "\n") {
 				if field, value, ok := strings.Cut(line, " "); ok && field == "hierarchical_memory_limit" {
-					limit = parseCgroupLimit(value)
+					limit, measured = parseCgroupLimit(value)
 					break
 				}
 			}
@@ -180,28 +184,32 @@ func cgroupPathMemoryLimit(mount, cgroupPath, limitFile string) uint64 {
 	}
 	for ; ; dir = path.Dir(dir) {
 		name := filepath.Join(filepath.FromSlash(strings.TrimPrefix(dir, "/")), limitFile)
-		limit = min(limit, readCgroupLimitFile(mountRoot, name))
+		raw, err := mountRoot.ReadFile(name)
+		if err == nil {
+			memoryLimit, valid := parseCgroupLimit(string(raw))
+			limit = min(limit, memoryLimit)
+			measured = measured || valid
+			readFailed = readFailed || !valid
+		} else if !os.IsNotExist(err) {
+			readFailed = true
+		}
 		if dir == "/" {
-			return limit
+			return limit, measured && !readFailed
 		}
 	}
 }
 
-func readCgroupLimitFile(mountRoot *os.Root, name string) uint64 {
-	raw, err := mountRoot.ReadFile(name)
-	if err != nil {
-		return noCgroupMemoryLimit
+func parseCgroupLimit(text string) (uint64, bool) {
+	text = strings.TrimSpace(text)
+	if text == "max" {
+		return noCgroupMemoryLimit, true
 	}
-	return parseCgroupLimit(string(raw))
-}
-
-func parseCgroupLimit(text string) uint64 {
-	v, err := strconv.ParseUint(strings.TrimSpace(text), 10, 64)
+	v, err := strconv.ParseUint(text, 10, 64)
 	// v2 reports "max" when unlimited; v1 reports a page-rounded huge value.
 	if err != nil || v >= 1<<60 {
-		return noCgroupMemoryLimit
+		return noCgroupMemoryLimit, err == nil
 	}
-	return v
+	return v, true
 }
 
 func goMemoryLimit(limit int64) uint64 {
