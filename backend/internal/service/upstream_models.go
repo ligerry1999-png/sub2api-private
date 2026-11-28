@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -952,20 +953,34 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 	if err != nil {
 		return nil, err
 	}
+	// Only advertise models from the region that will serve their requests.
+	models = slices.DeleteFunc(models, func(model string) bool {
+		return account.VertexLocation(model) != location
+	})
+	additionalLocations := make(map[string]struct{})
 	if isVertexMultiRegion(location) {
-		// Use the same route selection as live requests, including account overrides.
-		models = slices.DeleteFunc(models, func(model string) bool {
-			return account.VertexLocation(model) != location
-		})
-		globalModels, err := listVertexGeminiPublisherModels(vertexGlobalLocation, fetchPage)
+		additionalLocations[vertexGlobalLocation] = struct{}{}
+	}
+	overrides, _ := account.Credentials["vertex_model_locations"].(map[string]any)
+	for model := range overrides {
+		if strings.HasPrefix(model, "gemini-") {
+			target := account.VertexLocation(model)
+			if target != location && vertexLocationPattern.MatchString(target) {
+				additionalLocations[target] = struct{}{}
+			}
+		}
+	}
+	for _, target := range slices.Sorted(maps.Keys(additionalLocations)) {
+		targetModels, err := listVertexGeminiPublisherModels(target, fetchPage)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			slog.Warn("vertex global model catalog unavailable", "account_id", account.ID, "location", location)
+			slog.Warn("vertex additional model catalog unavailable", "account_id", account.ID, "location", target)
+			continue
 		}
-		for _, model := range globalModels {
-			if account.VertexLocation(model) == vertexGlobalLocation {
+		for _, model := range targetModels {
+			if account.VertexLocation(model) == target {
 				models = append(models, model)
 			}
 		}

@@ -199,6 +199,26 @@ func TestFetchUpstreamSupportedModelsVertexUsesOverridesWhenRegionalCatalogIsEmp
 	require.Equal(t, "aiplatform.googleapis.com", upstream.requests[1].URL.Hostname())
 }
 
+func TestFetchUpstreamSupportedModelsVertexQueriesExplicitThirdRegion(t *testing.T) {
+	t.Parallel()
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`),
+		vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`),
+		vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"},{"name":"publishers/google/models/gemini-2.5-flash"}]}`),
+	}}
+	account := vertexModelSyncTestAccount(map[string]any{
+		"location": "eu",
+		"vertex_model_locations": map[string]any{
+			"gemini-3.8-flash": "us",
+		},
+	})
+	models, err := vertexModelSyncTestService(upstream).FetchUpstreamSupportedModels(t.Context(), account)
+	require.NoError(t, err)
+	require.Equal(t, []string{"gemini-3.8-flash"}, models)
+	require.Len(t, upstream.requests, 3)
+	require.Equal(t, "aiplatform.us.rep.googleapis.com", upstream.requests[2].URL.Hostname())
+}
+
 func TestFetchUpstreamSupportedModelsVertexWithoutGeminiModelsFails(t *testing.T) {
 	t.Parallel()
 
