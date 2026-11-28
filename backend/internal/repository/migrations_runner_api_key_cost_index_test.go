@@ -22,10 +22,10 @@ func TestApplyMigrationsFS_NonTransactionalMigration_APIKeyCostIndexDropsInvalid
 		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS.*FROM pg_partitioned_table").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
-	mock.ExpectQuery("SELECT EXISTS \\(").
+	mock.ExpectQuery("SELECT ns.nspname.*WHERE i.indrelid = to_regclass\\('usage_logs'\\).*NOT i.indisvalid").
 		WithArgs(usageLogsAPIKeyCostIndex).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectExec("DROP INDEX CONCURRENTLY IF EXISTS idx_usage_logs_api_key_created_cost").
+		WillReturnRows(sqlmock.NewRows([]string{"nspname"}).AddRow("private_usage"))
+	mock.ExpectExec(`DROP INDEX CONCURRENTLY IF EXISTS "private_usage"\."idx_usage_logs_api_key_created_cost"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_api_key_created_cost").
 		WillReturnResult(sqlmock.NewResult(0, 0))
@@ -61,10 +61,10 @@ func TestApplyMigrationsFS_APIKeyCostIndexSupportsPartitionedUsageLogs(t *testin
 		WithArgs(usageLogsAPIKeyCostIndexMigration).WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery("SELECT EXISTS.*FROM pg_partitioned_table").
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectQuery("SELECT EXISTS \\(").
+	mock.ExpectQuery("SELECT ns.nspname.*WHERE i.indrelid = to_regclass\\('usage_logs'\\).*NOT i.indisvalid").
 		WithArgs(usageLogsAPIKeyCostIndex).
-		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
-	mock.ExpectExec("DROP INDEX IF EXISTS idx_usage_logs_api_key_created_cost").
+		WillReturnRows(sqlmock.NewRows([]string{"nspname"}).AddRow("public"))
+	mock.ExpectExec(`DROP INDEX IF EXISTS "public"\."idx_usage_logs_api_key_created_cost"`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("SELECT child.oid.*FROM pg_partition_tree").
 		WillReturnRows(sqlmock.NewRows([]string{"oid", "nspname", "relname"}).

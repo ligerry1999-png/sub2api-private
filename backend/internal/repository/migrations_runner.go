@@ -243,10 +243,8 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 				`).Scan(&partitionedCostIndex); err != nil {
 					return fmt.Errorf("check usage log table partitioning: %w", err)
 				}
-			}
-			if partitionedCostIndex {
-				err = dropInvalidIndex(ctx, lockConn, usageLogsAPIKeyCostIndex, false)
-				if err == nil {
+				err = dropInvalidUsageLogCostIndex(ctx, lockConn, !partitionedCostIndex)
+				if err == nil && partitionedCostIndex {
 					err = prepareUsageLogPartitionCostIndexes(ctx, lockConn)
 				}
 			} else {
@@ -401,8 +399,6 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return nil
 	case usageLogsUpstreamRequestIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsUpstreamRequestIDIndex)
-	case usageLogsAPIKeyCostIndexMigration:
-		return dropInvalidIndexIfPresent(ctx, db, usageLogsAPIKeyCostIndex)
 	default:
 		return nil
 	}
@@ -425,10 +421,6 @@ func preparePaymentOrdersOutTradeNoUniqueMigration(ctx context.Context, db migra
 }
 
 func dropInvalidIndexIfPresent(ctx context.Context, db migrationConnection, indexName string) error {
-	return dropInvalidIndex(ctx, db, indexName, true)
-}
-
-func dropInvalidIndex(ctx context.Context, db migrationConnection, indexName string, concurrent bool) error {
 	invalid, err := indexIsInvalid(ctx, db, indexName)
 	if err != nil {
 		return fmt.Errorf("check invalid index %s: %w", indexName, err)
@@ -436,13 +428,37 @@ func dropInvalidIndex(ctx context.Context, db migrationConnection, indexName str
 	if !invalid {
 		return nil
 	}
+	if _, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+indexName); err != nil {
+		return fmt.Errorf("drop invalid index %s: %w", indexName, err)
+	}
+	return nil
+}
+
+func dropInvalidUsageLogCostIndex(ctx context.Context, db migrationConnection, concurrent bool) error {
+	var schema string
+	err := db.QueryRowContext(ctx, `
+		SELECT ns.nspname
+		FROM pg_index AS i
+		JOIN pg_class AS idx ON idx.oid = i.indexrelid
+		JOIN pg_namespace AS ns ON ns.oid = idx.relnamespace
+		WHERE i.indrelid = to_regclass('usage_logs')
+		  AND idx.relname = $1
+		  AND NOT i.indisvalid
+	`, usageLogsAPIKeyCostIndex).Scan(&schema)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check invalid API key cost index: %w", err)
+	}
 
 	drop := "DROP INDEX IF EXISTS "
 	if concurrent {
 		drop = "DROP INDEX CONCURRENTLY IF EXISTS "
 	}
-	if _, err := db.ExecContext(ctx, drop+indexName); err != nil {
-		return fmt.Errorf("drop invalid index %s: %w", indexName, err)
+	qualified := pq.QuoteIdentifier(schema) + "." + pq.QuoteIdentifier(usageLogsAPIKeyCostIndex)
+	if _, err := db.ExecContext(ctx, drop+qualified); err != nil {
+		return fmt.Errorf("drop invalid API key cost index: %w", err)
 	}
 	return nil
 }
