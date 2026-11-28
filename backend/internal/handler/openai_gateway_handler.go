@@ -808,6 +808,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			continue
 		}
+		if failoverErr := h.gatewayService.OpenAIResponsesToolsCompatibilityError(c.Request.Context(), account, forwardBody); failoverErr != nil {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+			}
+			if c.Writer.Written() {
+				streamStarted = true
+			}
+			failedAccountIDs[account.ID] = struct{}{}
+			if lastFailoverErr == nil {
+				lastFailoverErr = failoverErr
+			}
+			reqLog.Debug("openai.account_skipped_responses_tools_unsupported", zap.Int64("account_id", account.ID))
+			continue
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -4053,7 +4067,11 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 			if code != "" {
 				errorObject["code"] = code
 			}
-			payload, err := json.Marshal(gin.H{"error": errorObject})
+			envelope := gin.H{"error": errorObject}
+			if GetInboundEndpoint(c) == EndpointMessages {
+				envelope["type"] = "error"
+			}
+			payload, err := json.Marshal(envelope)
 			if err != nil {
 				payload = []byte(`{"error":{"type":"upstream_error","message":"Upstream request failed"}}`)
 			}

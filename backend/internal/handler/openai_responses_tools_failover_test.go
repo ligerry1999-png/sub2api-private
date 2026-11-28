@@ -3,6 +3,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/testutil"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -79,6 +81,43 @@ func TestResponsesSolToolsSkipIncompatibleAccountsWithoutSpendingUpstreamSwitche
 	_, accountIDs, _ := upstream.snapshot()
 	require.Equal(t, []int64{3}, accountIDs)
 	require.Equal(t, 3, repo.selectorCalls())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
+type solToolsBusyChatAccount struct {
+	testutil.StubConcurrencyCache
+	waitedFor []int64
+}
+
+func (cache *solToolsBusyChatAccount) AcquireAccountSlot(_ context.Context, accountID int64, _ int, _ string) (bool, error) {
+	return accountID != 1, nil
+}
+
+func (cache *solToolsBusyChatAccount) IncrementAccountWaitCount(_ context.Context, accountID int64, _ int) (bool, error) {
+	cache.waitedFor = append(cache.waitedFor, accountID)
+	return false, nil
+}
+
+func TestResponsesSolToolsSkipIncompatibleAccountBeforeWait(t *testing.T) {
+	upstream := newAstraProCapturedUpstream(&http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(solToolsTestResponse)),
+	})
+	accounts := solToolsTestAccounts(false, true)
+	for i := range accounts {
+		accounts[i].Concurrency = 1
+	}
+	cache := &solToolsBusyChatAccount{}
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream, cache)
+	c, rec := newAstraProFailoverContext(t, solToolsTestRequest(false))
+
+	h.Responses(c)
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{2}, accountIDs)
+	require.Equal(t, 2, repo.selectorCalls())
+	require.Empty(t, cache.waitedFor)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
 
@@ -196,18 +235,22 @@ func solToolsTestAccounts(supported ...bool) []service.Account {
 	return accounts
 }
 
-func newSolToolsFailoverHandler(t *testing.T, accounts []service.Account, upstream service.HTTPUpstream) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo) {
+func newSolToolsFailoverHandler(t *testing.T, accounts []service.Account, upstream service.HTTPUpstream, caches ...service.ConcurrencyCache) (*OpenAIGatewayHandler, *grokCredentialHandlerRepo) {
 	t.Helper()
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	repo := &grokCredentialHandlerRepo{accounts: accounts}
+	concurrency := service.NewConcurrencyService(nil)
+	if len(caches) != 0 {
+		concurrency = service.NewConcurrencyService(caches[0])
+	}
 	gateway := service.NewOpenAIGatewayService(
 		repo, nil, nil, nil, nil, nil, nil, cfg,
-		nil, nil, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, concurrency, nil, nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billing.Stop)
 	h := NewOpenAIGatewayHandler(
-		gateway, service.NewConcurrencyService(nil), billing,
+		gateway, concurrency, billing,
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
 		nil, nil, nil, nil, cfg,
 	)

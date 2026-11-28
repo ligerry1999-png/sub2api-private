@@ -24,6 +24,42 @@ import (
 
 const OpenAIResponsesToolsUnsupportedReason GatewayFailureReason = "openai_responses_tools_unsupported"
 
+// OpenAIResponsesToolsCompatibilityError checks whether a selected account
+// would route this model and its declared tools to an unsupported endpoint.
+// The HTTP handler can then select another account before waiting for a slot.
+func (s *OpenAIGatewayService) OpenAIResponsesToolsCompatibilityError(ctx context.Context, account *Account, body []byte) *UpstreamFailoverError {
+	if account.Platform == PlatformGrok {
+		return nil
+	}
+	originalModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	upstreamModel := normalizeOpenAIModelForUpstream(account, resolveOpenAIForwardModel(account, originalModel, ""))
+	if !openai.RequiresResponsesForToolCalls(upstreamModel) ||
+		s.resolveUpstreamProtocolFor(ctx, account, APIProtocolResponses, upstreamRoutingModel(account, body, "")) != APIProtocolChatCompletions {
+		return nil
+	}
+	var request apicompat.ResponsesRequest
+	if json.Unmarshal(body, &request) != nil {
+		return nil
+	}
+	tools, err := apicompat.EffectiveResponsesTools(&request)
+	if err != nil || len(tools) == 0 {
+		return nil
+	}
+	return responsesToolsUnsupportedError(upstreamModel)
+}
+
+func responsesToolsUnsupportedError(upstreamModel string) *UpstreamFailoverError {
+	return &UpstreamFailoverError{
+		StatusCode:        http.StatusBadRequest,
+		Stage:             GatewayFailureStageRequestCompatibility,
+		Scope:             GatewayFailureScopeRequest,
+		Reason:            OpenAIResponsesToolsUnsupportedReason,
+		NextAccountAction: NextAccountRetry,
+		ClientStatusCode:  http.StatusBadRequest,
+		ClientMessage:     fmt.Sprintf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel)),
+	}
+}
+
 // forwardResponsesViaRawChatCompletions serves /v1/responses clients through an
 // upstream that only supports /v1/chat/completions.
 func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
@@ -61,23 +97,15 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return nil, err
 	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && len(effectiveTools) > 0 {
-		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+		failover := responsesToolsUnsupportedError(upstreamModel)
 		// A managed gateway can select another account. Do not commit an error or
 		// attempt a lossy Chat conversion before the existing failover loop runs.
 		// Direct/single-account callers have no selector and keep their JSON 400.
 		if s.accountRepo != nil {
-			return nil, &UpstreamFailoverError{
-				StatusCode:        http.StatusBadRequest,
-				Stage:             GatewayFailureStageRequestCompatibility,
-				Scope:             GatewayFailureScopeRequest,
-				Reason:            OpenAIResponsesToolsUnsupportedReason,
-				NextAccountAction: NextAccountRetry,
-				ClientStatusCode:  http.StatusBadRequest,
-				ClientMessage:     err.Error(),
-			}
+			return nil, failover
 		}
-		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
-		return nil, err
+		writeOpenAIResponsesFallbackError(c, http.StatusBadRequest, "invalid_request_error", failover.ClientMessage)
+		return nil, fmt.Errorf("%s", failover.ClientMessage)
 	}
 	customTools := apicompat.CustomToolNames(effectiveTools)
 	functionTools := apicompat.FunctionToolNames(effectiveTools)

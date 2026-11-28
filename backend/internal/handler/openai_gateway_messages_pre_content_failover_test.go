@@ -239,6 +239,9 @@ func TestOpenAIMessagesSlotAcquireFailureAfterKeepaliveIsSSE(t *testing.T) {
 	body := rec.Body.String()
 	lastEvent := body[strings.LastIndex(strings.TrimRight(body, "\n"), "\n\n")+2:]
 	require.True(t, strings.HasPrefix(lastEvent, "event: error\ndata: {"), "last event: %q", lastEvent)
+	payload := strings.TrimSpace(strings.TrimPrefix(lastEvent, "event: error\ndata: "))
+	require.Equal(t, "error", gjson.Get(payload, "type").String())
+	require.Equal(t, "api_error", gjson.Get(payload, "error.type").String())
 }
 
 func newFailedFrameCodeRule(code string) *service.ErrorPassthroughService {
