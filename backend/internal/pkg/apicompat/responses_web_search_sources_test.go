@@ -185,20 +185,35 @@ func TestWebSearchCallsThatDidNotCompleteProduceNoBlocks(t *testing.T) {
 }
 
 func TestResponsesEventToAnthropic_WebSearchLateItemIDDoesNotRepeat(t *testing.T) {
-	state := NewResponsesEventToAnthropicState()
-	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
-	search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
-	withoutID := search
-	withoutID.ID = ""
-	first := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &withoutID}, state)
-	require.Len(t, first, 4)
+	for _, tc := range []struct {
+		name    string
+		sources json.RawMessage
+	}{
+		{name: "unchanged sources"},
+		{name: "sources added at completion", sources: json.RawMessage(`[]`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewResponsesEventToAnthropicState()
+			ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+			search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
+			withoutID := search
+			withoutID.ID = ""
+			if tc.sources != nil {
+				action := *withoutID.Action
+				action.Sources = tc.sources
+				withoutID.Action = &action
+			}
+			first := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &withoutID}, state)
+			require.Len(t, first, 4)
 
-	last := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
-		Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{search}},
-	}, state)
-	require.Len(t, last, 2)
-	require.Equal(t, "message_delta", last[0].Type)
-	require.Equal(t, "message_stop", last[1].Type)
+			last := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+				Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{search}},
+			}, state)
+			require.Len(t, last, 2)
+			require.Equal(t, "message_delta", last[0].Type)
+			require.Equal(t, "message_stop", last[1].Type)
+		})
+	}
 }
 
 func TestResponsesEventToAnthropic_TerminalSearchCanReuseAnEarlierIndex(t *testing.T) {

@@ -265,12 +265,41 @@ func TestToolSearchWaitsWhenDoneOmitsArguments(t *testing.T) {
 	item := ResponsesOutput{Type: "tool_search_call", CallID: "call_search", Status: "completed", Execution: "client"}
 	done := &ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}
 	require.Empty(t, ResponsesEventToAnthropicEvents(done, state))
-	item.Arguments = `{"query":"docs","max_results":5}`
-	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{item}}}
+	arguments := `{"query":"docs","max_results":5}`
+	terminalItem := ResponsesOutput{Type: "tool_search_call", ID: "search_item", Status: "completed", Arguments: arguments}
+	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{terminalItem}}}
 	events := ResponsesEventToAnthropicEvents(terminal, state)
 	require.NotNil(t, events[0].ContentBlock)
 	require.Equal(t, "call_search", events[0].ContentBlock.ID)
-	require.JSONEq(t, item.Arguments, events[1].Delta.PartialJSON)
+	require.JSONEq(t, arguments, events[1].Delta.PartialJSON)
+}
+
+func TestToolSearchDoesNotEmitWithoutArgumentsAtEndOfStream(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	item := ResponsesOutput{Type: "tool_search_call", CallID: "call_search", Status: "completed", Execution: "client"}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state))
+	for _, event := range FinalizeResponsesAnthropicStream(state) {
+		require.Nil(t, event.ContentBlock)
+	}
+	require.False(t, state.HasToolCall)
+}
+
+func TestToolSearchWaitsForLateServerExecution(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	item := ResponsesOutput{
+		Type: "tool_search_call", CallID: "call_search", Status: "completed",
+		Arguments: `{"query":"docs","max_results":5}`,
+	}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state))
+	item.Execution = "server"
+	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{item}}}
+	events := ResponsesEventToAnthropicEvents(terminal, state)
+	require.Len(t, events, 2)
+	require.Equal(t, "message_delta", events[0].Type)
+	require.Equal(t, "end_turn", events[0].Delta.StopReason)
+	require.False(t, state.HasToolCall)
 }
 
 func TestIncompleteToolSearchUsesTerminalCallIDForCompletedPendingItem(t *testing.T) {

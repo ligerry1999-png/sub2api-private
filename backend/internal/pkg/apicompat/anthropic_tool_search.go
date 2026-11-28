@@ -310,13 +310,17 @@ func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, termin
 	if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
 		return nil
 	}
-	if !terminal && (item.CallID == "" || strings.TrimSpace(item.Arguments) == "") {
-		// The terminal item can supply the canonical call ID or arguments
-		// missing from the earlier snapshot.
+	hasArguments := strings.TrimSpace(item.Arguments) != ""
+	if !terminal && (item.CallID == "" || item.Execution == "" || !hasArguments) {
+		// Wait for any missing call ID, execution mode, or arguments before
+		// committing this as a client tool call.
 		if state.toolSearchPending == nil {
 			state.toolSearchPending = make(map[int]ResponsesOutput)
 		}
 		state.toolSearchPending[outputIndex] = item
+		return nil
+	}
+	if !hasArguments {
 		return nil
 	}
 	keys := make([]string, 0, 2)

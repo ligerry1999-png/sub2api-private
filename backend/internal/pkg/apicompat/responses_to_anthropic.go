@@ -681,12 +681,9 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	if evt.Item.Type == "web_search_call" && evt.Item.Status == "completed" {
 		return resToAnthCollectWebSearch(evt.Item, evt.OutputIndex, state)
 	}
-	// The native tool_search_call carries its arguments only on done.
+	// Done and terminal snapshots can carry different parts of this call.
 	if evt.Item.Type == "tool_search_call" {
-		if evt.Item.Arguments != "" {
-			return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, false, state)
-		}
-		return nil
+		return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, false, state)
 	}
 
 	// Capture encrypted_content on reasoning item done (often only present here).
@@ -784,8 +781,7 @@ func sameIndexedWebSearch(a, b ResponsesOutput) bool {
 	}
 	return (left.Type == "" || right.Type == "" || left.Type == right.Type) &&
 		(left.Query == "" || right.Query == "" || left.Query == right.Query) &&
-		sameOptionalJSON(string(left.URL), string(right.URL)) &&
-		sameOptionalJSON(string(left.Sources), string(right.Sources))
+		sameOptionalJSON(string(left.URL), string(right.URL))
 }
 
 // resToAnthRecoverTerminalText emits assistant text that only ever appeared in
