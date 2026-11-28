@@ -114,9 +114,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	// Use the final outbound value for usage logs and billing.
 	reasoningEffort := extractOpenAIReasoningEffortFromBody(chatBody, upstreamModel, billingModel, originalModel)
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, chatBody, upstreamModel)
-	// Messages normally omit service_tier. An explicitly forced Ultra Fast
-	// group can still supply it for eligible Chat Completions models.
-	if openAIGroupForcedServiceTier(ctx, account, upstreamModel) == OpenAIFastTierUltrafast {
+	// Messages normally omit service_tier. An explicit group override can
+	// supply a tier for the Chat Completions upstream.
+	if openAIGroupForcedServiceTier(ctx, account, upstreamModel) != "" {
 		policyBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, upstreamModel, chatBody)
 		if policyErr != nil {
 			var blocked *OpenAIFastBlockedError

@@ -27,14 +27,17 @@ func forceChatMessagesFallbackAccount() *Account {
 	return account
 }
 
-func TestForwardAsAnthropic_RawChatOnlyForcesUltraFastWhenEnabled(t *testing.T) {
+func TestForwardAsAnthropic_RawChatHonorsForcedServiceTier(t *testing.T) {
 	for _, tc := range []struct {
 		name, model, want string
-		enabled           bool
+		ultrafast, fast   bool
 	}{
 		{name: "disabled", model: "gpt-6.2-sol"},
-		{name: "enabled eligible", model: "gpt-6.2-sol", want: OpenAIFastTierUltrafast, enabled: true},
-		{name: "enabled unsupported", model: "gpt-5.6-luna", enabled: true},
+		{name: "ultrafast eligible", model: "gpt-6.2-sol", want: OpenAIFastTierUltrafast, ultrafast: true},
+		{name: "ultrafast unsupported", model: "gpt-5.6-luna", ultrafast: true},
+		{name: "both eligible", model: "gpt-6.2-sol", want: OpenAIFastTierUltrafast, ultrafast: true, fast: true},
+		{name: "both fall back to fast", model: "gpt-5.6-luna", want: OpenAIFastTierPriority, ultrafast: true, fast: true},
+		{name: "fast only", model: "gpt-5.6-luna", want: OpenAIFastTierPriority, fast: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := `{"model":"` + tc.model + `","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`
@@ -47,7 +50,7 @@ func TestForwardAsAnthropic_RawChatOnlyForcesUltraFastWhenEnabled(t *testing.T) 
 			}}
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
-			group := &Group{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIUltrafast: tc.enabled}
+			group := &Group{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIUltrafast: tc.ultrafast, ForceOpenAIFast: tc.fast}
 			ctx := context.WithValue(t.Context(), ctxkey.Group, group)
 			service := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 			result, err := service.ForwardAsAnthropic(ctx, c, forceChatMessagesFallbackAccount(), []byte(body), "", "")
