@@ -104,7 +104,7 @@
             type="button"
             class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="activeQueryLoading || loading"
-            @click="loadActiveUsage"
+            @click="loadActiveUsage()"
           >
             <svg
               class="h-2.5 w-2.5"
@@ -177,7 +177,7 @@
               type="button"
               class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
               :disabled="activeQueryLoading || loading"
-              @click="loadActiveUsage"
+              @click="loadActiveUsage()"
             >
               <svg
                 class="h-2.5 w-2.5"
@@ -400,7 +400,7 @@
           class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-blue-600 hover:bg-blue-50 dark:text-blue-400 dark:hover:bg-blue-900/30 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
           data-testid="antigravity-active-query"
           :disabled="activeQueryLoading"
-          @click="loadActiveUsage"
+          @click="loadActiveUsage()"
         >
           <svg
             class="h-2.5 w-2.5"
@@ -1575,11 +1575,19 @@ const requestParentBatchUsage = (options?: { force?: boolean }) => {
   props.requestBatchedUsage?.(props.account, options)
 }
 
+const applyPassiveUsageSnapshot = (result: AccountUsageInfo | null, succeeded = true) => {
+  if (succeeded && result && !result.error && !result.error_code && result.updated_at &&
+      Date.parse(result.updated_at) > Date.parse(usageInfo.value?.updated_at ?? '1970-01-01T00:00:00Z')) {
+    activeQueryError.value = null
+  }
+  usageInfo.value = result
+}
+
 const syncManagedUsageState = () => {
   if (!isBatchManaged.value) return
-  usageInfo.value = props.batchedUsage ?? null
   error.value = props.batchedUsageError ?? null
   loading.value = props.batchedUsageLoading === true
+  applyPassiveUsageSnapshot(props.batchedUsage ?? null, !error.value && !loading.value)
 }
 
 const isCurrentUsageRequest = (accountID: number, generation: number) =>
@@ -1616,11 +1624,7 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
       : adminAPI.accounts.getUsage(accountID)
     const result = await enqueueUsageRequest(account, fetchFn)
     if (isCurrentUsageRequest(accountID, generation)) {
-      if (!result.error && result.updated_at &&
-          Date.parse(result.updated_at) > Date.parse(usageInfo.value?.updated_at ?? '1970-01-01T00:00:00Z')) {
-        activeQueryError.value = null
-      }
-      usageInfo.value = result
+      applyPassiveUsageSnapshot(result)
       _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
     }
   } catch (e: any) {
@@ -1703,14 +1707,15 @@ const attachVisibilityObserver = () => {
   visibilityObserver.observe(rootRef.value)
 }
 
-const loadActiveUsage = async () => {
+const loadActiveUsage = async (afterRedemption = false) => {
   if (activeQueryLoading.value) return
-  const accountID = props.account.id
+  const { id: accountID, platform, type } = props.account
   const generation = ++usageRequestGeneration
   const refreshKey = usageRefreshKey.value
   const manualRefreshToken = props.manualRefreshToken
   const isCurrentActiveQuery = () =>
-    isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value &&
+    isCurrentUsageRequest(accountID, generation) && platform === props.account.platform && type === props.account.type &&
+    (afterRedemption || refreshKey === usageRefreshKey.value) &&
     (!isBatchManaged.value || manualRefreshToken === props.manualRefreshToken)
   activeQueryLoading.value = true
   if (!isBatchManaged.value) loading.value = false
@@ -1730,7 +1735,10 @@ const loadActiveUsage = async () => {
       activeQueryError.value = null
       error.value = null
       usageInfo.value = result
-      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
+      // Activity during the redemption probe may have queued a passive read
+      // of the old window. The forced observation supersedes that read.
+      if (afterRedemption) pendingUsageRefresh = false
+      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
     }
   } catch (e: any) {
     if (isCurrentActiveQuery()) {
@@ -1753,7 +1761,7 @@ const handleClaudeRedeemed = () => {
     pendingRedemptionRefresh = true
     return
   }
-  void loadActiveUsage()
+  void loadActiveUsage(true)
 }
 
 function flushRedemptionRefresh(): boolean {
@@ -1901,23 +1909,22 @@ watch(
   { immediate: true, deep: true }
 )
 
-watch(isBatchManaged, (managed, wasManaged) => {
-  if (managed && !wasManaged) {
-    // The batch owns passive snapshots now. A current manual query can still finish.
-    if (!activeQueryLoading.value) usageRequestGeneration++
-    syncManagedUsageState()
-    requestParentBatchUsage()
-  }
-})
-
 watch(
   () => [props.account.id, props.account.platform, props.account.type, isBatchManaged.value] as const,
-  ([accountID, platform, accountType, managed], [previousAccountID, previousPlatform, previousAccountType]) => {
+  ([accountID, platform, accountType, managed], [previousAccountID, previousPlatform, previousAccountType, wasManaged]) => {
     if (
       accountID === previousAccountID &&
       platform === previousPlatform &&
       accountType === previousAccountType
     ) {
+      if (managed && !wasManaged) {
+        // The old passive request loses ownership. Keep any queued
+        // redemption refresh, even if that request is still pending.
+        if (!activeQueryLoading.value) usageRequestGeneration++
+        syncManagedUsageState()
+        requestParentBatchUsage()
+        flushRedemptionRefresh()
+      }
       return
     }
     usageRequestGeneration++

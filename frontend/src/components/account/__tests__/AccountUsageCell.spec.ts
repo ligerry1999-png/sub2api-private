@@ -907,6 +907,48 @@ describe('AccountUsageCell', () => {
       wrapper.unmount()
     })
 
+    it('runs a pending redemption refresh when desktop batch mode takes over', async () => {
+      let resolvePassive!: (usage: AccountUsageInfo) => void
+      getUsage.mockReturnValueOnce(new Promise(resolve => { resolvePassive = resolve }))
+      getUsage.mockResolvedValueOnce(snapshot(0))
+      const account = makeAccount({ id: 8135, platform: 'anthropic', type: 'oauth' })
+      const wrapper = mount(AccountUsageCell, { props: { account }, global: { stubs } })
+      await flushPromises()
+      await wrapper.get('.redeem').trigger('click')
+      expect(getUsage).toHaveBeenCalledTimes(1)
+
+      const requestBatchedUsage = vi.fn()
+      await wrapper.setProps({ requestBatchedUsage })
+      await flushPromises()
+      expect(requestBatchedUsage).toHaveBeenCalledWith(account, undefined)
+      expect(getUsage).toHaveBeenLastCalledWith(account.id, 'active', true)
+      expect(wrapper.text()).toContain('5h|0')
+
+      resolvePassive(snapshot(75))
+      await flushPromises()
+      expect(getUsage).toHaveBeenCalledTimes(2)
+      expect(wrapper.text()).toContain('5h|0')
+      wrapper.unmount()
+    })
+
+    it('keeps a successful redemption probe when the same account reports new activity', async () => {
+      let resolveActive!: (usage: AccountUsageInfo) => void
+      getUsage.mockResolvedValueOnce(snapshot(67))
+      getUsage.mockReturnValueOnce(new Promise(resolve => { resolveActive = resolve }))
+      const account = makeAccount({ id: 8136, platform: 'anthropic', type: 'oauth' })
+      const wrapper = mount(AccountUsageCell, { props: { account }, global: { stubs } })
+      await flushPromises()
+      await wrapper.get('.redeem').trigger('click')
+      await wrapper.setProps({ account: { ...account, last_used_at: '2026-11-11T03:40:00Z' } })
+      resolveActive(snapshot(0))
+      await flushPromises()
+
+      expect(getUsage).toHaveBeenCalledTimes(2)
+      expect(getUsage).toHaveBeenLastCalledWith(account.id, 'active', true)
+      expect(wrapper.text()).toContain('5h|0')
+      wrapper.unmount()
+    })
+
     it.each([{ error: 'unavailable' }, { error_code: 'quota_refresh_failed' }])(
       'keeps the last observation and permits retry when an active query returns %o',
       async (degraded) => {
@@ -1054,6 +1096,31 @@ describe('AccountUsageCell', () => {
       await flushPromises()
       expect(wrapper.get('[role="alert"]').text()).toContain('quotaRefreshFailedCached')
       expect(wrapper.get('time').attributes('datetime')).toBe(observedAt)
+      wrapper.unmount()
+    })
+
+    it.each(['openai', 'antigravity'] as const)('clears a %s active error when a newer batch snapshot succeeds', async (platform) => {
+      getUsage.mockRejectedValueOnce(new Error('upstream unavailable'))
+      const wrapper = mount(AccountUsageCell, {
+        props: {
+          account: makeAccount({ id: 8106, platform, type: 'oauth' }),
+          batchedUsage: snapshot(), requestBatchedUsage: vi.fn()
+        },
+        global: { stubs }
+      })
+      await flushPromises()
+      await wrapper.get(platform === 'openai' ? 'button' : '[data-testid="antigravity-active-query"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+
+      await wrapper.setProps({ manualRefreshToken: 1, batchedUsageLoading: true })
+      await wrapper.setProps({ batchedUsage: snapshot(), batchedUsageLoading: false })
+      expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+
+      await wrapper.setProps({
+        batchedUsage: { ...snapshot(), updated_at: '2026-11-11T03:35:55Z' }
+      })
+      expect(wrapper.find('[role="alert"]').exists()).toBe(false)
       wrapper.unmount()
     })
 
