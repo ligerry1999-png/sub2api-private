@@ -364,15 +364,17 @@ func TestRejectConflictingRequestFieldsMarksIngressReject(t *testing.T) {
 
 func TestRequestFieldConflictUsesNativeOpenAIMetadataKeySemantics(t *testing.T) {
 	const body = `{"model":"gpt-6.1-sol","input":"hello","metadata":{"user_id":"owner","USER_ID":"display"}}`
-	for _, path := range []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/chat/completions"} {
-		t.Run(path, func(t *testing.T) {
-			key := allowlistAPIKey(false)
-			key.Group.Platform = service.PlatformOpenAI
-			router, handlerBodies := newRequestFieldConflictTestRouter(key)
-			res := doJSON(t, router, http.MethodPost, path, body)
-			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
-			require.Equal(t, []string{body}, *handlerBodies)
-		})
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformGrok, service.PlatformKimi} {
+		for _, path := range []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/chat/completions"} {
+			t.Run(platform+path, func(t *testing.T) {
+				key := allowlistAPIKey(false)
+				key.Group.Platform = platform
+				router, handlerBodies := newRequestFieldConflictTestRouter(key)
+				res := doJSON(t, router, http.MethodPost, path, body)
+				require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+				require.Equal(t, []string{body}, *handlerBodies)
+			})
+		}
 	}
 
 	key := allowlistAPIKey(false)
@@ -381,4 +383,34 @@ func TestRequestFieldConflictUsesNativeOpenAIMetadataKeySemantics(t *testing.T) 
 	res := doJSON(t, router, http.MethodPost, "/v1/messages", body)
 	require.Equal(t, http.StatusBadRequest, res.Code)
 	require.Empty(t, *handlerBodies)
+}
+
+func TestCompositeRequestFieldConflictUsesResolvedGatewayMetadataSemantics(t *testing.T) {
+	const body = `{"model":"model","messages":[{"role":"user","content":"hello"}],"metadata":{"user_id":"owner","USER_ID":"display"}}`
+	for _, tc := range []struct {
+		name     string
+		decision service.CompositeRouteDecision
+		status   int
+	}{
+		{"Grok", service.CompositeRouteDecision{Matched: true, TargetPlatform: service.PlatformGrok}, http.StatusOK},
+		{"Antigravity", service.CompositeRouteDecision{Matched: true, TargetPlatform: service.PlatformAntigravity}, http.StatusBadRequest},
+		{"unresolved", service.CompositeRouteDecision{}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := allowlistAPIKey(false)
+			key.Group.Platform = service.PlatformComposite
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set(string(ContextKeyAPIKey), key)
+				c.Next()
+			})
+			router.POST("/v1/chat/completions", RejectConflictingRequestFields(0), func(c *gin.Context) {
+				if !RejectCompositeMetadataConflict(c, tc.decision) {
+					c.Status(http.StatusOK)
+				}
+			})
+			res := doJSON(t, router, http.MethodPost, "/v1/chat/completions", body)
+			require.Equal(t, tc.status, res.Code, res.Body.String())
+		})
+	}
 }

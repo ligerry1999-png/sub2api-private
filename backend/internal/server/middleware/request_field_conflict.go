@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -68,15 +69,14 @@ func RejectConflictingRequestFields(maxNormalizedBytes int64) gin.HandlerFunc {
 		if key, ok := GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil {
 			platform = key.Group.Platform
 		}
-		checkOpenAIMetadata := openAIJSONRoute && (platform == service.PlatformOpenAI || platform == service.PlatformComposite)
 		var field string
 		var conflict bool
-		if checkOpenAIMetadata && platform == service.PlatformOpenAI {
+		if openAIJSONRoute && domain.UsesOpenAIGateway(platform) {
 			field, conflict = requestmodel.ConflictingOpenAIField(contentType, body)
 		} else {
 			field, conflict = requestmodel.ConflictingFieldForRoute(c.FullPath(), contentType, body)
 		}
-		if conflict && checkOpenAIMetadata && platform == service.PlatformComposite {
+		if conflict && openAIJSONRoute && platform == service.PlatformComposite {
 			strictField := field
 			field, conflict = requestmodel.ConflictingOpenAIField(contentType, body)
 			if !conflict {
@@ -115,7 +115,7 @@ func openAIMetadataRoute(c *gin.Context) bool {
 
 // RejectCompositeMetadataConflict checks target-dependent metadata before model rewriting.
 func RejectCompositeMetadataConflict(c *gin.Context, decision service.CompositeRouteDecision) bool {
-	if field := c.GetString(compositeMetadataConflictKey); field != "" && (!decision.Matched || decision.TargetPlatform != service.PlatformOpenAI) {
+	if field := c.GetString(compositeMetadataConflictKey); field != "" && (!decision.Matched || !domain.UsesOpenAIGateway(decision.TargetPlatform)) {
 		abortConflictingRequestField(c, field)
 		return true
 	}
