@@ -1627,12 +1627,10 @@ func geminiCarbonRateAfterPromo(rate, intro float64, overridden bool) float64 {
 }
 
 func geminiCarbonRatesAfterPromo(rate, priority, introRate, introPriority float64, overridden, priorityOverridden bool) (float64, float64) {
-	if overridden {
-		return rate, priority
-	}
-	rate = geminiCarbonRateAfterPromo(rate, introRate, false)
-	if rate == introRate*2 {
-		// The catalog can update its standard price before its linked tier.
+	rate = geminiCarbonRateAfterPromo(rate, introRate, overridden)
+	if overridden || rate == introRate*2 {
+		// A standard override does not extend inherited priority promotions.
+		// The catalog can also update its standard price before its linked tier.
 		priority = geminiCarbonRateAfterPromo(priority, introPriority, priorityOverridden)
 	}
 	return rate, priority

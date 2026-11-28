@@ -113,6 +113,7 @@ func TestGeminiCarbonHonorsExplicitPriorityOverrideAfterPromo(t *testing.T) {
 		"input_cost_per_token":2e-6,"output_cost_per_token":10e-6,"cache_read_input_token_cost":0.1e-6,
 		"input_cost_per_token_priority":3.6e-6,"output_cost_per_token_priority":18e-6,"cache_read_input_token_cost_priority":0.18e-6
 	}}`, `{"gemini-4-carbon":{
+		"output_cost_per_token":20e-6,"cache_read_input_token_cost":0.25e-6,
 		"input_cost_per_token_priority":3.6e-6,"cache_read_input_token_cost_priority":0.18e-6
 	}}`)
 	billing := NewBillingService(&config.Config{}, catalog)
@@ -129,7 +130,7 @@ func TestGeminiCarbonHonorsExplicitPriorityOverrideAfterPromo(t *testing.T) {
 	input.ServiceTier = ""
 	cost, err = billing.CalculateCostUnified(input)
 	require.NoError(t, err)
-	require.InDelta(t, 24.2, cost.TotalCost, 1e-12)
+	require.InDelta(t, 24.25, cost.TotalCost, 1e-12)
 }
 
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
