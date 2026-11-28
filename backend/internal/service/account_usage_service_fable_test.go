@@ -202,3 +202,20 @@ func TestSyncActiveToPassive_WritesFableExtras(t *testing.T) {
 		t.Fatal("expected UpdateExtra to be called with fable extras")
 	}
 }
+
+func TestClaudeUsageResponse_MalformedOptionalLimitKeepsLegacyWindows(t *testing.T) {
+	var resp ClaudeUsageResponse
+	reset := time.Now().UTC().Add(4 * time.Hour).Format(time.RFC3339)
+	body := `{"five_hour":{"utilization":15,"resets_at":"` + reset + `"},
+		"seven_day":{"utilization":25,"resets_at":"` + reset + `"},
+		"limits":[{"kind":"future_limit","percent":"unknown"},
+		{"kind":"weekly_scoped","group":"weekly","percent":8,"resets_at":"` + reset + `","scope":{"model":{"display_name":"Fable"}}}]}`
+	require.NoError(t, json.Unmarshal([]byte(body), &resp))
+	usage := (&AccountUsageService{}).buildUsageInfo(&resp, nil)
+	require.NotNil(t, usage.FiveHour)
+	require.NotNil(t, usage.SevenDay)
+	require.NotNil(t, usage.SevenDayFable)
+	require.Equal(t, 15.0, usage.FiveHour.Utilization)
+	require.Equal(t, 25.0, usage.SevenDay.Utilization)
+	require.Equal(t, 8.0, usage.SevenDayFable.Utilization)
+}

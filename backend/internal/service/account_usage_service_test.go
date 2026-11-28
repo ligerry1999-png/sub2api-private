@@ -245,18 +245,29 @@ func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) 
 		"codex_7d_used_percent":        42.0,
 		"codex_7d_reset_after_seconds": 7200,
 	}}
-	usage := &UsageInfo{}
+	usage := &UsageInfo{Source: "passive"}
 	applyExtraToUsage(usage, account.Extra, now)
 	updates := map[string]any{
-		"codex_usage_updated_at": now.Format(time.RFC3339),
-		"codex_5h_used_percent":  12.0,
+		"codex_usage_updated_at":       now.Format(time.RFC3339),
+		"codex_5h_used_percent":        12.0,
+		"codex_5h_reset_after_seconds": 1800,
 	}
 	(&AccountUsageService{}).applyOpenAIQuotaRefresh(t.Context(), account, usage, updates, now)
-	if usage.FiveHour == nil || usage.FiveHour.Utilization != 12 {
+	if usage.FiveHour == nil || usage.FiveHour.Utilization != 12 || usage.FiveHour.ResetsAt == nil || !usage.FiveHour.ResetsAt.Equal(now.Add(30*time.Minute)) {
 		t.Fatalf("updated 5-hour observation = %+v", usage.FiveHour)
 	}
 	if usage.SevenDay == nil || usage.SevenDay.Utilization != 42 || usage.SevenDay.ResetsAt == nil || !usage.SevenDay.ResetsAt.Equal(now.Add(time.Hour)) {
 		t.Fatalf("retained 7-day observation = %+v", usage.SevenDay)
+	}
+
+	if usage.Source != "passive" || usage.UpdatedAt == nil || !usage.UpdatedAt.Equal(now.Add(-time.Hour)) {
+		t.Fatalf("mixed snapshot must keep the cached timestamp, got %q %v", usage.Source, usage.UpdatedAt)
+	}
+	if _, present := updates["codex_7d_reset_at"]; present {
+		t.Fatal("a partial refresh must not persist a reset it did not observe")
+	}
+	if _, present := updates["codex_usage_updated_at"]; present {
+		t.Fatal("a partial refresh must not advance the shared persisted timestamp")
 	}
 }
 

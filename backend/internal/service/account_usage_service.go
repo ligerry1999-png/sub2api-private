@@ -311,18 +311,20 @@ type ClaudeUsageResponse struct {
 	// 见 anthropic-ratelimit-unified-representative-claim 头）。上游 usage API
 	// 若不下发该字段，先读取 limits[]，仍缺失时 GetUsage 用被动采样回填。
 	SevenDayOverageIncluded ClaudeUsageWindow `json:"seven_day_overage_included"`
-	Limits                  []struct {
-		Kind     string   `json:"kind"`
-		Group    string   `json:"group"`
-		Percent  *float64 `json:"percent"`
-		ResetsAt string   `json:"resets_at"`
-		Scope    struct {
-			Model struct {
-				DisplayName string `json:"display_name"`
-			} `json:"model"`
-			Surface json.RawMessage `json:"surface"`
-		} `json:"scope"`
-	} `json:"limits"`
+	Limits                  json.RawMessage   `json:"limits"`
+}
+
+type claudeScopedUsageLimit struct {
+	Kind     string   `json:"kind"`
+	Group    string   `json:"group"`
+	Percent  *float64 `json:"percent"`
+	ResetsAt string   `json:"resets_at"`
+	Scope    struct {
+		Model struct {
+			DisplayName string `json:"display_name"`
+		} `json:"model"`
+		Surface json.RawMessage `json:"surface"`
+	} `json:"scope"`
 }
 
 // ClaudeUsageFetchOptions 包含获取 Claude 用量数据所需的所有选项
@@ -807,40 +809,29 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 	applyExtraToUsage(usage, account.Extra, now)
 
 	if (force || shouldRefreshOpenAICodexSnapshot(account, usage, now)) && s.shouldProbeOpenAICodexSnapshot(account.ID, now, force) {
-		if adminaccess.RestrictedFromContext(ctx) != nil {
-			// 受限额度读取只调用额度 API，不生成 /responses 合成请求或消费重置次数。
+		var updates map[string]any
+		restricted := adminaccess.RestrictedFromContext(ctx) != nil
+		if restricted || account.IsShadow() {
+			// Scoped admins read the quota endpoint directly. Shadow accounts
+			// read and store only their own Spark windows through the parent.
 			if s.openAIQuotaService != nil {
 				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
-					updates := buildOpenAIAutoResetUsageUpdates(quotaUsage, now)
 					if account.IsShadow() {
 						updates = buildCodexSparkWindowExtraUpdates(quotaUsage, now)
-					}
-					if hasOpenAIQuotaObservation(updates) {
-						s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
-					}
-				}
-			}
-		} else if account.IsShadow() {
-			// Spark shadow accounts fetch usage from /wham/usage (bengalfox channel)
-			// via the shared OpenAIQuotaService, which resolves credentials from the
-			// parent account.  The result is written to the shadow row's own codex_*
-			// Extra keys and immediately reflected in the returned UsageInfo.
-			if s.openAIQuotaService != nil {
-				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
-					if updates := buildCodexSparkWindowExtraUpdates(quotaUsage, now); hasOpenAIQuotaObservation(updates) {
-						s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
-						if account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil {
-							notifyOpenAIAutoReset(*account.ParentAccountID)
-						}
+					} else {
+						updates = buildOpenAIAutoResetUsageUpdates(quotaUsage, now)
 					}
 				}
 			}
 		} else {
-			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && hasOpenAIQuotaObservation(updates) {
-				s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
-			}
+			updates, _ = s.probeOpenAICodexSnapshot(ctx, account)
 		}
-		if usage.Source != "active" {
+		if hasOpenAIQuotaObservation(updates) {
+			s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
+			if account.IsShadow() && account.ParentAccountID != nil && !restricted {
+				notifyOpenAIAutoReset(*account.ParentAccountID)
+			}
+		} else {
 			// Keep the last observation available, but never turn a failed probe
 			// (or a response without quota data) into a fresh successful read.
 			usage.ErrorCode = errorCodeQuotaRefreshFailed
@@ -1060,8 +1051,11 @@ func mergeAccountExtra(account *Account, updates map[string]any) {
 }
 
 func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, account *Account, usage *UsageInfo, updates map[string]any, now time.Time) {
-	// A partial probe can advance the shared observation time without updating
-	// both windows. Keep an absolute reset for a legacy relative-only window.
+	observedAt := now
+	if at, err := parseTime(fmt.Sprint(updates["codex_usage_updated_at"])); err == nil {
+		observedAt = at
+	}
+	mixedSnapshot := false
 	for _, window := range []struct {
 		key      string
 		progress *UsageProgress
@@ -1069,23 +1063,31 @@ func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, accou
 		{"codex_5h", usage.FiveHour},
 		{"codex_7d", usage.SevenDay},
 	} {
+		if _, observed := updates[window.key+"_used_percent"]; !observed {
+			mixedSnapshot = mixedSnapshot || window.progress != nil
+			continue
+		}
 		resetKey := window.key + "_reset_at"
 		if _, reported := updates[resetKey]; reported {
 			continue
 		}
-		if _, reported := updates[window.key+"_reset_after_seconds"]; reported {
+		if raw, reported := updates[window.key+"_reset_after_seconds"]; reported {
 			updates[resetKey] = nil
-			continue
-		}
-		if window.progress != nil && window.progress.ResetsAt != nil {
-			if _, err := parseTime(fmt.Sprint(account.Extra[resetKey])); err != nil {
-				updates[resetKey] = window.progress.ResetsAt.Format(time.RFC3339)
+			if seconds := parseExtraInt(raw); seconds > 0 {
+				updates[resetKey] = observedAt.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339)
 			}
 		}
 	}
+	// Keep the shared timestamp until every previously known window is
+	// observed again. An omitted window must never write its cached reset.
+	if mixedSnapshot {
+		delete(updates, "codex_usage_updated_at")
+	}
 	mergeAccountExtra(account, updates)
 	applyExtraToUsage(usage, account.Extra, now)
-	usage.Source = "active"
+	if !mixedSnapshot {
+		usage.Source = "active"
+	}
 	s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
 }
 
@@ -1971,7 +1973,13 @@ func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedA
 	if legacyResetErr != nil || !legacyReset.After(now) || fable.Utilization == nil || *fable.Utilization < 0 {
 		// 新版 usage 将模型周窗口放在 limits[]。仅投影无 surface 限定的
 		// Fable 周额度；percent 已是百分比，显式 0 也必须覆盖旧被动采样。
-		for _, limit := range resp.Limits {
+		var limits []json.RawMessage
+		_ = json.Unmarshal(resp.Limits, &limits)
+		for _, raw := range limits {
+			var limit claudeScopedUsageLimit
+			if err := json.Unmarshal(raw, &limit); err != nil {
+				continue
+			}
 			if limit.Kind != "weekly_scoped" || limit.Group != "weekly" ||
 				limit.Scope.Model.DisplayName != "Fable" || limit.Percent == nil || *limit.Percent < 0 {
 				continue

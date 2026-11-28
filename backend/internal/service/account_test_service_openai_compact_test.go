@@ -139,8 +139,11 @@ func TestAccountTestService_TestAccountConnection_OpenAICompactAPIKeyUsesNativeR
 		Schedulable: true,
 		Concurrency: 1,
 		Credentials: map[string]any{
-			"api_key":  "sk-test",
-			"base_url": "https://example.com/v1",
+			"api_key":                             "sk-test",
+			"base_url":                            "https://example.com/v1",
+			credKeyHeaderOverrideEnabled:          true,
+			credKeyHeaderOverrideVariablesEnabled: true,
+			credKeyHeaderOverrides:                map[string]any{"x-end-user": "{{user_id}}"},
 			// post-#5641：compact_model_mapping 仅作用于 legacy /responses/compact，
 			// 原生 v2 探测不应用它。
 			"compact_model_mapping": map[string]any{"gpt-5.4": "gpt-5.4-openai-compact"},
@@ -173,6 +176,8 @@ func TestAccountTestService_TestAccountConnection_OpenAICompactAPIKeyUsesNativeR
 	require.Contains(t, upstream.lastReq.Header.Get("x-codex-beta-features"), "remote_compaction_v2")
 	require.Equal(t, "gpt-5.4", gjson.GetBytes(upstream.lastBody, "model").String(),
 		"原生 v2 探测不应用 compact_model_mapping")
+	require.Empty(t, upstream.lastReq.Header["x-end-user"])
+	require.Len(t, updateCalls, 1, "compaction output still confirms support without an optional identity")
 	updates := <-updateCalls
 	require.Equal(t, true, updates["openai_compact_supported"])
 }

@@ -79,8 +79,10 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, truncateString(string(body), typeSafeTestMaxPreviewBytes))
-		// 401/403 表示 API Key 无效或被上游拒绝，标记为 error 状态。
-		if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && s.accountRepo != nil {
+		// A mapped model can be forbidden even when the account key works.
+		keyRejected := resp.StatusCode == http.StatusUnauthorized ||
+			(resp.StatusCode == http.StatusForbidden && model == typesafe.JevLatestModel)
+		if keyRejected && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
 		return s.sendErrorAndEnd(c, errMsg)

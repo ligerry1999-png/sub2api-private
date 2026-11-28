@@ -40,7 +40,7 @@ func TestObserveGrokTestResponseClassifiesBodyOnlyQuotaErrors(t *testing.T) {
 		Header:     make(http.Header),
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"subscription:free-usage-exhausted","message":"included free usage exhausted"}}`)),
 	}
-	svc.observeGrokTestResponse(context.Background(), account, resp)
+	svc.observeGrokTestResponse(context.Background(), account, resp, false)
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok free usage exhausted", repo.lastTempUnschedReason)
 	body, err := io.ReadAll(resp.Body)
@@ -59,7 +59,7 @@ func TestObserveGrokTestResponseDoesNotQuarantineContentPolicy(t *testing.T) {
 		Header:     make(http.Header),
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"new_sensitive","message":"text is sensitive"}}`)),
 	}
-	svc.observeGrokTestResponse(context.Background(), account, resp)
+	svc.observeGrokTestResponse(context.Background(), account, resp, false)
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
 }
@@ -76,7 +76,7 @@ func TestObserveGrokTestResponseKeepsEntitlement403Cooldown(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"subscription required"}}`)),
 	}
 	before := time.Now()
-	svc.observeGrokTestResponse(context.Background(), account, resp)
+	svc.observeGrokTestResponse(context.Background(), account, resp, false)
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok entitlement or subscription tier denied", repo.lastTempUnschedReason)
 	require.Greater(t, repo.lastTempUnschedUntil, before.Add(29*time.Minute))
@@ -338,6 +338,41 @@ func TestAccountTestService_GrokWebSearchModeUsesResponsesWebSearchTool(t *testi
 	require.Equal(t, "web_search_call.action.sources", gjson.GetBytes(upstream.lastBody, "include.0").String())
 	require.Contains(t, rec.Body.String(), "web_search ok")
 	require.Contains(t, rec.Body.String(), `"type":"test_complete"`)
+}
+
+func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID: 1950, Name: "grok-stt", Platform: PlatformGrok,
+		Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true, Concurrency: 1,
+		Credentials: map[string]any{
+			"api_key":                             "test-key",
+			credKeyHeaderOverrideEnabled:          true,
+			credKeyHeaderOverrideVariablesEnabled: true,
+			credKeyHeaderOverrides:                map[string]any{"x-end-user": "{{user_id}}"},
+		},
+	}
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusPaymentRequired,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader("")),
+	}}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1950/test", nil)
+
+	err := svc.TestAccountConnection(c, account.ID, "", "", AccountTestModeGrokSTT)
+
+	require.Error(t, err)
+	require.Contains(t, rec.Body.String(), "Grok STT returned 402")
+	require.NotNil(t, upstream.lastReq)
+	require.Empty(t, upstream.lastReq.Header["x-end-user"])
+	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
 }
 
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {

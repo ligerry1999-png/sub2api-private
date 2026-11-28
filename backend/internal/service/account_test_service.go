@@ -1147,7 +1147,7 @@ func (s *AccountTestService) prepareGrokTestSSE(c *gin.Context) {
 	c.Writer.Flush()
 }
 
-func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, account *Account, authToken string, accept string) {
+func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, account *Account, authToken string, accept string) bool {
 	req.Header.Set("Content-Type", "application/json")
 	if accept != "" {
 		req.Header.Set("Accept", accept)
@@ -1159,11 +1159,11 @@ func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, acco
 	if account.IsGrokOAuth() && req.URL != nil && isGrokCLIProxyTarget(req.URL.String()) {
 		applyGrokCLIHeaders(req.Header)
 	}
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	return account.ApplyHeaderOverrides(req.Context(), req.Header)
 }
 
-func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, account *Account, resp *http.Response) {
-	if resp == nil {
+func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, account *Account, resp *http.Response, omittedIdentity bool) {
+	if resp == nil || omittedIdentity {
 		return
 	}
 	now := time.Now()
@@ -1275,7 +1275,7 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Grok request")
 	}
-	s.applyGrokTestRequestHeaders(req, account, authToken, "application/json, text/event-stream")
+	omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "application/json, text/event-stream")
 
 	resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 	if err != nil {
@@ -1283,7 +1283,7 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, testModelID), account, resp)
+	s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, testModelID), account, resp, omittedIdentity)
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
@@ -1346,7 +1346,7 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Grok image request")
 	}
-	s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
+	omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
 	req.ContentLength = int64(len(payloadBytes))
 	req.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(payloadBytes)), nil
@@ -1362,7 +1362,7 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 			if err != nil {
 				return s.sendErrorAndEnd(c, "Failed to create Grok image retry request")
 			}
-			s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
+			omittedIdentity = s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
 			req.ContentLength = int64(len(payloadBytes))
 		}
 		resp, doErr = s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
@@ -1374,7 +1374,7 @@ func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	s.observeGrokTestResponse(ctx, account, resp)
+	s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -1454,14 +1454,14 @@ func (s *AccountTestService) testGrokVideoGeneration(c *gin.Context, ctx context
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create Grok video request")
 	}
-	s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
+	omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
 
 	resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok video request failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	s.observeGrokTestResponse(ctx, account, resp)
+	s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -1624,14 +1624,14 @@ User query:
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create standalone web_search probe request")
 	}
-	s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
+	omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "application/json")
 
 	resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("standalone web_search probe failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, grokDefaultResponsesModel), account, resp)
+	s.observeGrokTestResponse(withGrokTeamRateLimitModel(ctx, grokDefaultResponsesModel), account, resp, omittedIdentity)
 
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
@@ -1706,14 +1706,14 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 		if err != nil {
 			return s.sendErrorAndEnd(c, "Failed to create Grok TTS request")
 		}
-		s.applyGrokTestRequestHeaders(req, account, authToken, "audio/*, application/json, */*")
+		omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "audio/*, application/json, */*")
 		resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS failed: %s", err.Error()))
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		s.observeGrokTestResponse(ctx, account, resp)
+		s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 		lastCode = resp.StatusCode
 		lastBody = string(body)
 		if resp.StatusCode == http.StatusOK {
@@ -1796,14 +1796,14 @@ func (s *AccountTestService) testGrokSTT(c *gin.Context, ctx context.Context, ac
 	if account.IsGrokOAuth() {
 		applyGrokCLIHeaders(req.Header)
 	}
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	omittedIdentity := account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 	if err != nil {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Grok STT failed: %s", err.Error()))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	s.observeGrokTestResponse(ctx, account, resp)
+	s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		// 4xx on synthetic audio still proves the STT endpoint is wired; report clearly.
@@ -2324,7 +2324,8 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	compactionFound := openAICompactProbeFoundCompactionItem(body)
-	if s.accountRepo != nil && !omittedVariable {
+	probeSucceeded := resp.StatusCode == http.StatusOK && compactionFound
+	if s.accountRepo != nil && (!omittedVariable || probeSucceeded) {
 		updates := buildOpenAICompactProbeExtraUpdates(resp, body, nil, compactionFound, time.Now())
 		if codexUpdates, err := extractOpenAICodexProbeUpdates(resp); err == nil && len(codexUpdates) > 0 {
 			updates = mergeExtraUpdates(updates, codexUpdates)
