@@ -179,8 +179,8 @@ func openAICompatEventItem(payload []byte) (apicompat.ResponsesOutput, bool) {
 // slot matches completion by tool call ID first, then by compatible item ID.
 // Some providers rename the item ID while keeping the same tool call ID.
 // An output index can be reused by distinct items, so index fallback also checks
-// identity and lifecycle. Without an index, an unmatched completion takes the
-// oldest compatible unfinished item. Ordinary deltas prefer the newest item.
+// identity and lifecycle. An unindexed completion prefers an unindexed open
+// item and can finish the sole compatible indexed item. Deltas prefer the newest.
 func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, done, create bool) *openAICompatOutputSlot {
 	index := gjson.GetBytes(payload, "output_index")
 	added := strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.output_item.added"
@@ -250,6 +250,18 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 				if !slot.indexed && slot.done == nil && fits(slot) {
 					found = slot
 					break
+				}
+			}
+			if found == nil {
+				for _, slot := range o.slots {
+					if !slot.indexed || slot.done != nil || !fits(slot) {
+						continue
+					}
+					if found != nil {
+						found = nil // Missing identity makes two open items ambiguous.
+						break
+					}
+					found = slot
 				}
 			}
 		default:
@@ -407,7 +419,12 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 					contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 				}
 			}
-			if s.reasoningStartedWithSummary {
+			if joinedReasoningText(summaries) == s.summaryText.unclaimed(nil, math.MinInt64) &&
+				joinedReasoningText(contents) == s.reasoningText.unclaimed(nil, math.MinInt64) {
+				// The final snapshots agree with the deltas. The delta
+				// sequence also tells us how the two representations interleaved.
+				item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
+			} else if s.reasoningStartedWithSummary {
 				item.Summary = append(summaries, contents...)
 			} else {
 				item.Summary = append(contents, summaries...)
@@ -418,34 +435,48 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			// deltas of its own summary_index.
 			item.Summary = append([]apicompat.ResponsesSummary(nil), item.Summary...)
 			claimed := map[int64]bool{}
+			declared := int64(len(item.Summary))
 			for i := range item.Summary {
 				if part := &item.Summary[i]; part.Type == "summary_text" {
 					claimed[int64(i)] = true
 					if part.Text == "" {
 						part.Text = s.summaryText.at(int64(i))
 					}
+					s.summaryText.claimCompactedFinalPart(claimed, int64(i), declared, part.Text)
 				}
 			}
-			if rest := s.summaryText.unclaimed(claimed, int64(len(item.Summary))); rest != "" {
+			if rest := s.summaryText.unclaimed(claimed, declared); rest != "" {
 				item.Summary = append(item.Summary, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 			}
 		default:
 			item.Content = append([]apicompat.ResponsesContentPart(nil), item.Content...)
 			claimed := map[int64]bool{}
+			declared := int64(len(item.Content))
 			for i := range item.Content {
 				if part := &item.Content[i]; part.Type == "reasoning_text" {
 					claimed[int64(i)] = true
 					if part.Text == "" {
 						part.Text = s.reasoningText.at(int64(i))
 					}
+					s.reasoningText.claimCompactedFinalPart(claimed, int64(i), declared, part.Text)
 				}
 			}
-			if rest := s.reasoningText.unclaimed(claimed, int64(len(item.Content))); rest != "" {
+			if rest := s.reasoningText.unclaimed(claimed, declared); rest != "" {
 				item.Content = append(item.Content, apicompat.ResponsesContentPart{Type: "reasoning_text", Text: rest})
 			}
 		}
 	}
 	return item, s.done != nil || s.reasoning.Len() > 0 || strings.TrimSpace(item.EncryptedContent) != ""
+}
+
+func joinedReasoningText(parts []apicompat.ResponsesSummary) string {
+	var joined strings.Builder
+	for _, part := range parts {
+		if part.Type == "summary_text" {
+			joined.WriteString(part.Text)
+		}
+	}
+	return joined.String()
 }
 
 func (s *openAICompatOutputSlot) buildMessage() (apicompat.ResponsesOutput, bool) {
@@ -493,6 +524,7 @@ func completeContentParts(content []apicompat.ResponsesContentPart, deltas *open
 				*field = delta
 			}
 		}
+		deltas.claimCompactedFinalPart(claimed, int64(i), declared, *field)
 		present = present || !blank(*field)
 	}
 	from := declared

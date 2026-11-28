@@ -591,6 +591,7 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 		{"summary, second empty", summaryDeltas, "[" + summary("first ") + "," + summary("") + "]", "[]", "first second"},
 		{"summary, both empty", summaryDeltas, "[" + summary("") + "," + summary("") + "]", "[]", "first second"},
 		{"summary, both with text, the done item wins", summaryDeltas, "[" + summary("one ") + "," + summary("two") + "]", "[]", "one two"},
+		{"summary, compacted sparse done part", summaryDeltas[1:], "[" + summary("second") + "]", "[]", "second"},
 		{"summary present, both kinds streamed", []string{rawDeltas[0], summaryDeltas[1]}, "[" + summary("second") + "]", "[]", "first second"},
 		{"completed raw and streamed summary", summaryDeltas[:1], "[]", "[" + raw("full reasoning") + "]", "first full reasoning"},
 		{"completed summary and both deltas", []string{summaryDeltas[0], rawDeltas[1]}, "[" + summary("full summary ") + "]", "[]", "full summary second"},
@@ -599,6 +600,7 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 		{"reasoning_text, second empty", rawDeltas, "[]", "[" + raw("first ") + "," + raw("") + "]", "first second"},
 		{"reasoning_text, both empty", rawDeltas, "[]", "[" + raw("") + "," + raw("") + "]", "first second"},
 		{"reasoning_text, both with text, the done item wins", rawDeltas, "[]", "[" + raw("one ") + "," + raw("two") + "]", "one two"},
+		{"reasoning_text, compacted sparse done part", rawDeltas[1:], "[]", "[" + raw("second") + "]", "second"},
 		{"both completed, only raw streamed", rawDeltas[:1], "[" + summary("summary") + "]", "[" + raw("full reasoning ") + "]", "full reasoning summary"},
 		{"both completed, only summary streamed", summaryDeltas[:1], "[" + summary("full summary ") + "]", "[" + raw("reasoning") + "]", "full summary reasoning"},
 		{"both kinds with unlisted trailing parts",
@@ -617,6 +619,51 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 				require.Equal(t, tc.want, bufferedPartsVisible(out, entry.path, "thinking"), out)
 			})
 		}
+	}
+}
+
+func TestBufferedCompat_CompactedMessagePartIsNotEmittedTwice(t *testing.T) {
+	for _, entry := range bufferedPartsEntries {
+		t.Run(entry.name, func(t *testing.T) {
+			sse := bufferedItemsSSE(
+				bufferedHostedItemsCreated,
+				`{"type":"response.output_text.delta","output_index":0,"content_index":1,"delta":"answer"}`,
+				`{"type":"response.output_text.delta","output_index":0,"content_index":2,"delta":" plus one"}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}`,
+				bufferedHostedItemsCompleted,
+			)
+			out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
+			require.Equal(t, "answer plus one", bufferedPartsVisible(out, entry.path, "text"), out)
+		})
+	}
+}
+
+func TestBufferedCompat_UnindexedCompletionBindsTheSoleOpenMessage(t *testing.T) {
+	sse := bufferedItemsSSE(
+		bufferedHostedItemsCreated,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant"}}`,
+		`{"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","delta":"hello"}`,
+		`{"type":"response.output_item.done","item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}}`,
+		bufferedHostedItemsCompleted,
+	)
+	for _, entry := range bufferedPartsEntries {
+		out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
+		require.Equal(t, "hello", bufferedPartsVisible(out, entry.path, "text"), out)
+	}
+}
+
+func TestBufferedCompat_MatchingReasoningSnapshotsKeepTheInterleavedDeltaOrder(t *testing.T) {
+	sse := bufferedItemsSSE(
+		bufferedHostedItemsCreated,
+		`{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"first "}`,
+		`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"middle "}`,
+		`{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"last"}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"first "},{"type":"summary_text","text":"last"}],"content":[{"type":"reasoning_text","text":"middle "}]}}`,
+		bufferedHostedItemsCompleted,
+	)
+	for _, entry := range bufferedPartsEntries {
+		out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
+		require.Equal(t, "first middle last", bufferedPartsVisible(out, entry.path, "thinking"), out)
 	}
 }
 
