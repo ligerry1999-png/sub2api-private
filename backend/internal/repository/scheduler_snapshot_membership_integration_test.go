@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/ent/account"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,9 @@ func TestSchedulerSnapshotConfiguredMembership(t *testing.T) {
 			ctx := context.Background()
 			tx := testEntTx(t)
 			client := tx.Client()
+			// Simple and ungrouped snapshots can see rows committed by other
+			// tests. Exclude those rows inside this rolled-back transaction.
+			require.NoError(t, client.Account.Update().Where(account.SchedulableEQ(true)).SetSchedulable(false).Exec(ctx))
 			repo := newAccountRepositoryWithSQL(client, tx, nil)
 			group := mustCreateGroup(t, client, &service.Group{Name: "snapshot-pool", Platform: platform})
 			other := mustCreateGroup(t, client, &service.Group{Name: "snapshot-other", Platform: platform})
