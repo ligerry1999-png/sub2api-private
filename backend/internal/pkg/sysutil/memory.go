@@ -118,7 +118,7 @@ func cgroupMemoryMounts(mountInfoFile, defaultRoot string) (unified, memory []cg
 func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) cgroupMemoryBound {
 	limit := noCgroupMemoryLimit
 	resolved := false
-	inherited := false
+	partial := false
 	for _, mount := range mounts {
 		root := strings.TrimSuffix(mount.root, "/")
 		relative, ok := strings.CutPrefix(groupPath, root+"/")
@@ -126,16 +126,22 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			relative, ok = "", true
 		}
 		if ok {
-			resolved = true
+			// A v2 subtree mount exposes the process but can hide stricter
+			// ancestor limits above its mount root.
+			if root != "" && limitFile == "memory.max" {
+				partial = true
+			} else {
+				resolved = true
+			}
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, relative, limitFile))
 		} else if root != "" && strings.ReplaceAll(root, "/..", "") == "" {
 			// A mount inherited across a cgroup namespace boundary can expose
 			// an ancestor root as /.. without exposing the namespace root's name.
-			inherited = true
+			partial = true
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
 		}
 	}
-	return cgroupMemoryBound{limit: limit, unresolved: inherited && !resolved}
+	return cgroupMemoryBound{limit: limit, unresolved: partial && !resolved}
 }
 
 // cgroupPathMemoryLimit walks from the cgroup up to the mount root. Levels not

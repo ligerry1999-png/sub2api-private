@@ -27,7 +27,23 @@ func NewExaProvider(apiKey string, httpClient *http.Client) *ExaProvider {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return &ExaProvider{apiKey: apiKey, httpClient: httpClient}
+	guardedClient := *httpClient
+	previousRedirectPolicy := guardedClient.CheckRedirect
+	guardedClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		original := via[0].URL
+		// net/http does not recognize x-api-key as an authorization header.
+		if req.URL.Scheme != original.Scheme || !strings.EqualFold(req.URL.Host, original.Host) {
+			return http.ErrUseLastResponse
+		}
+		if previousRedirectPolicy != nil {
+			return previousRedirectPolicy(req, via)
+		}
+		if len(via) >= 10 {
+			return fmt.Errorf("exa: stopped after %d redirects", len(via))
+		}
+		return nil
+	}
+	return &ExaProvider{apiKey: apiKey, httpClient: &guardedClient}
 }
 
 func (e *ExaProvider) Name() string { return exaProviderName }

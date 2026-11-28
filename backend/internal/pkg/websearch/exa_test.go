@@ -37,6 +37,26 @@ func TestManagerBuildsExaProvider(t *testing.T) {
 	require.IsType(t, &ExaProvider{}, p)
 }
 
+func TestExaProvider_RedirectPolicyKeepsCredentialOnOriginalOrigin(t *testing.T) {
+	base := &http.Client{}
+	p := NewExaProvider("fixture-key", base)
+	initial, err := http.NewRequest(http.MethodPost, exaSearchEndpoint, nil)
+	require.NoError(t, err)
+	for _, destination := range []string{
+		"https://elsewhere.invalid/search",
+		"http://api.exa.ai/search",
+		"https://api.exa.ai:8443/search",
+	} {
+		request, err := http.NewRequest(http.MethodPost, destination, nil)
+		require.NoError(t, err)
+		require.ErrorIs(t, p.httpClient.CheckRedirect(request, []*http.Request{initial}), http.ErrUseLastResponse)
+	}
+	sameOrigin, err := http.NewRequest(http.MethodPost, "https://api.exa.ai/alternate-search", nil)
+	require.NoError(t, err)
+	require.NoError(t, p.httpClient.CheckRedirect(sameOrigin, []*http.Request{initial}))
+	require.Nil(t, base.CheckRedirect)
+}
+
 func TestExaProvider_Search(t *testing.T) {
 	var seen http.Request
 	var seenBody []byte

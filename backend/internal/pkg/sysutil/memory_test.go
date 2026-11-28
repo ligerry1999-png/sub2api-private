@@ -138,6 +138,29 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self).limit)
 	})
 
+	t.Run("v2 subtree without visible ancestors does not infer a host budget", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		hostMount := filepath.Join(t.TempDir(), "unified")
+		writeFile(t, self, "0::/hosting/tenant/relay\n")
+		subtree := "41 31 0:29 /hosting/tenant " + root + " rw - cgroup2 cgroup rw\n"
+		writeFile(t, filepath.Join(proc, "mountinfo"), subtree)
+		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+		writeFile(t, filepath.Join(root, "relay", "memory.max"), "max\n")
+
+		partial := cgroupMemoryLimit(root, self)
+		require.Equal(t, cgroupMemoryBound{limit: noCgroupMemoryLimit, unresolved: true}, partial)
+		require.Zero(t, memoryLimitFromSources(16<<30, 0, partial))
+
+		writeFile(t, filepath.Join(proc, "mountinfo"), subtree+"42 31 0:29 / "+hostMount+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(hostMount, "hosting", "tenant", "relay", "memory.max"), "max\n")
+		writeFile(t, filepath.Join(hostMount, "hosting", "memory.max"), "536870912\n")
+		bound := cgroupMemoryLimit(root, self)
+		require.Equal(t, cgroupMemoryBound{limit: 512 << 20}, bound)
+		require.Equal(t, uint64(512<<20), memoryLimitFromSources(16<<30, 0, bound))
+	})
+
 	t.Run("unrelated mount does not cap memory", func(t *testing.T) {
 		root := t.TempDir()
 		proc := t.TempDir()
