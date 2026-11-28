@@ -164,15 +164,25 @@ func resolveHeaderOverrides(raw map[string]string) map[string]string {
 	return result
 }
 
-// HeaderOverrideValue 返回指定 header（小写名）的生效覆写值。
-// 供转发链路在 header 写入前感知覆写结果（如 anthropic-beta 需要参与 body 净化）。
-// 含变量的覆写值在此视为未覆写：它的最终值逐请求变化，不能当静态值参与 body 净化。
-func (a *Account) HeaderOverrideValue(lowerName string) (string, bool) {
+// HeaderOverrideValue returns the effective override before writing headers.
+// A configured template with missing variables overrides the header to absent.
+func (a *Account) HeaderOverrideValue(ctx context.Context, lowerName string) (string, bool) {
 	value, ok := a.GetHeaderOverrides()[lowerName]
-	if !ok || (headerOverrideVariablesEnabled(a.Credentials) && headerOverrideHasVariable(value)) {
+	if !ok {
 		return "", false
 	}
+	value, _, _ = a.resolveHeaderOverride(ctx, value, headerOverrideVariablesEnabled(a.Credentials))
 	return value, true
+}
+
+func (a *Account) resolveHeaderOverride(ctx context.Context, value string, variablesEnabled bool) (string, string, bool) {
+	if !variablesEnabled || !headerOverrideHasVariable(value) {
+		return value, "", true
+	}
+	if !a.supportsHeaderOverrideVariables() {
+		return "", "", false
+	}
+	return expandHeaderOverrideTemplate(ctx, value)
 }
 
 // ApplyHeaderOverrides 将账号配置的请求头覆写应用到出站请求头。
@@ -202,17 +212,12 @@ func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) (omit
 				delete(h, existing)
 			}
 		}
-		if variablesEnabled && headerOverrideHasVariable(value) {
-			if !a.supportsHeaderOverrideVariables() {
-				omittedVariable = true
-				continue
-			}
-			expanded, loggable, ok := expandHeaderOverrideTemplate(ctx, value)
-			if !ok {
-				omittedVariable = true
-				continue
-			}
-			value = expanded
+		value, loggable, send := a.resolveHeaderOverride(ctx, value, variablesEnabled)
+		if !send {
+			omittedVariable = true
+			continue
+		}
+		if loggable != "" {
 			headerOverrideScopeFromContext(ctx).record(a.ID, name, loggable)
 		}
 		h[resolveWireCasing(name)] = []string{value}

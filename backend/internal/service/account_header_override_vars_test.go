@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func headerOverrideVarsAccount(platform, accountType string, overrides map[string]any) *Account {
@@ -100,7 +101,7 @@ func TestApplyHeaderOverridesPreservesLegacyLiterals(t *testing.T) {
 	acc.ApplyHeaderOverrides(ctx, h)
 	require.Equal(t, []string{"prefix-{{literal}}"}, h["x-relay"])
 	require.Equal(t, []string{"{{user_id}}"}, h["x-end-user"])
-	value, ok := acc.HeaderOverrideValue("x-end-user")
+	value, ok := acc.HeaderOverrideValue(ctx, "x-end-user")
 	require.True(t, ok)
 	require.Equal(t, "{{user_id}}", value)
 	require.Empty(t, headerOverrideReportedHeaders(ctx, acc.ID))
@@ -291,16 +292,48 @@ func TestValidateHeaderOverrideVariableUsage(t *testing.T) {
 	require.NoError(t, ValidateHeaderOverrideVariableUsage(AccountTypeOAuth, nil))
 }
 
-func TestHeaderOverrideValueIgnoresVariableEntries(t *testing.T) {
+func TestHeaderOverrideValueResolvesVariableEntriesWithoutLogging(t *testing.T) {
 	acc := headerOverrideVarsAccount(PlatformAnthropic, AccountTypeAPIKey, map[string]any{
 		"anthropic-beta": "beta-{{user_id}}",
 		"x-static":       "plain",
 	})
-	_, ok := acc.HeaderOverrideValue("anthropic-beta")
-	require.False(t, ok)
-	value, ok := acc.HeaderOverrideValue("x-static")
+	ctx := headerOverrideUserContext()
+	value, ok := acc.HeaderOverrideValue(ctx, "anthropic-beta")
+	require.True(t, ok)
+	require.Equal(t, "beta-7", value)
+	require.Empty(t, headerOverrideReportedHeaders(ctx, acc.ID))
+	value, ok = acc.HeaderOverrideValue(context.Background(), "anthropic-beta")
+	require.True(t, ok)
+	require.Empty(t, value)
+	value, ok = acc.HeaderOverrideValue(ctx, "x-static")
 	require.True(t, ok)
 	require.Equal(t, "plain", value)
+}
+
+func TestAnthropicPassthroughUsesResolvedBetaForBody(t *testing.T) {
+	const beta = "context-management-2025-06-27"
+	body := []byte(`{"model":"claude-opus-4-7","max_tokens":32,"context_management":{"edits":[]},"messages":[{"role":"user","content":"hi"}]}`)
+	for _, tc := range []struct {
+		name       string
+		ctx        context.Context
+		clientBeta string
+		wantBeta   string
+	}{
+		{name: "expanded", ctx: headerOverrideUserContext(), wantBeta: beta + ",relay-7"},
+		{name: "omitted", ctx: context.Background(), clientBeta: beta},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := headerOverrideVarsAccount(PlatformAnthropic, AccountTypeAPIKey, map[string]any{
+				"anthropic-beta": beta + ",relay-{{user_id}}",
+			})
+			c := newVertexBetaTestContext(t, tc.clientBeta)
+			svc := &GatewayService{cfg: &config.Config{}}
+			req, outgoing, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(tc.ctx, c, account, body, "test-key")
+			require.NoError(t, err)
+			require.Equal(t, tc.wantBeta, getHeaderRaw(req.Header, "anthropic-beta"))
+			require.Equal(t, tc.wantBeta != "", gjson.GetBytes(outgoing, "context_management").Exists())
+		})
+	}
 }
 
 func TestOpenAIWSHandshakeCompatibilitySeparatesReportedIdentity(t *testing.T) {
