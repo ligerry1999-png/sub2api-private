@@ -456,7 +456,7 @@ async function onModelsUpdate(newModels: string[]) {
       const current = props.entry
       const tokenPrice = (field: 'input_price' | 'output_price' | 'cache_write_price' |
         'cache_write_1h_price' | 'cache_write_12h_price' | 'cache_read_price' | 'image_input_price' | 'image_output_price') =>
-        editedDefaultPricingFields.has(field) ? current[field] : current[field] ?? perTokenToMTok(result[field] ?? null)
+        current[field] ?? (editedDefaultPricingFields.has(field) ? null : perTokenToMTok(result[field] ?? null))
       emit('update', {
         ...current,
         models: newModels,
