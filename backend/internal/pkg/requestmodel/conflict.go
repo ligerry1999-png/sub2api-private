@@ -71,36 +71,39 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 	// preamble），前导内容可以是任意 JSON。
 	doc := TrimUTF8BOM(body)
 	looksJSON := LooksLikeJSON(doc)
-	if looksJSON {
-		if field, conflict := scanDuplicateMember(doc); conflict {
-			return field, true
-		}
-	}
 	if !isMultipartContentType(contentType) {
+		if looksJSON {
+			return scanDuplicateMember(doc)
+		}
 		return "", false
 	}
+
 	field, conflict, parts := multipartConflictingField(contentType, body)
-	if conflict {
-		return field, true
+	if !looksJSON {
+		return field, conflict
 	}
-	if looksJSON && parts > 0 {
-		// The preamble can be prose beginning with a brace or bracket.
-		// Check the first complete JSON value before reporting ambiguity.
+	if parts > 0 {
+		// A form preamble can start with a brace or bracket. Only a valid
+		// leading JSON value participates in the JSON member scan.
 		var firstValue json.RawMessage
 		if err := json.NewDecoder(bytes.NewReader(doc)).Decode(&firstValue); err != nil {
-			return "", false
+			return field, conflict
 		}
-		// A standalone empty object in the preamble cannot supply any JSON fields.
-		if n := len(firstValue); n >= 2 && firstValue[0] == '{' && firstValue[n-1] == '}' &&
-			len(bytes.TrimSpace(firstValue[1:n-1])) == 0 {
-			return "", false
-		}
-		// 同一请求体既是 JSON 又含 multipart 字段：合成路由、白名单、JSON 与
-		// multipart handler 会各取一种解读（例如前导 JSON 的 model 与表单的
-		// model），整体视为歧义。
-		return "Content-Type", true
+		doc = firstValue
 	}
-	return "", false
+	if jsonField, jsonConflict := scanDuplicateMember(doc); jsonConflict {
+		return jsonField, true
+	}
+	if conflict || parts == 0 {
+		return field, conflict
+	}
+	// A standalone empty object in the preamble supplies no JSON fields.
+	if n := len(doc); n >= 2 && doc[0] == '{' && doc[n-1] == '}' &&
+		len(bytes.TrimSpace(doc[1:n-1])) == 0 {
+		return "", false
+	}
+	// The same body has different JSON and multipart interpretations.
+	return "Content-Type", true
 }
 
 // maxConflictDepth 与 encoding/json 的嵌套上限一致。

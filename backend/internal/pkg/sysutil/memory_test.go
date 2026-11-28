@@ -138,6 +138,26 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self))
 	})
 
+	t.Run("unrelated mount does not cap memory", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		writeFile(t, self, "0::/tenant/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "41 31 0:29 /other "+root+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "67108864\n")
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self))
+	})
+
+	t.Run("namespace can inherit an ancestor mount", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		writeFile(t, self, "0::/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "41 31 0:29 /.. "+root+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "536870912\n")
+		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("host path not visible in container mount falls back to root", func(t *testing.T) {
 		root := t.TempDir()
 		self := filepath.Join(t.TempDir(), "cgroup")

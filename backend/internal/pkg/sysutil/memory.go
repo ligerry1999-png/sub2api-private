@@ -108,7 +108,6 @@ func cgroupMemoryMounts(mountInfoFile, defaultRoot string) (unified, memory []cg
 
 func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) uint64 {
 	limit := noCgroupMemoryLimit
-	matched := false
 	for _, mount := range mounts {
 		root := strings.TrimSuffix(mount.root, "/")
 		relative, ok := strings.CutPrefix(groupPath, root+"/")
@@ -116,14 +115,11 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			relative, ok = "", true
 		}
 		if ok {
-			matched = true
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, relative, limitFile))
-		}
-	}
-	if !matched {
-		// In a private cgroup namespace the path may already be mount-relative.
-		for _, mount := range mounts {
-			limit = min(limit, cgroupPathMemoryLimit(mount.point, groupPath, limitFile))
+		} else if root != "" && strings.ReplaceAll(root, "/..", "") == "" {
+			// A mount inherited across a cgroup namespace boundary can expose
+			// an ancestor root as /.. (or multiple parent components).
+			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
 		}
 	}
 	return limit
