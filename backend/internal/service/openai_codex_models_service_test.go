@@ -2478,6 +2478,11 @@ func TestAdjustAPIKeyCodexModelsManifest(t *testing.T) {
 			want: `{"models":[{"slug":"gpt-6-astra","use_responses_lite":false},{"slug":"gpt-5.6-sol","unknown_model":{"enabled":true},"use_responses_lite":false},{"slug":"gpt-5.6-terra","use_responses_lite":false},{"slug":"gpt-5.6-luna","use_responses_lite":false}],"unknown_top":{"version":1}}`,
 		},
 		{
+			name: "GPT-6.2 effort aliases disable responses lite",
+			body: `{"models":[{"slug":"gpt-6.2-sol-high","use_responses_lite":true},{"slug":"gpt-6.2-astra-xhigh","use_responses_lite":true}]}`,
+			want: `{"models":[{"slug":"gpt-6.2-sol-high","use_responses_lite":false},{"slug":"gpt-6.2-astra-xhigh","use_responses_lite":false}]}`,
+		},
+		{
 			name: "unaffected model unchanged",
 			body: ` {"models":[{"slug":"gpt-5.6-codex","use_responses_lite":true}]} `,
 			want: ` {"models":[{"slug":"gpt-5.6-codex","use_responses_lite":true}]} `,

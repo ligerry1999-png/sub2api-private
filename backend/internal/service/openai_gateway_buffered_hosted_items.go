@@ -55,6 +55,23 @@ func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) str
 	return text.String()
 }
 
+func (p *openAICompatPartText) claimCompactedFinalPart(claimed map[int64]bool, position, declared int64, text string) {
+	if text == "" || p.at(position) != "" {
+		return
+	}
+	// Some final items compact sparse deltas into a shorter list. When
+	// the final position had no delta, match its exact text once.
+	index := int64(math.MaxInt64)
+	for part, delta := range p.parts {
+		if part >= declared && part < index && !claimed[part] && delta.String() == text {
+			index = part
+		}
+	}
+	if index < math.MaxInt64 {
+		claimed[index] = true
+	}
+}
+
 // openAICompatOutputSlot is everything the upstream stream said about one output
 // item: the item of its output_item.added and output_item.done events and the
 // text, refusal and argument deltas that arrived for it. Text, refusal and the
@@ -355,16 +372,26 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			if !summary {
 				summaries = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.summaryText.unclaimed(nil, 0)}}
 			} else {
+				claimed := map[int64]bool{}
+				declared := int64(len(item.Summary))
 				for i := range summaries {
 					if summaries[i].Type == "summary_text" && summaries[i].Text == "" {
 						summaries[i].Text = s.summaryText.at(int64(i))
 					}
+					if summaries[i].Type == "summary_text" {
+						s.summaryText.claimCompactedFinalPart(claimed, int64(i), declared, summaries[i].Text)
+					}
+				}
+				if rest := s.summaryText.unclaimed(claimed, declared); rest != "" {
+					summaries = append(summaries, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 				}
 			}
 			var contents []apicompat.ResponsesSummary
 			if !content {
 				contents = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoningText.unclaimed(nil, 0)}}
 			} else {
+				claimed := map[int64]bool{}
+				declared := int64(len(item.Content))
 				for i, part := range item.Content {
 					if part.Type != "reasoning_text" {
 						continue
@@ -373,7 +400,11 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 					if text == "" {
 						text = s.reasoningText.at(int64(i))
 					}
+					s.reasoningText.claimCompactedFinalPart(claimed, int64(i), declared, text)
 					contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: text})
+				}
+				if rest := s.reasoningText.unclaimed(claimed, declared); rest != "" {
+					contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 				}
 			}
 			if s.reasoningStartedWithSummary {
