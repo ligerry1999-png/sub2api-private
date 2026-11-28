@@ -2,6 +2,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/md5"
@@ -20,7 +21,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
-	"github.com/shopspring/decimal"
 )
 
 // EasyPay constants.
@@ -630,21 +630,58 @@ func easyPayResponseCodeIsSuccess(code json.RawMessage, successCode int) bool {
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		return err == nil && n == successCode
 	}
-	if len(code) > 64 {
+	// The raw value has already passed JSON parsing. Compare its decimal
+	// digits directly so long zero padding or large exponents never round
+	// a different code into 0 or 1 or require rescaling a large integer.
+	if code[0] == '-' {
+		if successCode != 0 {
+			return false
+		}
+		code = code[1:]
+	}
+	if len(code) == 0 || code[0] < '0' || code[0] > '9' {
 		return false
 	}
-	value, err := decimal.NewFromString(string(code))
-	if err != nil {
-		return false
+	digits := code
+	exponentAt := bytes.IndexAny(code, "eE")
+	if exponentAt >= 0 {
+		digits = code[:exponentAt]
+	}
+	point := bytes.IndexByte(digits, '.')
+	if point < 0 {
+		point = len(digits)
+	}
+	one := -1
+	for index, digit := range digits {
+		switch digit {
+		case '0', '.':
+		case '1':
+			if successCode != 1 || one >= 0 {
+				return false
+			}
+			one = index
+		default:
+			return false
+		}
 	}
 	if successCode == 0 {
-		return value.IsZero()
+		return true
 	}
-	// Limit the exact decimal rescale to exponents capable of matching the integer code.
-	if exponent := value.Exponent(); exponent > 19 || exponent < -int32(len(code)) {
+	if one < 0 {
 		return false
 	}
-	return value.Equal(decimal.NewFromInt(int64(successCode)))
+	if one > point {
+		one-- // The decimal point does not count as a digit.
+	}
+	var exponent int64
+	if exponentAt >= 0 {
+		value, err := strconv.ParseInt(string(code[exponentAt+1:]), 10, 32)
+		if err != nil {
+			return false
+		}
+		exponent = value
+	}
+	return exponent == int64(one+1-point)
 }
 
 func summarizeEasyPayResponse(body []byte) string {
