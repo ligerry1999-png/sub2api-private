@@ -363,14 +363,18 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 }
 
 func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int, hasCacheReadTokens bool) {
-	if promptTokens > 0 && !hasCacheReadTokens {
+	knownPromptTokens := promptTokens
+	if knownPromptTokens <= 0 && promptCacheMissTokens != nil && usage.promptTotalPresent {
+		knownPromptTokens = usage.promptTotalTokens
+	}
+	if knownPromptTokens > 0 && !hasCacheReadTokens {
 		// A partial snapshot can omit known hits, but those hits must fit
 		// inside the newly reported prompt total and miss/write buckets.
 		missTokens := 0
 		if promptCacheMissTokens != nil {
 			missTokens = max(*promptCacheMissTokens, 0)
 		}
-		maxCacheRead := max(promptTokens-missTokens-usage.CacheCreationInputTokens, 0)
+		maxCacheRead := max(knownPromptTokens-missTokens-usage.CacheCreationInputTokens, 0)
 		if usage.CacheReadInputTokens > maxCacheRead {
 			usage.CacheReadInputTokens = 0
 		}

@@ -32,6 +32,37 @@ func TestParseSSEUsagePassthroughKimiFullyCachedInputReplacesStartTotal(t *testi
 	require.Equal(t, 173306, usage.CacheReadInputTokens)
 }
 
+func TestAnthropicMissOnlyDeltaFitsPriorPromptTotal(t *testing.T) {
+	start := `{"prompt_tokens":100,"cache_read_input_tokens":30}`
+	for _, tc := range []struct {
+		name  string
+		delta string
+		miss  int
+		hit   int
+	}{
+		{"compatible prior hits", `{"prompt_cache_miss_tokens":70,"output_tokens":7}`, 70, 30},
+		{"all uncached", `{"prompt_cache_miss_tokens":100,"output_tokens":7}`, 100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := &ClaudeUsage{}
+			parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":`+start+`}}`, raw)
+			parseSSEUsagePassthrough(`{"type":"message_delta","usage":`+tc.delta+`}`, raw)
+
+			typed := &ClaudeUsage{}
+			for _, snapshot := range []string{start, tc.delta} {
+				var src apicompat.AnthropicUsage
+				require.NoError(t, json.Unmarshal([]byte(snapshot), &src))
+				mergeAnthropicUsage(typed, src)
+			}
+			for _, usage := range []*ClaudeUsage{raw, typed} {
+				require.Equal(t, tc.miss, usage.InputTokens)
+				require.Equal(t, tc.hit, usage.CacheReadInputTokens)
+				require.Equal(t, 7, usage.OutputTokens)
+			}
+		})
+	}
+}
+
 func TestParseClaudeUsageFromResponseBodyNormalizesCNProviderAliases(t *testing.T) {
 	tests := []struct {
 		name          string

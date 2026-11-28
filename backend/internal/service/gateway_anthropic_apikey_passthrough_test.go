@@ -1309,6 +1309,30 @@ func TestGatewayService_ParseSSEUsagePassthrough_TopLevelCacheBreakdown(t *testi
 			require.Equal(t, 7, usage.CacheCreation5mTokens)
 		})
 	}
+
+	t.Run("prompt alias and nested zero detail", func(t *testing.T) {
+		usage := &ClaudeUsage{}
+		parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{
+			"prompt_tokens":100,"cache_creation":{"ephemeral_5m_input_tokens":0}
+		}},"usage":{"cache_creation":{"ephemeral_5m_input_tokens":7}}}`, usage)
+		parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"output_tokens":3}}`, usage)
+		require.Equal(t, 93, usage.InputTokens)
+		require.Equal(t, 7, usage.CacheCreationInputTokens)
+		require.Equal(t, 7, usage.CacheCreation5mTokens)
+		require.Equal(t, 3, usage.OutputTokens)
+	})
+
+	t.Run("nested cache detail with top-level delta output", func(t *testing.T) {
+		usage := &ClaudeUsage{}
+		parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{"input_tokens":10}}}`, usage)
+		parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"output_tokens":2},"message":{
+			"usage":{"cache_creation":{"ephemeral_5m_input_tokens":7}}
+		}}`, usage)
+		require.Equal(t, 10, usage.InputTokens)
+		require.Equal(t, 7, usage.CacheCreationInputTokens)
+		require.Equal(t, 7, usage.CacheCreation5mTokens)
+		require.Equal(t, 2, usage.OutputTokens)
+	})
 }
 
 func TestGatewayService_ParseSSEUsagePassthrough_MessageDeltaSelectiveOverwrite(t *testing.T) {

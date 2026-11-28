@@ -676,6 +676,9 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			}
 			mergeRawAnthropicCacheCreationUsage(deltaUsage, usage)
 		}
+		if usage.CacheCreationInputTokens == 0 {
+			mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage)
+		}
 	default:
 		usageNode := parsed.Get("usage")
 		if !usageNode.Exists() || usageNode.Type == gjson.Null {
@@ -711,8 +714,8 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 }
 
 // normalizeAnthropicCompatiblePromptUsage converts provider-native OpenAI-style
-// prompt/cache fields into Claude's mutually-exclusive usage buckets. Native
-// Anthropic responses do not expose these aliases and are left alone.
+// prompt/cache fields into Claude's mutually-exclusive usage buckets. Callers
+// merge cache creation first, including any fallback from the event's usage.
 func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *ClaudeUsage) bool {
 	if usage == nil || !usageNode.Exists() {
 		return false
@@ -737,7 +740,6 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 		}
 	}
 
-	mergeRawAnthropicCacheCreationUsage(usageNode, usage)
 	explicitZeroHit := promptCacheMissTokens.Type == gjson.Number && promptCacheHitTokens.Type == gjson.Number && promptCacheHitTokens.Num == 0
 	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 || explicitZeroHit || (promptTokens.Int() > 0 && hasCacheReadTokens) {
 		usage.CacheReadInputTokens = cacheReadTokens
