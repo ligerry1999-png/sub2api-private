@@ -1781,7 +1781,7 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 			if name := toolCall.Function.Name; name != "" && prior.Function.Name != "" && name != prior.Function.Name {
 				continue
 			}
-			if !canExtendChatToolArguments(prior.Function.Arguments, incomingArguments) {
+			if !canExtendChatToolArguments(prior.Function.Arguments, incomingArguments, state.toolIsCustom[slot]) {
 				continue
 			}
 			state.toolCallSlotsByIndex[*toolCall.Index] = slot
@@ -1800,13 +1800,24 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				zeroName := zero.Function.Name
 				identityOnly := strings.TrimSpace(incomingArguments) == ""
 				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
-					identityOnly || !json.Valid([]byte(zero.Function.Arguments)))
-				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) {
+					identityOnly || state.toolIsCustom[slot] || !json.Valid([]byte(zero.Function.Arguments)))
+				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) &&
+					canExtendChatToolArguments(zero.Function.Arguments, incomingArguments, state.toolIsCustom[slot]) {
 					return slot
 				}
 			}
 		}
-		if previous := state.ToolCalls[last]; previous != nil && canExtendChatToolArguments(previous.Function.Arguments, incomingArguments) {
+		if previous := state.ToolCalls[last]; previous != nil &&
+			canExtendChatToolArguments(previous.Function.Arguments, incomingArguments, state.toolIsCustom[last]) {
+			if previous.Index != nil && *previous.Index != 0 && toolCall.ID == "" && toolCall.Function.Name != "" &&
+				previous.Function.Arguments != "" && !state.toolIsCustom[last] {
+				// A named complete function call with no index cannot be
+				// spliced into the argument stream of an explicit nonzero slot.
+				trimmed := strings.TrimSpace(incomingArguments)
+				if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
+					return len(state.ToolCalls)
+				}
+			}
 			continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
 			sameName := previous.Function.Name == toolCall.Function.Name
 			if toolCall.ID == "" && (continueName || sameName) ||
@@ -1824,8 +1835,8 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 
 // An ambiguous fragment can extend an unfinished call but cannot concatenate
 // a second JSON value onto already complete arguments.
-func canExtendChatToolArguments(existing, fragment string) bool {
-	return strings.TrimSpace(fragment) == "" || !json.Valid([]byte(existing)) ||
+func canExtendChatToolArguments(existing, fragment string, custom bool) bool {
+	return custom || strings.TrimSpace(fragment) == "" || !json.Valid([]byte(existing)) ||
 		json.Valid([]byte(existing+fragment))
 }
 

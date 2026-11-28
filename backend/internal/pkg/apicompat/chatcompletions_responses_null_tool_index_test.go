@@ -281,6 +281,50 @@ func TestStream_ImplicitZeroReceivesLateIdentifierAfterCompleteArguments(t *test
 	require.Equal(t, map[string]string{"call_a": `{"key":1}`, "call_b": `{}`}, arguments)
 }
 
+func TestStream_ImplicitZeroDoesNotConsumeAnotherCompleteCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"key\":1}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{\"key\":2}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	calls := doneFunctionCalls(append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, calls, 2)
+	require.NotEqual(t, calls[0].CallID, calls[1].CallID)
+	require.JSONEq(t, `{"key":1}`, calls[0].Arguments)
+	require.JSONEq(t, `{"key":2}`, calls[1].Arguments)
+}
+
+func TestStream_UnindexedCompleteToolDoesNotJoinIncompleteIndexedCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{\"key\":2}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	calls := doneFunctionCalls(append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, calls, 2)
+	require.Equal(t, "call_a", calls[0].CallID)
+	require.NotEqual(t, calls[0].CallID, calls[1].CallID)
+	require.JSONEq(t, `{"key":1}`, calls[0].Arguments)
+	require.JSONEq(t, `{"key":2}`, calls[1].Arguments)
+}
+
+func TestStream_CustomToolContinuesAfterJSONLikePrefix(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	state.CustomTools = map[string]bool{"edit": true}
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_edit","function":{"name":"edit","arguments":"1"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":" + 2"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	output := requireChatStreamOutputOrder(t, append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, output, 1)
+	require.Equal(t, "custom_tool_call", output[0].Type)
+	require.Equal(t, "1 + 2", output[0].Input)
+}
+
 func TestStream_CompleteToolDoesNotClaimAmbiguousFragmentsForAnotherSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
