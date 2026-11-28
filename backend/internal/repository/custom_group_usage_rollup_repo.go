@@ -395,11 +395,19 @@ func beginGroupUsageRollupBuild(ctx context.Context, q sqlExecutor, todayStart t
 		`, []any{expiredBefore.UTC()}, &earliest); err != nil {
 			return nil, fmt.Errorf("读取最早用量记录: %w", err)
 		}
-		retainedFrom = todayStart
+		firstRetainedAt := todayStart
 		if earliest.Valid && earliest.Time.Before(todayStart) {
-			retainedFrom = earliest.Time.UTC()
+			firstRetainedAt = earliest.Time.UTC()
 		}
-		retainedDate = service.GroupUsageDate(retainedFrom)
+		firstRetainedDate := service.GroupUsageDate(firstRetainedAt)
+		// A full-day retention cutoff stays at the start of its bucket, even
+		// if a rebuild finds that the first remaining row was written later.
+		keepRetainedFloor := !timezoneChanged && retainedFrom.Equal(expiredBefore) &&
+			expiredBefore.Equal(service.GroupUsageTodayStart(expiredBefore)) && firstRetainedDate == retainedDate
+		if !keepRetainedFloor {
+			retainedFrom = firstRetainedAt
+		}
+		retainedDate = firstRetainedDate
 		startDate = retainedDate
 	}
 
