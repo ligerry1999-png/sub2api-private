@@ -275,6 +275,7 @@ type schedulerCache struct {
 // revisions 依次是全局修订号与该 bucket 成员可能涉及的各平台修订号（见 schedulerSnapshotTagKeys）。
 // accounts 是按快照顺序排列的母本，发布后只读，指针不外泄；母本可以同时被多个条目引用。
 // ids、payloads、lastUsedKeys 与 accounts 一一对齐，payloads 是解码出母本的精简记录原文。
+// 需要从旧格式的完整记录补齐能力时，payloads 留空，以便每次重载都重新读取完整记录。
 // 每次读取都按值复制出本次请求独占的副本再套用 last_used。
 type schedulerSnapshotEntry struct {
 	active       string
@@ -507,9 +508,9 @@ func (c *schedulerCache) loadSnapshotEntry(ctx context.Context, bucket service.S
 		} else {
 			// 母本发布进缓存前由本 goroutine 完成预处理，发布后只读。
 			account.PrepareSharedSnapshot()
+			payloads[i] = payload
 		}
 		masters[i] = account
-		payloads[i] = payload
 	}
 	// Older Redis metadata did not include OpenAI capabilities. Batch-read
 	// the existing full records before admitting these snapshot candidates.

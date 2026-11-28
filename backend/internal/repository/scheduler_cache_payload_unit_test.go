@@ -45,6 +45,17 @@ func TestSchedulerCacheReadsCapabilitiesFromLegacyOpenAIAccountProjection(t *tes
 	require.NotContains(t, accounts[0].Credentials, "operator_note")
 
 	delete(account.Credentials, "openai_capabilities")
+	// An older writer changes the full account and revision but still emits the
+	// same legacy metadata, which has no capability field.
+	require.NoError(t, cache.SetAccount(ctx, &account))
+	require.NoError(t, cache.rdb.Set(ctx, schedulerAccountMetaKey("12"), raw, 0).Err())
+	accounts, hit, err = cache.GetSnapshot(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Len(t, accounts, 1)
+	require.False(t, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilitySeedance))
+
+	// A current writer explicitly projects an absent capability.
 	require.NoError(t, cache.SetAccount(ctx, &account))
 	accounts, hit, err = cache.GetSnapshot(ctx, bucket)
 	require.NoError(t, err)
