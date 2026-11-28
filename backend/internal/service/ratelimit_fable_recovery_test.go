@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -197,6 +199,20 @@ func TestSyncActiveToPassiveClearsExhaustedFableLimit(t *testing.T) {
 
 		require.Equal(t, []string{anthropicFableRateLimitKey}, repo.clearedScopes)
 		require.False(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
+	})
+
+	t.Run("scoped administrator only reads usage", func(t *testing.T) {
+		repo.clearedScopes = nil
+		account := newFableRecoveryAccount(anthropicFableWindowReason, nil)
+		reset := time.Now().Add(7 * 24 * time.Hour)
+		readOnly := adminaccess.WithPrincipal(t.Context(), &adminaccess.Principal{Policy: adminaccess.Policy{
+			Rules: []adminaccess.Rule{{Permissions: []string{"accounts.usage.read"}, IncludeUngrouped: true, Platforms: []string{"anthropic"}, AccountTypes: []string{"oauth"}}},
+		}})
+
+		svc.syncActiveToPassive(readOnly, account, &UsageInfo{SevenDayFable: &UsageProgress{Utilization: 3, ResetsAt: &reset}})
+
+		require.Empty(t, repo.clearedScopes)
+		require.True(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
 	})
 
 	t.Run("api does not identify the reset time", func(t *testing.T) {

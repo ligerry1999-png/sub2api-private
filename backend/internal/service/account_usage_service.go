@@ -797,7 +797,7 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 		}
 	}
 
-	if observedFable {
+	if observedFable && adminaccess.RestrictedFromContext(ctx) == nil {
 		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, fable.Utilization/100)
 	}
 }
@@ -1066,13 +1066,18 @@ func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, accou
 		{"codex_5h", usage.FiveHour},
 		{"codex_7d", usage.SevenDay},
 	} {
+		resetKey := window.key + "_reset_at"
+		resetAfterKey := window.key + "_reset_after_seconds"
 		if _, observed := updates[window.key+"_used_percent"]; !observed {
+			// Keep each canonical window's usage and reset from one observation.
+			delete(updates, resetKey)
+			delete(updates, resetAfterKey)
+			delete(updates, window.key+"_window_minutes")
 			mixedSnapshot = mixedSnapshot || window.progress != nil
 			continue
 		}
-		resetKey := window.key + "_reset_at"
-		resetAfterKey := window.key + "_reset_after_seconds"
-		if _, reported := updates[resetKey]; reported {
+		absolute, absoluteReported := updates[resetKey]
+		if absolute != nil {
 			continue
 		}
 		if raw, reported := updates[resetAfterKey]; reported {
@@ -1082,12 +1087,12 @@ func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, accou
 			}
 			continue
 		}
-		if window.progress != nil && window.progress.ResetsAt != nil && observedAt.Before(*window.progress.ResetsAt) {
+		if !absoluteReported && window.progress != nil && window.progress.ResetsAt != nil && observedAt.Before(*window.progress.ResetsAt) {
 			// Keep the known end of the current window. Pin a legacy relative
 			// reset so advancing the shared observation time cannot move it.
 			updates[resetKey] = window.progress.ResetsAt.Format(time.RFC3339)
 		} else {
-			// New utilization cannot inherit the end of an expired window.
+			// An explicitly cleared or expired reset must not govern the new observation.
 			updates[resetKey] = nil
 			updates[resetAfterKey] = nil
 		}

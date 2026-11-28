@@ -255,6 +255,9 @@ func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) 
 		"codex_usage_updated_at":       now.Format(time.RFC3339),
 		"codex_5h_used_percent":        12.0,
 		"codex_5h_reset_after_seconds": 1800,
+		"codex_7d_reset_at":            now.Add(-time.Minute).Format(time.RFC3339),
+		"codex_7d_reset_after_seconds": 1200,
+		"codex_7d_window_minutes":      7 * 24 * 60,
 	}
 	(&AccountUsageService{}).applyOpenAIQuotaRefresh(t.Context(), account, usage, updates, now)
 	if usage.FiveHour == nil || usage.FiveHour.Utilization != 12 || usage.FiveHour.ResetsAt == nil || !usage.FiveHour.ResetsAt.Equal(now.Add(30*time.Minute)) {
@@ -267,8 +270,10 @@ func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) 
 	if usage.Source != "passive" || usage.UpdatedAt == nil || !usage.UpdatedAt.Equal(now.Add(-time.Hour)) {
 		t.Fatalf("mixed snapshot must keep the cached timestamp, got %q %v", usage.Source, usage.UpdatedAt)
 	}
-	if _, present := updates["codex_7d_reset_at"]; present {
-		t.Fatal("a partial refresh must not persist a reset it did not observe")
+	for _, key := range []string{"codex_7d_reset_at", "codex_7d_reset_after_seconds", "codex_7d_window_minutes"} {
+		if _, present := updates[key]; present {
+			t.Fatalf("a partial refresh must not update %s without observing that window's usage", key)
+		}
 	}
 	if _, present := updates["codex_usage_updated_at"]; present {
 		t.Fatal("a partial refresh must not advance the shared persisted timestamp")
@@ -319,6 +324,35 @@ func TestAccountUsageService_QuotaPercentWithoutResetKeepsOnlyACurrentWindowEnd(
 				t.Fatalf("current legacy reset must keep its original end, got %+v", usage.FiveHour)
 			}
 		})
+	}
+}
+
+func TestAccountUsageService_PartialQuotaRefreshClearsAnExplicitlyRemovedReset(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	previous := now.Add(-3 * time.Hour).Format(time.RFC3339)
+	account := &Account{Extra: map[string]any{
+		"codex_usage_updated_at":       previous,
+		"codex_7d_used_percent":        95.0,
+		"codex_7d_reset_after_seconds": 7200,
+		"codex_5h_used_percent":        30.0,
+		"codex_5h_reset_after_seconds": 18000,
+	}}
+	usage := &UsageInfo{Source: "passive"}
+	applyExtraToUsage(usage, account.Extra, now)
+	updates := map[string]any{
+		"codex_usage_updated_at": now.Format(time.RFC3339),
+		"codex_7d_used_percent":  12.0,
+		"codex_7d_reset_at":      nil,
+	}
+	(&AccountUsageService{}).applyOpenAIQuotaRefresh(t.Context(), account, usage, updates, now)
+	if usage.SevenDay == nil || usage.SevenDay.Utilization != 12 || usage.SevenDay.ResetsAt != nil {
+		t.Fatalf("the fresh seven-day utilization should have an unknown reset, got %+v", usage.SevenDay)
+	}
+	if _, ok := openAICodexWindowResetAt(account.Extra, "7d"); ok || account.Extra["codex_7d_reset_after_seconds"] != nil {
+		t.Fatalf("the old relative reset must be cleared for subsequent scheduling: %v", account.Extra)
+	}
+	if usage.FiveHour == nil || usage.FiveHour.ResetsAt == nil || !usage.FiveHour.ResetsAt.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("the omitted five-hour window must keep its prior reset, got %+v", usage.FiveHour)
 	}
 }
 

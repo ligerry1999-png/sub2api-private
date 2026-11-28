@@ -526,6 +526,35 @@ func TestAccountTestService_GrokTTSObservesLastHTTPResultWhenRetryCannotConnect(
 	}
 }
 
+func TestAccountTestService_GrokTTSKeepsAccountLimitsWhenAllVariantsFail(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID: 1954, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{"api_key": "test-key"},
+	}
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusPaymentRequired, Body: http.NoBody},
+		{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"45"}}, Body: http.NoBody},
+		{StatusCode: http.StatusBadRequest, Body: http.NoBody},
+	}}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1954/test", nil)
+
+	before := time.Now()
+	require.Error(t, svc.TestAccountConnection(c, account.ID, "", "hello", AccountTestModeGrokTTS))
+	require.Len(t, upstream.requests, 3)
+	require.Contains(t, rec.Body.String(), "Grok TTS returned 400")
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, "grok payment required", repo.lastTempUnschedReason)
+	require.Equal(t, 1, repo.rateLimitedCalls)
+	require.WithinDuration(t, before.Add(45*time.Second), repo.lastRateLimitResetAt, time.Second)
+}
+
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	account := &Account{

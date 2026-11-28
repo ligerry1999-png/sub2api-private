@@ -1176,7 +1176,23 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
 	}
-	s.recordGrokTestResponse(ctx, account, resp, responseBody, omittedIdentity)
+	s.recordGrokTestResponse(ctx, account, newGrokTestObservation(resp, responseBody, omittedIdentity))
+}
+
+type grokTestObservation struct {
+	status          int
+	body            []byte
+	omittedIdentity bool
+	observedAt      time.Time
+	quota           *xai.QuotaSnapshot
+}
+
+func newGrokTestObservation(resp *http.Response, body []byte, omittedIdentity bool) grokTestObservation {
+	observedAt := time.Now()
+	return grokTestObservation{
+		status: resp.StatusCode, body: body, omittedIdentity: omittedIdentity,
+		observedAt: observedAt, quota: parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, observedAt),
+	}
 }
 
 func grokTestHasAccountLimit(status int, body []byte) bool {
@@ -1184,19 +1200,19 @@ func grokTestHasAccountLimit(status int, body []byte) bool {
 	return strings.EqualFold(code, string(GrokFailureFreeUsage)) || isGrokSpendingLimitError(body)
 }
 
-func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account *Account, resp *http.Response, responseBody []byte, omittedIdentity bool) {
-	if resp.StatusCode < http.StatusBadRequest {
+func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account *Account, observation grokTestObservation) {
+	status, responseBody := observation.status, observation.body
+	if status < http.StatusBadRequest {
 		responseBody = nil
 	}
-	if omittedIdentity && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+	if observation.omittedIdentity && (status < 200 || status >= 300) {
 		// A status alone may be caused by the missing end-user header.
 		// An explicit subscription or spending limit still describes the account.
-		if !grokTestHasAccountLimit(resp.StatusCode, responseBody) {
+		if !grokTestHasAccountLimit(status, responseBody) {
 			return
 		}
 	}
-	now := time.Now()
-	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
+	now, snapshot := observation.observedAt, observation.quota
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
 	if snapshot != nil && s.accountRepo != nil {
 		resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now)
@@ -1206,26 +1222,26 @@ func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account
 		_ = s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
 			grokQuotaSnapshotExtraKey: snapshot,
 		})
-		if limited {
+		if limited && resetAt.After(time.Now()) {
 			persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
-		} else if isSuccessfulGrokRateLimitRecovery(account, snapshot) {
+		} else if !limited && isSuccessfulGrokRateLimitRecovery(account, snapshot) {
 			clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
 		}
-	} else if s.accountRepo != nil && isSuccessfulGrokRateLimitRecovery(account, &xai.QuotaSnapshot{StatusCode: resp.StatusCode}) {
+	} else if s.accountRepo != nil && isSuccessfulGrokRateLimitRecovery(account, &xai.QuotaSnapshot{StatusCode: status}) {
 		clearGrokRateLimitAfterRecovery(ctx, s.accountRepo, account)
 	}
 	if s.accountRepo == nil || len(responseBody) == 0 {
-		if resp.StatusCode == http.StatusPaymentRequired && s.accountRepo != nil {
+		if status == http.StatusPaymentRequired && s.accountRepo != nil {
 			stateCtx, cancel := openAIAccountStateContext(ctx)
 			defer cancel()
 			_ = s.accountRepo.SetTempUnschedulable(stateCtx, account.ID, now.Add(30*time.Minute), "grok payment required")
 		}
 		return
 	}
-	if isGrokContentPolicyRejection(resp.StatusCode, responseBody) {
+	if isGrokContentPolicyRejection(status, responseBody) {
 		return
 	}
-	decision := classifyGrokUpstreamFailure(resp.StatusCode, responseBody, "")
+	decision := classifyGrokUpstreamFailure(status, responseBody, "")
 	if decision.Class == GrokFailureFreeUsage {
 		if resetAt, limited := grokRateLimitResetAtForAccount(account, snapshot, now); limited && resetAt.After(now) {
 			persistGrokRateLimit(ctx, s.accountRepo, account, resetAt)
@@ -1242,7 +1258,7 @@ func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account
 	}
 	cooldown := time.Duration(0)
 	reason := ""
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusUnauthorized:
 		cooldown, reason = 10*time.Minute, "grok oauth token unauthorized"
 	case http.StatusPaymentRequired:
@@ -1250,7 +1266,7 @@ func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account
 	case http.StatusForbidden:
 		cooldown, reason = 30*time.Minute, "grok entitlement or subscription tier denied"
 	default:
-		if resp.StatusCode >= 500 {
+		if status >= 500 {
 			cooldown, reason = 2*time.Minute, "grok upstream temporary error"
 		}
 	}
@@ -1719,9 +1735,12 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 	}
 	var lastBody string
 	var lastCode int
-	var lastRetryable *http.Response
-	var lastRetryableBody []byte
-	var lastRetryableOmittedIdentity bool
+	var retryableFailures []grokTestObservation
+	recordFailedAttempts := func() {
+		for _, previous := range retryableFailures {
+			s.recordGrokTestResponse(ctx, account, previous)
+		}
+	}
 	for i, payload := range payloads {
 		payloadBytes, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
@@ -1731,22 +1750,23 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 		omittedIdentity := s.applyGrokTestRequestHeaders(req, account, authToken, "audio/*, application/json, */*")
 		resp, err := s.httpUpstream.Do(req, s.grokTestProxyURL(account), account.ID, account.Concurrency)
 		if err != nil {
-			if lastRetryable != nil {
-				s.recordGrokTestResponse(ctx, account, lastRetryable, lastRetryableBody, lastRetryableOmittedIdentity)
-			}
+			recordFailedAttempts()
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS failed: %s", err.Error()))
 		}
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		lastCode = resp.StatusCode
+		observation := newGrokTestObservation(resp, body, omittedIdentity)
 		// A rejected payload shape can still succeed with the next variant.
-		// Use the final HTTP result when available. If the next attempt cannot
-		// reach the upstream, the last completed response is still observable.
+		// Defer observations until we know whether any variant succeeds.
 		if lastCode >= 400 && lastCode < 500 && i+1 < len(payloads) && !grokTestHasAccountLimit(lastCode, body) {
-			lastRetryable, lastRetryableBody, lastRetryableOmittedIdentity = resp, body, omittedIdentity
+			retryableFailures = append(retryableFailures, observation)
 			continue
 		}
-		s.recordGrokTestResponse(ctx, account, resp, body, omittedIdentity)
+		if lastCode < http.StatusOK || lastCode >= http.StatusMultipleChoices {
+			recordFailedAttempts()
+		}
+		s.recordGrokTestResponse(ctx, account, observation)
 		if resp.StatusCode == http.StatusOK {
 			ct := resp.Header.Get("Content-Type")
 			if ct == "" {
