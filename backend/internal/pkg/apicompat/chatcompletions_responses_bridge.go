@@ -672,7 +672,21 @@ func appendAssistantMessage(messages []ChatMessage, msg ChatMessage) []ChatMessa
 	}
 
 	prev := &messages[len(messages)-1]
-	if !isBlankChatContent(msg.Content) {
+	if strings.HasPrefix(string(bytesTrimSpace(prev.Content)), "[") || strings.HasPrefix(string(bytesTrimSpace(msg.Content)), "[") {
+		var merged []json.RawMessage
+		for _, content := range [...]json.RawMessage{prev.Content, msg.Content} {
+			var parts []json.RawMessage
+			if err := json.Unmarshal(content, &parts); err == nil {
+				merged = append(merged, parts...)
+				continue
+			}
+			if text := chatMessageContentText(content); text != "" {
+				part, _ := json.Marshal(ChatContentPart{Type: "text", Text: text})
+				merged = append(merged, part)
+			}
+		}
+		prev.Content, _ = json.Marshal(merged)
+	} else if !isBlankChatContent(msg.Content) {
 		if isBlankChatContent(prev.Content) {
 			prev.Content = msg.Content
 		} else {

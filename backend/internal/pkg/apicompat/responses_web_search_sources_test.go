@@ -183,3 +183,51 @@ func TestWebSearchCallsThatDidNotCompleteProduceNoBlocks(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesEventToAnthropic_WebSearchLateItemIDDoesNotRepeat(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
+	withoutID := search
+	withoutID.ID = ""
+	first := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &withoutID}, state)
+	require.Len(t, first, 4)
+
+	last := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+		Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{search}},
+	}, state)
+	require.Len(t, last, 2)
+	require.Equal(t, "message_delta", last[0].Type)
+	require.Equal(t, "message_stop", last[1].Type)
+}
+
+func TestResponsesStreamEvent_WebSearchActionsSurviveWireRoundTrip(t *testing.T) {
+	for _, input := range []string{
+		webSearchCallWithTwoSources,
+		`{"type":"web_search_call","id":"ws_page","status":"completed","action":{"type":"open_page","url":"https://a.example/page"}}`,
+	} {
+		search := decodeWebSearchItem(t, input)
+		raw, err := json.Marshal(ResponsesStreamEvent{Type: "response.output_item.done", Item: &search})
+		require.NoError(t, err)
+		var wire ResponsesStreamEvent
+		require.NoError(t, json.Unmarshal(raw, &wire))
+		require.NotNil(t, wire.Item)
+		require.Equal(t, search.Action, wire.Item.Action)
+	}
+}
+
+func TestBufferedResponses_WebSearchDoneSuppliesMissingTerminalSources(t *testing.T) {
+	search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
+	for _, output := range [][]ResponsesOutput{
+		nil,
+		{{Type: "web_search_call", ID: search.ID, Status: "completed"}},
+	} {
+		acc := NewBufferedResponseAccumulator()
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &search})
+		terminal := &ResponsesResponse{Status: "completed", Output: output}
+		acc.SupplementResponseOutput(terminal)
+		require.Len(t, terminal.Output, 1)
+		results := webSearchResultContents(ResponsesToAnthropic(terminal, "test").Content)
+		require.JSONEq(t, webSearchSourcesWantWS1, results["srvtoolu_ws_1"])
+	}
+}

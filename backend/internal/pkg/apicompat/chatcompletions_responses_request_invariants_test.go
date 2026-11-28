@@ -209,6 +209,38 @@ func TestGolden_AssistantCommentaryAfterFunctionCall(t *testing.T) {
 	require.Equal(t, "running ssh", asst.ReasoningContent)
 }
 
+func TestGolden_AdjacentAssistantImageAndTextKeepBothParts(t *testing.T) {
+	const image = `{"type":"message","role":"assistant","content":{"type":"input_image","image_url":"https://example.com/preview.png"}}`
+	const text = `{"type":"message","role":"assistant","content":"Preview is ready."}`
+	for _, tc := range []struct {
+		name  string
+		input string
+		types []string
+	}{
+		{"image first", image + "," + text, []string{"image_url", "text"}},
+		{"text first", text + "," + image, []string{"text", "image_url"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			messages := convertGolden(t, "["+tc.input+"]")
+			assertChatInvariants(t, messages)
+			last := messages[len(messages)-1]
+			require.Equal(t, "assistant", last.Role)
+			var parts []ChatContentPart
+			require.NoError(t, json.Unmarshal(last.Content, &parts))
+			require.Len(t, parts, 2)
+			require.Equal(t, tc.types, []string{parts[0].Type, parts[1].Type})
+			for _, part := range parts {
+				if part.Type == "image_url" {
+					require.NotNil(t, part.ImageURL)
+					require.Equal(t, "https://example.com/preview.png", part.ImageURL.URL)
+				} else {
+					require.Equal(t, "Preview is ready.", part.Text)
+				}
+			}
+		})
+	}
+}
+
 func TestGolden_AssistantCommentaryBeforeAndAfterFunctionCall(t *testing.T) {
 	msgs := convertGolden(t, `[
 		{"type":"message","role":"user","content":[{"type":"input_text","text":"check relay"}]},

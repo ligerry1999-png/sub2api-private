@@ -230,6 +230,7 @@ type ResponsesEventToAnthropicState struct {
 	HasToolCall              bool
 	toolSearchEmitted        map[string]bool
 	webSearchEmitted         map[string]bool
+	webSearchByOutputIndex   map[int]string
 
 	// XAIServerSideSearch is set by callers whose upstream is xAI. A
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
@@ -705,8 +706,10 @@ func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *Re
 	}
 	if state.webSearchEmitted == nil {
 		state.webSearchEmitted = make(map[string]bool)
+		state.webSearchByOutputIndex = make(map[int]string)
 	}
 	state.webSearchEmitted[toolUseID] = true
+	state.webSearchByOutputIndex[outputIndex] = item.ID
 	query := ""
 	if item.Action != nil {
 		query = item.Action.Query
@@ -749,9 +752,15 @@ func resToAnthFinalizeWebSearches(output []ResponsesOutput, state *ResponsesEven
 	var events []AnthropicStreamEvent
 	for index := range output {
 		item := &output[index]
-		if item.Type == "web_search_call" && item.Status == "completed" {
-			events = append(events, resToAnthCollectWebSearch(item, index, state)...)
+		if item.Type != "web_search_call" || item.Status != "completed" {
+			continue
 		}
+		// A terminal snapshot may be the first to supply the item's ID.
+		// Position identifies the earlier block when either copy had no ID.
+		if previousID, sent := state.webSearchByOutputIndex[index]; sent && (previousID == "" || item.ID == "") {
+			continue
+		}
+		events = append(events, resToAnthCollectWebSearch(item, index, state)...)
 	}
 	return events
 }
@@ -818,17 +827,21 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			state.CacheReadInputTokens = usage.CacheReadInputTokens
 			state.CacheCreationInputTokens = usage.CacheCreationInputTokens
 		}
+		for index, item := range output {
+			if item.Type != "tool_search_call" {
+				continue
+			}
+			if evt.Response.Status == "completed" ||
+				(evt.Response.Status == "incomplete" && item.Status == "completed" && item.Arguments != "") {
+				events = append(events, resToAnthHandleToolSearchDone(item, index, state)...)
+			}
+		}
 		switch evt.Response.Status {
 		case "incomplete":
 			if evt.Response.IncompleteDetails != nil && evt.Response.IncompleteDetails.Reason == "max_output_tokens" {
 				stopReason = "max_tokens"
 			}
 		case "completed":
-			for index, item := range evt.Response.Output {
-				if item.Type == "tool_search_call" {
-					events = append(events, resToAnthHandleToolSearchDone(item, index, state)...)
-				}
-			}
 			if state.HasToolCall {
 				stopReason = "tool_use"
 			}

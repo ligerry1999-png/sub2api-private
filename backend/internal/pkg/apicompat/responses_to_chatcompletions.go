@@ -531,12 +531,18 @@ type bufferedFuncCall struct {
 	ServerSideSearch bool
 }
 
+type bufferedWebSearch struct {
+	outputIndex int
+	item        ResponsesOutput
+}
+
 // BufferedResponseAccumulator collects content from Responses SSE delta events
 // so that non-streaming handlers can reconstruct output when the terminal event
 // (response.completed / response.done) carries an empty output array.
 type BufferedResponseAccumulator struct {
 	// tool_search_call items arrive complete on output_item.done.
 	toolSearchCalls []ResponsesOutput
+	webSearchCalls  []bufferedWebSearch
 
 	text                 strings.Builder
 	refusal              strings.Builder
@@ -608,6 +614,10 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 		switch event.Item.Type {
 		case "tool_search_call":
 			a.toolSearchCalls = append(a.toolSearchCalls, *event.Item)
+		case "web_search_call":
+			if event.Item.Status == "completed" {
+				a.webSearchCalls = append(a.webSearchCalls, bufferedWebSearch{event.OutputIndex, *event.Item})
+			}
 		case "function_call":
 			if idx, ok := a.outputIndexToFuncIdx[event.OutputIndex]; ok {
 				call := &a.funcCalls[idx]
@@ -632,7 +642,7 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 
 // HasContent reports whether any content has been accumulated.
 func (a *BufferedResponseAccumulator) HasContent() bool {
-	return a.text.Len() > 0 || a.refusal.Len() > 0 || len(a.funcCalls) > 0 || len(a.toolSearchCalls) > 0 || a.reasoning.Len() > 0
+	return a.text.Len() > 0 || a.refusal.Len() > 0 || len(a.funcCalls) > 0 || len(a.toolSearchCalls) > 0 || len(a.webSearchCalls) > 0 || a.reasoning.Len() > 0
 }
 
 // BuildOutput constructs a []ResponsesOutput from the accumulated delta
@@ -687,6 +697,9 @@ func (a *BufferedResponseAccumulator) BuildOutput() []ResponsesOutput {
 		})
 	}
 	out = append(out, a.toolSearchCalls...)
+	for _, call := range a.webSearchCalls {
+		out = append(out, call.item)
+	}
 
 	return out
 }
@@ -749,6 +762,7 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 			break
 		}
 	}
+	a.supplementWebSearchOutput(resp)
 	for _, call := range a.toolSearchCalls {
 		index := slices.IndexFunc(resp.Output, func(item ResponsesOutput) bool {
 			return item.Type == "tool_search_call" &&
@@ -770,6 +784,31 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 		}
 		if item.ID == "" {
 			item.ID = call.ID
+		}
+	}
+}
+
+func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesResponse) {
+	for _, call := range a.webSearchCalls {
+		index := slices.IndexFunc(resp.Output, func(item ResponsesOutput) bool {
+			return item.Type == "web_search_call" && call.item.ID != "" && item.ID == call.item.ID
+		})
+		if n := call.outputIndex; index < 0 && n >= 0 && n < len(resp.Output) {
+			atIndex := resp.Output[n]
+			if atIndex.Type == "web_search_call" && (atIndex.ID == "" || call.item.ID == "") {
+				index = n
+			}
+		}
+		if index < 0 {
+			resp.Output = append(resp.Output, call.item)
+			continue
+		}
+		item := &resp.Output[index]
+		if item.Status == "" {
+			item.Status = call.item.Status
+		}
+		if item.Action == nil {
+			item.Action = call.item.Action
 		}
 	}
 }

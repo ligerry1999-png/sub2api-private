@@ -345,3 +345,23 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 		})
 	}
 }
+
+func TestResponsesEventToAnthropic_IncompleteTerminalRetainsCompletedClientToolSearch(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	var event ResponsesStreamEvent
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"type":"response.incomplete","response":{"status":"incomplete",
+		"incomplete_details":{"reason":"max_output_tokens"},
+		"output":[{"type":"tool_search_call","call_id":"call_search","execution":"client","status":"completed","arguments":{"query":"docs"}},
+		{"type":"tool_search_call","call_id":"partial","execution":"client","status":"in_progress","arguments":{"query":"partial"}}]}
+	}`), &event))
+
+	events := ResponsesEventToAnthropicEvents(&event, state)
+	require.Len(t, events, 5)
+	require.NotNil(t, events[0].ContentBlock)
+	require.Equal(t, "tool_use", events[0].ContentBlock.Type)
+	require.Equal(t, "call_search", events[0].ContentBlock.ID)
+	require.JSONEq(t, `{"query":"docs"}`, events[1].Delta.PartialJSON)
+	require.Equal(t, "max_tokens", events[3].Delta.StopReason)
+}
