@@ -1353,6 +1353,35 @@ func TestAntigravityCompatHandlerErrorsAfterPreContentPing(t *testing.T) {
 	}
 }
 
+func TestAntigravityCompatEmptyStreamCanFailOverAfterSlotHeartbeat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	for _, tc := range []struct {
+		name    string
+		adapter antigravityCompatStreamAdapter
+	}{
+		{"chat completions", newAntigravityChatStreamAdapter("gemini-3.1-pro", false)},
+		{"responses", newAntigravityResponsesStreamAdapter("gemini-3.1-pro")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			const heartbeat = ": ping\n\n"
+			_, err := c.Writer.WriteString(heartbeat)
+			require.NoError(t, err)
+			c.Writer.Flush()
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}
+
+			result, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(
+				c, resp, time.Now(), "gemini-3.1-pro", tc.adapter, "test", time.Second, 2*time.Second,
+			)
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Nil(t, result)
+			require.Equal(t, heartbeat, recorder.Body.String())
+		})
+	}
+}
+
 func TestAntigravityCompatEmptyAfterKeepaliveReportsStreamError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tt := range []struct {

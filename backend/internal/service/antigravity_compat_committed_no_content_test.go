@@ -65,21 +65,18 @@ func TestAntigravityCompatEmptyStreamAfterKeepaliveIsCommittedNoContent(t *testi
 
 func TestAntigravityCompatPreContentTimeoutAfterKeepaliveIsCommittedNoContent(t *testing.T) {
 	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
-	c, _ := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
-	MarkResponseCommitted(c)
-	_, err := c.Writer.Write([]byte(": ping\n\n"))
-	require.NoError(t, err)
-	c.Writer.Flush()
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
 	reader, pipeWriter := io.Pipe()
 	defer func() { _ = reader.Close() }()
 	defer func() { _ = pipeWriter.Close() }()
-	_, err = svc.handleAntigravityCompatStreamWithKeepaliveInterval(
-		c, &http.Response{StatusCode: http.StatusOK, Body: reader}, time.Now().Add(-time.Second),
+	_, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(
+		c, &http.Response{StatusCode: http.StatusOK, Body: reader}, time.Now(),
 		"gemini-4-hydrogen-high", newAntigravityResponsesStreamAdapter("gemini-4-hydrogen-high"), "test",
-		10*time.Millisecond, 50*time.Millisecond,
+		5*time.Millisecond, 250*time.Millisecond,
 	)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "pre-content stream timeout")
+	require.Contains(t, recorder.Body.String(), ": ping\n\n")
 	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
 }
 
