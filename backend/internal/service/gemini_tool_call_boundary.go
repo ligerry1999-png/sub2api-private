@@ -119,8 +119,10 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 	for _, part := range parts {
 		call, _ := part["functionCall"].(map[string]any)
 		id, _ := call["id"].(string)
-		if id == "" && call != nil && len(q.waiting) == 1 {
-			// Some providers tag the first fragment only.
+		_, stringArgs := call["args"].(string)
+		if id == "" && stringArgs && len(q.waiting) == 1 {
+			// A provider can omit the ID on later string fragments. An
+			// anonymous object is a separate native call without that ID.
 			for pendingID, pending := range q.waiting {
 				start, _ := pending.part["functionCall"].(map[string]any)
 				name, _ := call["name"].(string)
@@ -131,6 +133,9 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 			}
 		}
 		if entry := q.waiting[id]; entry != nil {
+			if signature, ok := part["thoughtSignature"].(string); ok && signature != "" {
+				entry.part["thoughtSignature"] = signature
+			}
 			args := call["args"]
 			if text, ok := args.(string); ok {
 				entry.arguments.next(text)

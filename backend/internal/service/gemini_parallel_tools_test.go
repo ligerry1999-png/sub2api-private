@@ -13,6 +13,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGeminiToolPartQueueRetainsLateThoughtSignature(t *testing.T) {
+	queue := geminiToolPartQueue{}
+	first := map[string]any{"functionCall": map[string]any{"id": "a", "name": "lookup", "args": `{"q":`}}
+	ready, err := queue.add([]map[string]any{first}, 64, 1024)
+	require.NoError(t, err)
+	require.Empty(t, ready)
+	last := map[string]any{"functionCall": map[string]any{"id": "a", "args": `"a"}`}, "thoughtSignature": "sig"}
+	ready, err = queue.add([]map[string]any{last}, 64, 1024)
+	require.NoError(t, err)
+	require.Len(t, ready, 1)
+	require.Equal(t, "sig", ready[0]["thoughtSignature"])
+	call, ok := ready[0]["functionCall"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, `{"q":"a"}`, call["args"])
+}
+
 func TestGeminiParallelToolStreams(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	tests := []struct {
@@ -29,6 +45,11 @@ func TestGeminiParallelToolStreams(t *testing.T) {
 		{"interleaved_identified_fragments", [][]string{
 			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
 			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"identified_fragments_with_distinct_anonymous_call", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"name":"read_file","args":{"path":"b"}}`},
 			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
 		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
 		{"two_interleaved_calls_finish_out_of_order", [][]string{
