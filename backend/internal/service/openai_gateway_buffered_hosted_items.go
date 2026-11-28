@@ -473,7 +473,7 @@ func joinedReasoningText(parts []apicompat.ResponsesSummary) string {
 	var joined strings.Builder
 	for _, part := range parts {
 		if part.Type == "summary_text" {
-			joined.WriteString(part.Text)
+			_, _ = joined.WriteString(part.Text)
 		}
 	}
 	return joined.String()

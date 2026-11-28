@@ -1225,7 +1225,11 @@ func (s *AccountUsageService) cachedAntigravityUsage(ctx context.Context, accoun
 
 func (c *UsageCache) antigravityUsageState(accountID int64) *antigravityUsageState {
 	state, _ := c.antigravityCache.LoadOrStore(accountID, &antigravityUsageState{})
-	return state.(*antigravityUsageState)
+	usageState, ok := state.(*antigravityUsageState)
+	if !ok {
+		panic("unexpected Antigravity usage cache entry")
+	}
+	return usageState
 }
 
 func (s *AccountUsageService) storeAntigravityUsage(ctx context.Context, account *Account, entry *antigravityUsageCache) bool {
