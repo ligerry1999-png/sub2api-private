@@ -14,9 +14,9 @@ const (
 		`{"type":"url","url":"https://a.example/1"},{"type":"url","url":"https://a.example/2"}]}}`
 	webSearchCallWithOneSource = `{"type":"web_search_call","id":"ws_2","status":"completed","action":{"type":"search","query":"q2","sources":[` +
 		`{"type":"url","url":"https://b.example/1"}]}}`
-	webSearchSourcesWantWS1 = `[{"type":"web_search_result","url":"https://a.example/1","title":"https://a.example/1"},` +
-		`{"type":"web_search_result","url":"https://a.example/2","title":"https://a.example/2"}]`
-	webSearchSourcesWantWS2 = `[{"type":"web_search_result","url":"https://b.example/1","title":"https://b.example/1"}]`
+	webSearchSourcesWantWS1 = `[{"type":"web_search_result","url":"https://a.example/1","title":"https://a.example/1","encrypted_content":"","page_age":null},` +
+		`{"type":"web_search_result","url":"https://a.example/2","title":"https://a.example/2","encrypted_content":"","page_age":null}]`
+	webSearchSourcesWantWS2 = `[{"type":"web_search_result","url":"https://b.example/1","title":"https://b.example/1","encrypted_content":"","page_age":null}]`
 )
 
 func decodeWebSearchItem(t *testing.T, raw string) ResponsesOutput {
@@ -88,13 +88,13 @@ func TestResponsesToAnthropic_WebSearchSources(t *testing.T) {
 func TestWebSearchSourcesEntryRules(t *testing.T) {
 	got := nonStreamingWebSearchResults(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q",`+
 		`"sources":[{"url":"https://a"},{"url":""},{"url":1},"https://b",{"title":"x"}]}}`)
-	require.JSONEq(t, `[{"type":"web_search_result","url":"https://a","title":"https://a"}]`, got["srvtoolu_ws_1"])
+	require.JSONEq(t, `[{"type":"web_search_result","url":"https://a","title":"https://a","encrypted_content":"","page_age":null}]`, got["srvtoolu_ws_1"])
 }
 
 func TestWebSearchOpenPageReturnsSinglePage(t *testing.T) {
 	got := nonStreamingWebSearchResults(t, `{"type":"web_search_call","id":"ws_1","status":"completed",`+
 		`"action":{"type":"open_page","url":"https://docs.example/page?id=1#top"}}`)
-	require.JSONEq(t, `[{"type":"web_search_result","url":"https://docs.example/page?id=1#top","title":"https://docs.example/page?id=1#top"}]`,
+	require.JSONEq(t, `[{"type":"web_search_result","url":"https://docs.example/page?id=1#top","title":"https://docs.example/page?id=1#top","encrypted_content":"","page_age":null}]`,
 		got["srvtoolu_ws_1"])
 }
 

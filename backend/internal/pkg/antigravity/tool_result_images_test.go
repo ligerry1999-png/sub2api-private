@@ -79,7 +79,7 @@ func TestToolResultMediaPlacement(t *testing.T) {
  {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}},
  {"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"BAUG"}},
  {"type":"image","source":{"type":"base64","media_type":"image/png","data":""}}
- ]}]`)},
+ ]},{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"BwgJ"}}]`)},
 			}}
 			wire, err := TransformClaudeToGeminiWithOptions(req, "offline-project", model, TransformOptions{})
 			require.NoError(t, err)
@@ -87,13 +87,14 @@ func TestToolResultMediaPlacement(t *testing.T) {
 			nested := model == "gemini-3-flash" || model == "gemini-4-argon"
 			var media []gjson.Result
 			if nested {
-				require.Len(t, parts, 1)
+				require.Len(t, parts, 2)
 				media = parts[0].Get("functionResponse.parts").Array()
 			} else {
-				require.Len(t, parts, 3)
+				require.Len(t, parts, 4)
 				require.False(t, parts[0].Get("functionResponse.parts").Exists())
-				media = parts[1:]
+				media = parts[1:3]
 			}
+			require.Equal(t, "BwgJ", parts[len(parts)-1].Get("inlineData.data").String())
 			require.Len(t, media, 2)
 			require.Equal(t, "AQID", media[0].Get("inlineData.data").String())
 			require.Equal(t, "application/pdf", media[1].Get("inlineData.mimeType").String())

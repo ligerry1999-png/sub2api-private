@@ -71,6 +71,44 @@ func TestStream_ToolCallFragmentsWithoutIndexContinueLastCall(t *testing.T) {
 	require.JSONEq(t, `{"cmd":"ls /tmp"}`, calls[0].Arguments)
 }
 
+func TestStream_ToolCallWithoutIndexAcceptsLateID(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_late","function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 1)
+	require.Equal(t, "call_late", calls[0].CallID)
+	require.JSONEq(t, `{"key":1}`, calls[0].Arguments)
+	for _, event := range events {
+		if event.Type == "response.output_item.added" && event.Item != nil && event.Item.Type == "function_call" {
+			require.Equal(t, "call_late", event.Item.CallID)
+		}
+	}
+}
+
+func TestStream_SparseIndexAndUnindexedToolCallsStaySeparate(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{"name":"read","arguments":"{\"key\":1}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_b","function":{"name":"read","arguments":"{\"key\":2}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":4,"id":"call_c","function":{"name":"read","arguments":"{\"key\":3}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 3)
+	byID := map[string]string{}
+	for _, call := range calls {
+		byID[call.CallID] = call.Arguments
+	}
+	require.Equal(t, map[string]string{"call_a": `{"key":1}`, "call_b": `{"key":2}`, "call_c": `{"key":3}`}, byID)
+	require.Len(t, state.chatOutput(), 3)
+}
+
 // Indexed streams (OpenAI, Unity LiteLLM) keep their exact behavior, including
 // interleaved fragments for different indices.
 func TestStream_IndexedParallelToolCallsUnchanged(t *testing.T) {

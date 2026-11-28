@@ -493,21 +493,22 @@ func TestAlipayRefundOutRequestNoIsStableAcrossRetries(t *testing.T) {
 	}
 
 	provider := &Alipay{client: &alipay.Client{}}
-	req := payment.RefundRequest{OrderID: "sub2_7", Amount: "12.50", Reason: "r"}
-	for i := 0; i < 2; i++ {
+	req := payment.RefundRequest{OrderID: "sub2_7", Reason: "r"}
+	for _, amount := range []string{"12.50", "12.50", "12.5", "1.25"} {
+		req.Amount = amount
 		if _, err := provider.Refund(context.Background(), req); err != nil {
 			t.Fatalf("Refund() error = %v", err)
 		}
 	}
 
-	if len(outRequestNos) != 2 {
-		t.Fatalf("got %d refund calls, want 2", len(outRequestNos))
+	wantRequestNos := []string{"sub2_7-refund-1250", "sub2_7-refund-1250", "sub2_7-refund-1250", "sub2_7-refund-125"}
+	if len(outRequestNos) != len(wantRequestNos) {
+		t.Fatalf("got %d refund calls, want %d", len(outRequestNos), len(wantRequestNos))
 	}
-	if outRequestNos[0] != "sub2_7-refund-1250" {
-		t.Fatalf("out_request_no = %q, want sub2_7-refund-1250", outRequestNos[0])
-	}
-	if outRequestNos[0] != outRequestNos[1] {
-		t.Fatalf("out_request_no changed across retries: %q != %q", outRequestNos[0], outRequestNos[1])
+	for i, want := range wantRequestNos {
+		if outRequestNos[i] != want {
+			t.Fatalf("out_request_no for call %d = %q, want %q", i, outRequestNos[i], want)
+		}
 	}
 }
 

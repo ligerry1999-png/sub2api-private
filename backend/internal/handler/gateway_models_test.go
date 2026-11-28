@@ -36,6 +36,7 @@ func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
 		otherAccounts []service.Account
 		wantVariants  []string
 		absent        []string
+		wantDefaults  bool
 	}{
 		{name: "mapped target and threshold", mapping: map[string]any{"public": "upstream", "short": "short", "max-only": "max-only"},
 			metadata:     map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 900_000}, "short": {ContextWindow: 899_999}, "max-only": {MaxContextWindow: 1_000_000}, "hidden": {ContextWindow: 1_000_000}},
@@ -57,7 +58,7 @@ func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
 		{name: "non-Anthropic listing", platform: service.PlatformOpenAI, mapping: map[string]any{"public": "upstream"},
 			metadata: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}, absent: []string{"public[1m]"}},
 		{name: "unmapped defaults", metadata: map[string]service.UpstreamModelMetadata{claude.DefaultModels[0].ID: {ContextWindow: 1_000_000}, "hidden": {ContextWindow: 1_000_000}},
-			wantVariants: []string{claude.DefaultModels[0].ID + "[1m]"}, absent: []string{"hidden", "hidden[1m]"}},
+			wantVariants: []string{claude.DefaultModels[0].ID + "[1m]"}, absent: []string{"hidden", "hidden[1m]"}, wantDefaults: true},
 		{name: "other platform account metadata", mapping: map[string]any{"public": "upstream"},
 			otherAccounts: []service.Account{{ID: 2, Platform: service.PlatformOpenAI, Extra: map[string]any{service.UpstreamModelMetadataExtraKey: service.UpstreamModelMetadataSnapshot{Models: map[string]service.UpstreamModelMetadata{"upstream": {ContextWindow: 1_000_000}}}}}}, absent: []string{"public[1m]"}},
 		{name: "unsupported model metadata", mapping: map[string]any{"public": "upstream"},
@@ -95,6 +96,14 @@ func TestGatewayModelsAnthropicLongContextVariants(t *testing.T) {
 				require.NotContains(t, ids, absent)
 			}
 			require.Len(t, mergeModelIDs(ids, nil), len(ids))
+			if test.wantDefaults {
+				var models struct {
+					Data []claude.Model `json:"data"`
+				}
+				require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &models))
+				require.Len(t, models.Data, len(claude.DefaultModels)+len(test.wantVariants))
+				require.Equal(t, claude.DefaultModels, models.Data[:len(claude.DefaultModels)])
+			}
 		})
 	}
 }

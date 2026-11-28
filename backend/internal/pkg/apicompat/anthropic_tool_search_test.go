@@ -137,6 +137,32 @@ func TestApplyNativeToolSearch_ForcedHiddenToolLeavesRequestUntouched(t *testing
 	}
 }
 
+func TestApplyNativeToolSearch_TrimmedRevealKeepsDeferredFunction(t *testing.T) {
+	req := toolSearchTestRequest(t, toolSearchAfterReveal)
+	req.Messages = []AnthropicMessage{
+		{Role: "assistant", Content: json.RawMessage(`[{"type":"tool_use","id":"toolu_fetch","name":"WebFetch","input":{"url":"https://example.com"}}]`)},
+		{Role: "user", Content: json.RawMessage(`[{"type":"tool_result","tool_use_id":"toolu_fetch","content":"page"}]`)},
+	}
+	body := nativeToolSearchJSON(t, req)
+	tool := gjson.GetBytes(body, "tools.#(name==WebFetch)")
+	require.Equal(t, "function", tool.Get("type").String())
+	require.True(t, tool.Get("parameters.properties.url").Exists())
+	require.Equal(t, "WebFetch", gjson.GetBytes(body, "input.#(type==function_call).name").String())
+}
+
+func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
+	acc := NewBufferedResponseAccumulator()
+	call := ResponsesOutput{Type: "tool_search_call", ID: "toolsearch_1", CallID: "call_search", Arguments: `{"query":"read"}`}
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: 1, Item: &call})
+	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{
+		{Type: "message", Role: "assistant", Content: []ResponsesContentPart{{Type: "output_text", Text: "Looking for a tool."}}},
+	}}
+	acc.SupplementResponseOutput(resp)
+	acc.SupplementResponseOutput(resp)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, call, resp.Output[1])
+}
+
 func TestApplyNativeToolSearch_OtherToolChoicesKeepNativeMapping(t *testing.T) {
 	for _, choice := range []string{
 		`{"type":"tool","name":"Bash"}`,

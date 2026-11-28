@@ -544,7 +544,8 @@ func resToAnthHandleTextDone(evt *ResponsesStreamEvent, state *ResponsesEventToA
 }
 
 func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if evt.Delta == "" {
+	blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
+	if evt.Delta == "" || !ok {
 		return nil
 	}
 
@@ -555,10 +556,6 @@ func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEve
 			return nil
 		}
 
-		blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
-		if !ok {
-			return nil
-		}
 		state.CurrentToolHadDelta = true
 		sanitized := sanitizeAnthropicToolUseInput(state.CurrentToolName, state.CurrentToolArgs)
 		return []AnthropicStreamEvent{{
@@ -575,11 +572,6 @@ func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEve
 		state.CurrentToolHadDelta = true
 	}
 
-	blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
-	if !ok {
-		return nil
-	}
-
 	return []AnthropicStreamEvent{{
 		Type:  "content_block_delta",
 		Index: &blockIdx,
@@ -592,6 +584,10 @@ func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEve
 
 func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	if !state.ContentBlockOpen {
+		return nil
+	}
+	blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
+	if state.XAIServerSideSearch && !ok {
 		return nil
 	}
 	if state.CurrentBlockType != "tool_use" {
@@ -614,7 +610,6 @@ func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEven
 	}
 
 	// 从事件的 OutputIndex 解析正确的 block index，与 resToAnthHandleFuncArgsDelta 对齐
-	blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
 	if !ok {
 		blockIdx = state.ContentBlockIndex
 	}
@@ -664,7 +659,7 @@ func resToAnthHandleBlockDone(state *ResponsesEventToAnthropicState) []Anthropic
 }
 
 func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if evt.Item == nil {
+	if evt.Item == nil || (state.XAIServerSideSearch && IsServerSideSearchCall(evt.Item.Type, evt.Item.CallID)) {
 		return nil
 	}
 

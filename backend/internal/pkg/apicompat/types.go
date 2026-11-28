@@ -953,6 +953,7 @@ func (details *ChatTokenDetails) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*details = ChatTokenDetails(decoded.detailsAlias)
+	// A present cache_write_tokens, including null, supersedes the legacy total.
 	if len(decoded.CacheWriteTokens) != 0 {
 		if err := json.Unmarshal(decoded.CacheWriteTokens, &details.CacheWriteTokens); err != nil {
 			return err

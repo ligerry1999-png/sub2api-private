@@ -122,6 +122,38 @@ func TestResponsesEventToAnthropicEvents_ServerSideSearchKeepsClientToolCall(t *
 	require.Equal(t, "tool_use", anthropicStopReason(events))
 }
 
+func TestResponsesEventToAnthropicEvents_ServerSideSearchDoneKeepsThinkingOpen(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	state.XAIServerSideSearch = true
+	search := &ResponsesOutput{Type: "custom_tool_call", CallID: "xs_123", Name: "x_keyword_search"}
+	thinking := &ResponsesOutput{Type: "reasoning", ID: "reason_1", EncryptedContent: "signature"}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 0, Item: search}, state))
+	require.NotEmpty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 1, Item: thinking}, state))
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: 0, Item: search}, state))
+	deltas := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.reasoning_summary_text.delta", OutputIndex: 1, Delta: "continue"}, state)
+	require.Len(t, deltas, 1)
+	require.Equal(t, "continue", deltas[0].Delta.Thinking)
+	final := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: 1, Item: thinking}, state)
+	require.Len(t, final, 2)
+	require.Equal(t, "signature", final[0].Delta.Signature)
+	require.Equal(t, "content_block_stop", final[1].Type)
+}
+
+func TestResponsesEventToAnthropicEvents_ServerSideSearchDoesNotAlterReadArguments(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	state.XAIServerSideSearch = true
+	read := &ResponsesOutput{Type: "function_call", CallID: "call_read", Name: "Read"}
+	search := &ResponsesOutput{Type: "custom_tool_call", CallID: "xs_123", Name: "x_keyword_search"}
+	require.NotEmpty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 1, Item: read}, state))
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 0, Item: search}, state))
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.custom_tool_call_input.delta", OutputIndex: 0, Delta: `{"query":"q"}`}, state))
+	require.Empty(t, state.CurrentToolArgs)
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.function_call_arguments.done", OutputIndex: 0, Arguments: `{"query":"q"}`}, state))
+	delta := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.function_call_arguments.delta", OutputIndex: 1, Delta: `{"file_path":"notes.md"}`}, state)
+	require.Len(t, delta, 1)
+	require.JSONEq(t, `{"file_path":"notes.md"}`, delta[0].Delta.PartialJSON)
+}
+
 func TestResponsesEventToChatChunks_ServerSideSearchIsNotToolCall(t *testing.T) {
 	for _, tt := range []struct {
 		name, callID, toolName string

@@ -38,6 +38,12 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 	if !declared || forcesHiddenTool(req.ToolChoice, deferred) {
 		return nil
 	}
+	revealed, completeHistory := toolSearchReveals(req.Messages, deferred)
+	if !completeHistory {
+		// A compacted history can keep the tool call and discard its reveal.
+		// Keep the function definitions so the retained calls still resolve.
+		return nil
+	}
 
 	schemas := make(map[string]AnthropicTool, len(req.Tools))
 	kept := make([]AnthropicTool, 0, len(req.Tools))
@@ -62,7 +68,6 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 	}
 	out.Tools = tools
 
-	revealed := toolSearchReveals(req.Messages)
 	if len(revealed) == 0 {
 		return nil
 	}
@@ -201,8 +206,9 @@ func forcesHiddenTool(raw json.RawMessage, deferred map[string]bool) bool {
 
 // toolSearchReveals maps each ToolSearch tool_use id in the history to the
 // tool names its tool_result referenced, first occurrence first.
-func toolSearchReveals(msgs []AnthropicMessage) map[string][]string {
+func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[string][]string, bool) {
 	reveals := make(map[string][]string)
+	loaded := make(map[string]bool)
 	for _, m := range msgs {
 		var blocks []AnthropicContentBlock
 		if json.Unmarshal(m.Content, &blocks) != nil {
@@ -212,6 +218,8 @@ func toolSearchReveals(msgs []AnthropicMessage) map[string][]string {
 			switch {
 			case b.Type == "tool_use" && b.Name == ToolSearchToolName && b.ID != "":
 				reveals[toResponsesCallID(b.ID)] = nil
+			case b.Type == "tool_use" && deferred[b.Name] && !loaded[b.Name]:
+				return nil, false
 			case b.Type == "tool_result":
 				id := toResponsesCallID(b.ToolUseID)
 				if _, isSearch := reveals[id]; !isSearch {
@@ -223,13 +231,14 @@ func toolSearchReveals(msgs []AnthropicMessage) map[string][]string {
 				for _, ib := range inner {
 					if ib.Type == "tool_reference" && ib.ToolName != "" && !seen[ib.ToolName] {
 						seen[ib.ToolName] = true
+						loaded[ib.ToolName] = true
 						reveals[id] = append(reveals[id], ib.ToolName)
 					}
 				}
 			}
 		}
 	}
-	return reveals
+	return reveals, true
 }
 
 // toolSearchCallToolUse turns an upstream tool_search_call back into the

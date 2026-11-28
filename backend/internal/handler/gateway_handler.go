@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1044,11 +1045,6 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						// 兜底重试按"直接请求兜底分组"处理：清除强制平台，允许按分组平台调度
 						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
-						sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(ctx, fallbackAPIKey.GroupID, sessionKey)
-						hasBoundSession = sessionBoundAccountID > 0
-						if hasBoundSession {
-							ctx = service.WithPrefetchedStickySession(ctx, sessionBoundAccountID, fallbackGroup.ID, h.metadataBridgeEnabled())
-						}
 						c.Request = c.Request.WithContext(ctx)
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
@@ -1136,7 +1132,8 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// - 粘性账号因负载/RPM 被跳过、选中了其他账号：不覆盖原绑定，
 			//   下次请求粘性账号恢复后仍可命中
 			// 原子写回仅创建缺失的绑定或刷新当前账号，保留并发请求绑定的其他账号。
-			if sessionKey != "" && (sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
+			// 利润门推迟了绑定，写回时以当前分组的实际缓存为准。
+			if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
 				// Forward has completed; finish the bounded write even if the client disconnects.
 				bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 				bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID, nil)
@@ -1206,15 +1203,20 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		if apiKey != nil {
 			group = apiKey.Group
 		}
+		allowlisted := group != nil && group.ModelAllowlistEnabled()
 		source := availableModels
-		if group != nil && group.ModelAllowlistEnabled() {
+		if allowlisted {
 			source = modelListingSource(platform, availableModels, defaultModelIDsForPlatform(platform))
 		} else if len(source) == 0 {
 			source = defaultModelIDsForPlatform(platform)
 		}
 		expanded := h.gatewayService.ExpandAnthropicLongContextModels(c.Request.Context(), group, source)
-		if len(availableModels) > 0 || len(expanded) > len(source) || (group != nil && group.ModelAllowlistEnabled()) {
+		if len(availableModels) > 0 || allowlisted {
 			availableModels = expanded
+		} else if len(expanded) > len(source) {
+			models := append(slices.Clone(claude.DefaultModels), claudeModelsFromIDs(expanded[len(source):])...)
+			writeModelsListResponse(c, models)
+			return
 		}
 	}
 	if apiKey != nil && apiKey.Group != nil && apiKey.Group.ModelAllowlistEnabled() {
@@ -1481,6 +1483,10 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 		writeGrokModelsList(c, modelIDs)
 		return
 	}
+	writeModelsListResponse(c, claudeModelsFromIDs(modelIDs))
+}
+
+func claudeModelsFromIDs(modelIDs []string) []claude.Model {
 	models := make([]claude.Model, 0, len(modelIDs))
 	for _, modelID := range modelIDs {
 		models = append(models, claude.Model{
@@ -1490,7 +1496,7 @@ func writeModelsList(c *gin.Context, platform string, modelIDs []string) {
 			CreatedAt:   "2024-01-01T00:00:00Z",
 		})
 	}
-	writeModelsListResponse(c, models)
+	return models
 }
 
 func writeAllowlistedModelsList(c *gin.Context, platform string, modelIDs []string) {

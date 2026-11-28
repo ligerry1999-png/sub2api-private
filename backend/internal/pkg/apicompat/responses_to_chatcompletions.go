@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -719,6 +720,15 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 				item.Arguments = call.Args.String()
 			}
 			break
+		}
+	}
+	for _, call := range a.toolSearchCalls {
+		present := slices.ContainsFunc(resp.Output, func(item ResponsesOutput) bool {
+			return item.Type == "tool_search_call" &&
+				((call.CallID != "" && item.CallID == call.CallID) || (call.ID != "" && item.ID == call.ID))
+		})
+		if !present {
+			resp.Output = append(resp.Output, call)
 		}
 	}
 }

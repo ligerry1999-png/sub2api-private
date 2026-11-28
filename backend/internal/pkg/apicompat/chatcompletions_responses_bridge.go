@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -1632,10 +1634,12 @@ type ChatCompletionsToResponsesStreamState struct {
 	Reasoning strings.Builder
 
 	// Tool-call lifecycle, keyed by the upstream tool_call index.
-	ToolCalls           map[int]*ChatToolCall
-	ToolItemIDs         map[int]string
-	ToolOutputIndex     map[int]int
-	toolArgumentBuffers map[int]*strings.Builder
+	ToolCalls             map[int]*ChatToolCall
+	ToolItemIDs           map[int]string
+	ToolOutputIndex       map[int]int
+	toolArgumentBuffers   map[int]*strings.Builder
+	toolCallHasUpstreamID map[int]bool
+	lastToolCallSlot      int
 
 	// CustomTools 是客户端请求中 custom/freeform 工具的名字集合（见
 	// CustomToolNames）。命中的调用按 custom_tool_call 生命周期下发，codex 才能
@@ -1676,16 +1680,17 @@ type ChatCompletionsToResponsesStreamState struct {
 // NewChatCompletionsToResponsesStreamState returns an initialized stream state.
 func NewChatCompletionsToResponsesStreamState(model string) *ChatCompletionsToResponsesStreamState {
 	return &ChatCompletionsToResponsesStreamState{
-		ResponseID:       generateResponsesID(),
-		Model:            model,
-		Created:          time.Now().Unix(),
-		ToolCalls:        make(map[int]*ChatToolCall),
-		ToolItemIDs:      make(map[int]string),
-		ToolOutputIndex:  make(map[int]int),
-		toolIsCustom:     make(map[int]bool),
-		toolIsToolSearch: make(map[int]bool),
-		toolNamespace:    make(map[int]NamespacedToolName),
-		toolAnnounced:    make(map[int]bool),
+		ResponseID:            generateResponsesID(),
+		Model:                 model,
+		Created:               time.Now().Unix(),
+		ToolCalls:             make(map[int]*ChatToolCall),
+		ToolItemIDs:           make(map[int]string),
+		ToolOutputIndex:       make(map[int]int),
+		toolCallHasUpstreamID: make(map[int]bool),
+		toolIsCustom:          make(map[int]bool),
+		toolIsToolSearch:      make(map[int]bool),
+		toolNamespace:         make(map[int]NamespacedToolName),
+		toolAnnounced:         make(map[int]bool),
 	}
 }
 
@@ -1720,20 +1725,32 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 // Standard upstreams send an index, which is used as is. Google AI Studio's
 // OpenAI-compatible endpoint omits it and streams each parallel call whole,
 // with its own id, in its own chunk; defaulting to 0 merged those calls into
-// one invalid JSON argument string. Without an index, a delta continues the
-// last call when it has no id or repeats that call's id, and otherwise opens
-// the next slot (slots stay contiguous, as closeChatToolItems expects).
+// one invalid JSON argument string. Unindexed deltas use a known ID, continue
+// the last call if its ID is pending or omitted, or open an unused slot.
 func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall ChatToolCall) int {
 	if toolCall.Index != nil {
 		return *toolCall.Index
 	}
-	last := len(state.ToolCalls) - 1
-	if last >= 0 {
-		if prev := state.ToolCalls[last]; prev != nil && (toolCall.ID == "" || toolCall.ID == prev.ID) {
-			return last
+	last := state.lastToolCallSlot
+	prev := state.ToolCalls[last]
+	if prev != nil && (toolCall.ID == "" || toolCall.ID == prev.ID) {
+		return last
+	}
+	if toolCall.ID != "" {
+		for idx, call := range state.ToolCalls {
+			if call != nil && call.ID == toolCall.ID {
+				return idx
+			}
 		}
 	}
-	return len(state.ToolCalls)
+	if prev != nil && !state.toolCallHasUpstreamID[last] {
+		return last
+	}
+	for idx := 0; ; idx++ {
+		if state.ToolCalls[idx] == nil {
+			return idx
+		}
+	}
 }
 
 func (state *ChatCompletionsToResponsesStreamState) allocOutputIndex() int {
@@ -1799,6 +1816,7 @@ func ChatCompletionsChunkToResponsesEvents(
 		}
 		for _, toolCall := range choice.Delta.ToolCalls {
 			idx := chatToolCallSlot(state, toolCall)
+			state.lastToolCallSlot = idx
 			stored, ok := state.ToolCalls[idx]
 			if !ok {
 				// A tool call closes any open reasoning item first.
@@ -1826,6 +1844,9 @@ func ChatCompletionsChunkToResponsesEvents(
 				if toolCall.Function.Name != "" {
 					stored.Function.Name = toolCall.Function.Name
 				}
+			}
+			if toolCall.ID != "" {
+				state.toolCallHasUpstreamID[idx] = true
 			}
 			events = append(events, announceChatToolItem(state, idx, stored, false)...)
 			if toolCall.Function.Arguments != "" {
@@ -2074,6 +2095,10 @@ func announceChatToolItem(
 	if state.toolAnnounced[idx] {
 		return nil
 	}
+	if !force && stored.Index == nil && !state.toolCallHasUpstreamID[idx] {
+		// Wait for a possible late ID before exposing this unindexed call.
+		return nil
+	}
 	if !force && stored.Function.Name == "" && (len(state.CustomTools) > 0 || len(state.FunctionTools) > 0 || state.ToolSearchDeclared || len(state.NamespaceTools) > 0) {
 		return nil
 	}
@@ -2132,7 +2157,7 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 		return nil
 	}
 	var events []ResponsesStreamEvent
-	for i := 0; i < len(state.ToolCalls); i++ {
+	for _, i := range slices.Sorted(maps.Keys(state.ToolCalls)) {
 		toolCall, ok := state.ToolCalls[i]
 		if !ok || toolCall == nil {
 			continue
@@ -2250,7 +2275,7 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			Status: "completed",
 		})
 	}
-	for i := 0; i < len(state.ToolCalls); i++ {
+	for _, i := range slices.Sorted(maps.Keys(state.ToolCalls)) {
 		toolCall, ok := state.ToolCalls[i]
 		if !ok || toolCall == nil {
 			continue

@@ -115,7 +115,7 @@ func (f RequestBodyReadFailure) ClientMessage() string {
 // BodyTooLargeMessage formats the 413 message for a request body limit.
 func BodyTooLargeMessage(limit int64) string {
 	const mb = 1024 * 1024
-	if limit >= mb {
+	if limit >= mb && limit%mb == 0 {
 		return fmt.Sprintf("Request body too large, limit is %dMB", limit/mb)
 	}
 	return fmt.Sprintf("Request body too large, limit is %dB", limit)

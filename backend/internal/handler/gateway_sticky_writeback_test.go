@@ -313,6 +313,11 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 0, checkFinal: true, wantFinal: 9401, wantSecondLookup: 9401,
 			},
 			{
+				name: "profit gate old binding expires during failover", bound: 9401, failover: true, profitGate: true, rebindOnServe: true,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499,
+				during: func(c *stickyWritebackCache) { c.accountID = 0 },
+			},
+			{
 				// Another request rebinds to a third account while the failover
 				// already serves B. The terminal write leaves that binding alone.
 				name: "profit gate rebound by another request during failover", failover: true, profitGate: true, rebindOnServe: true,

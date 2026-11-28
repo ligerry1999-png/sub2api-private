@@ -21,9 +21,11 @@ func IncludeWebSearchSources(req *ResponsesRequest) {
 }
 
 type webSearchResult struct {
-	Type  string `json:"type"`
-	URL   string `json:"url"`
-	Title string `json:"title"`
+	Type             string  `json:"type"`
+	URL              string  `json:"url"`
+	Title            string  `json:"title"`
+	EncryptedContent string  `json:"encrypted_content"`
+	PageAge          *string `json:"page_age"`
 }
 
 // webSearchCallResults is the web_search_tool_result content for one call: a
@@ -53,8 +55,8 @@ func webSearchCallResults(item *ResponsesOutput) json.RawMessage {
 	return out
 }
 
-// newWebSearchResult uses the URL as the title because Responses sources carry
-// no title and the Anthropic block requires one.
+// Responses sources are links. Supply the Anthropic wire fields for the URL
+// and title, with empty encrypted content and unknown age.
 func newWebSearchResult(rawURL string) webSearchResult {
 	return webSearchResult{Type: "web_search_result", URL: rawURL, Title: rawURL}
 }
