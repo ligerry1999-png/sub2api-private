@@ -941,7 +941,7 @@ func (s *AntigravityGatewayService) setAntigravityModelRateLimits(ctx context.Co
 // 无原因、无重置时间的裸 429 每个请求最多冷却一个账号：它更可能由请求本身触发，
 // 不能让同一个请求把它碰到的每个账号都冷却掉。
 func (s *AntigravityGatewayService) applyAntigravity429Cooldown(p antigravityRetryLoopParams, resp *http.Response, respBody []byte) {
-	if isBareAntigravity429(resp.StatusCode, respBody) && !claimBare429Cooldown(p.c, p.account.ID) {
+	if isBareAntigravity429(resp.StatusCode, resp.Header, respBody) && !claimBare429Cooldown(p.c, p.account.ID) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (this request already cooled another account; the request is the likely cause)", p.prefix, resp.StatusCode, p.account.ID)
 		return
 	}

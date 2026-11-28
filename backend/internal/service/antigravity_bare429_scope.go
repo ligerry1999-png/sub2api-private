@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
@@ -19,8 +20,12 @@ const antigravityBare429CooledAccountKey = "antigravity_bare429_cooled_account_i
 // 1.8 MB request got it on four accounts in a row while those accounts kept
 // serving other requests). A 429 that names a reason or a reset time is
 // Google's statement about the account and is not bare.
-func isBareAntigravity429(statusCode int, body []byte) bool {
+func isBareAntigravity429(statusCode int, headers http.Header, body []byte) bool {
 	if statusCode != http.StatusTooManyRequests {
+		return false
+	}
+	now := time.Now()
+	if resetAt := parseRetryAfterResetTime(headers, now); resetAt != nil && resetAt.After(now) {
 		return false
 	}
 	details := gjson.GetBytes(body, "error.details")
@@ -67,7 +72,7 @@ func (s *AntigravityGatewayService) handleUpstreamErrorAfterRetryLoop(
 	requestedModel string,
 	groupID int64, sessionHash string, isStickySession bool,
 ) *handleModelRateLimitResult {
-	if isBareAntigravity429(statusCode, body) && !claimBare429Cooldown(c, account.ID) {
+	if isBareAntigravity429(statusCode, headers, body) && !claimBare429Cooldown(c, account.ID) {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d bare_429_cooldown_skipped account=%d (after retry loop)", prefix, statusCode, account.ID)
 		return nil
 	}

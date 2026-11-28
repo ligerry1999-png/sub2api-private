@@ -16,7 +16,8 @@ import (
 func TestIsBareAntigravity429WithoutDetailEntries(t *testing.T) {
 	for _, details := range []string{"[]", "null", `[{"@type":"type.googleapis.com/google.rpc.RequestInfo","requestId":"test-request"}]`} {
 		body := []byte(`{"error":{"message":"Resource exhausted","details":` + details + `}}`)
-		require.True(t, isBareAntigravity429(http.StatusTooManyRequests, body))
+		require.True(t, isBareAntigravity429(http.StatusTooManyRequests, nil, body))
+		require.True(t, isBareAntigravity429(http.StatusTooManyRequests, http.Header{"Retry-After": {"invalid"}}, body))
 	}
 }
 
@@ -84,4 +85,36 @@ func TestCompatHTTPError_429WithReason_CoolsEveryAccount(t *testing.T) {
 	resp := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
 	require.Error(t, svc.handleAntigravityCompatHTTPError(context.Background(), c, bare429Account(7), call, resp))
 	require.True(t, cooledAccounts(repo)[7])
+}
+
+func TestAntigravity429RetryAfterStillCoolsAnotherAccount(t *testing.T) {
+	for _, inRetryLoop := range []bool{true, false} {
+		name := "compat response"
+		if inRetryLoop {
+			name = "retry loop"
+		}
+		t.Run(name, func(t *testing.T) {
+			repo := &stubAntigravityAccountRepo{}
+			svc := &AntigravityGatewayService{accountRepo: repo}
+			c := newBare429TestContext()
+			require.True(t, claimBare429Cooldown(c, 2))
+			account := bare429Account(7)
+			model := "gemini-4-argon-medium"
+			resp := &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Retry-After": {"45"}},
+				Body:       io.NopCloser(strings.NewReader(bareAntigravity429Body)),
+			}
+			if inRetryLoop {
+				svc.applyAntigravity429Cooldown(antigravityRetryLoopParams{
+					ctx: t.Context(), c: c, prefix: "[test]", account: account,
+					requestedModel: model, handleError: svc.handleUpstreamError,
+				}, resp, []byte(bareAntigravity429Body))
+			} else {
+				call := &antigravityCompatUpstreamCall{prefix: "[test]", request: antigravityCompatRequest{originalModel: model}}
+				require.Error(t, svc.handleAntigravityCompatHTTPError(t.Context(), c, account, call, resp))
+			}
+			require.Equal(t, map[int64]bool{7: true}, cooledAccounts(repo))
+		})
+	}
 }
