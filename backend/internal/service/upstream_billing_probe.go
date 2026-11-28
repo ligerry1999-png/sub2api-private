@@ -751,6 +751,40 @@ func (s *UpstreamBillingProbeService) PreviewGroup(ctx context.Context, account 
 	return &group, nil
 }
 
+type upstreamBillingGroupWriter interface {
+	SyncUpstreamBillingGroup(context.Context, *Account, BillingGroupInfo) error
+}
+
+func (s *UpstreamBillingProbeService) SyncGroup(ctx context.Context, account *Account, expectedName string, expectedNotes *string) (*BillingGroupInfo, error) {
+	if account == nil {
+		return nil, ErrAccountNotFound
+	}
+	if account.Name != expectedName || !equalOptionalText(account.Notes, expectedNotes) {
+		return nil, ErrUpstreamBillingProbeIdentityChanged
+	}
+	writer, ok := s.accountRepo.(upstreamBillingGroupWriter)
+	if !ok {
+		return nil, ErrUpstreamBillingProbeUnavailable
+	}
+	group, err := s.PreviewGroup(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	if group.Name != "" || group.Description != "" {
+		if err := writer.SyncUpstreamBillingGroup(ctx, account, *group); err != nil {
+			return nil, err
+		}
+	}
+	return group, nil
+}
+
+func equalOptionalText(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
+}
+
 // Treat each optional text field independently so an invalid field cannot block rate updates.
 //
 // The text comes from a remote upstream and is written to accounts.name / accounts.notes in the

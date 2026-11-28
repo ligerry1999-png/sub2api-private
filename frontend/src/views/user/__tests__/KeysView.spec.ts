@@ -687,6 +687,19 @@ describe('user KeysView column settings', () => {
       consoleError.mockRestore()
     })
 
+    it('continues loading usage for the visible keys when a list refresh fails', async () => {
+      let resolveUsage!: (value: { stats: Record<string, unknown> }) => void
+      getDashboardApiKeysUsage.mockReturnValueOnce(new Promise(resolve => { resolveUsage = resolve }))
+      const wrapper = await mountView()
+      listKeys.mockRejectedValueOnce(new Error('list failed'))
+      await wrapper.get('button[title="Refresh"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-test="usage-pending"]').exists()).toBe(true)
+      resolveUsage({ stats: { 1: { api_key_id: 1, today_actual_cost: 0.5, total_actual_cost: 12.25 } } })
+      await flushPromises()
+      expect(wrapper.get('[data-test="usage"]').text()).toContain('$12.2500')
+    })
+
     it('shows loading while refreshing usage for a previously loaded key', async () => {
       getDashboardApiKeysUsage.mockResolvedValueOnce({
         stats: { 1: { api_key_id: 1, today_actual_cost: 0.5, total_actual_cost: 12.25 } },

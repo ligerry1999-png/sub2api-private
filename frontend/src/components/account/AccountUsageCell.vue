@@ -1612,6 +1612,10 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
       : adminAPI.accounts.getUsage(accountID)
     const result = await enqueueUsageRequest(account, fetchFn)
     if (isCurrentUsageRequest(accountID, generation)) {
+      if (!result.error && result.updated_at &&
+          Date.parse(result.updated_at) > Date.parse(usageInfo.value?.updated_at ?? '1970-01-01T00:00:00Z')) {
+        activeQueryError.value = null
+      }
       usageInfo.value = result
       _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
     }

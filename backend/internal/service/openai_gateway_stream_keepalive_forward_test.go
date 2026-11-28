@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -101,6 +102,42 @@ func TestOpenAINativeStreamForwardsUpstreamKeepaliveBeforeFirstOutput(t *testing
 			require.Empty(t, rec.Result().Header.Values("X-Ratelimit-Remaining-Requests"))
 		})
 	}
+}
+
+func TestOpenAINativeStreamKeepaliveRetainsTurnStateOnSuccess(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	c, rec := newKeepaliveForwardContext()
+	headers := make(http.Header)
+	headers.Set(openAICodexTurnStateHeader, "turn-state")
+	stream := upstreamKeepaliveEvent +
+		"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" +
+		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\"}}\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(stream))}
+	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c,
+		&Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, time.Now(), "model", "model")
+	require.NoError(t, err)
+	require.Equal(t, "turn-state", rec.Result().Header.Get(openAICodexTurnStateHeader))
+	require.Contains(t, rec.Body.String(), upstreamKeepaliveEvent)
+}
+
+func TestOpenAINativeStreamKeepalivePreservesFramingForPassthroughError(t *testing.T) {
+	svc := newKeepaliveForwardService(0)
+	c, rec := newKeepaliveForwardContext()
+	rule := newNonFailoverPassthroughRule(http.StatusBadRequest, "context_length_exceeded", http.StatusBadRequest, "Please shorten the input")
+	rule.Platforms = []string{PlatformOpenAI}
+	ruleService := &ErrorPassthroughService{}
+	ruleService.setLocalCache([]*model.ErrorPassthroughRule{rule})
+	BindErrorPassthroughService(c, ruleService)
+	stream := upstreamKeepaliveEvent +
+		`data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"Input exceeds the context window"}}}` + "\n\n"
+	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c,
+		&Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
+	require.ErrorContains(t, err, "passthrough rule matched")
+	require.True(t, IsResponseCommitted(c))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, strings.HasPrefix(rec.Body.String(), upstreamKeepaliveEvent+"event: response.failed\ndata: "))
+	require.Contains(t, rec.Body.String(), "Please shorten the input")
 }
 
 // After a pre-output failover the next account's stream continues the same response: the client

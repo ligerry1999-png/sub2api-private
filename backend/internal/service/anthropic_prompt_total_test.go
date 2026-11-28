@@ -31,6 +31,7 @@ func TestAnthropicPromptTotalSnapshots(t *testing.T) {
 		{"miss overrides total", `"prompt_tokens":100`, []string{`{"prompt_tokens":100,"prompt_cache_miss_tokens":40}`, `{"cache_creation":{"ephemeral_1h_input_tokens":30}}`}, []int{40, 40}},
 		{"late read aliases", `"prompt_tokens":100`, []string{`{"cached_tokens":10}`, `{"cached_tokens":15}`, `{"prompt_tokens_details":{"cached_tokens":20}}`, `{"prompt_cache_hit_tokens":25}`, `{"cache_creation":{"ephemeral_1h_input_tokens":30}}`}, []int{70, 65, 60, 55, 25}},
 		{"aggregate survives zero placeholder", `"prompt_tokens":100`, []string{`{"cache_creation_input_tokens":50}`, `{"cache_creation_input_tokens":0}`, `{"cache_creation":{"ephemeral_1h_input_tokens":30}}`}, []int{50, 50, 50}},
+		{"full snapshot replaces old cache writes", `"prompt_tokens":100`, []string{`{"cache_creation_input_tokens":30}`, `{"prompt_tokens":100,"cache_creation_input_tokens":0,"output_tokens":7}`}, []int{70, 100}},
 		{"cache exceeds prompt", `"prompt_tokens":100`, []string{`{"cache_creation":{"ephemeral_1h_input_tokens":100}}`, `{"cache_creation":{"ephemeral_1h_input_tokens":30}}`}, []int{0, 50}},
 	} {
 		for _, parser := range []string{"typed", "raw", "generic"} {

@@ -17,6 +17,27 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 )
 
+func TestSyncUpstreamBillingGroupChecksConnectionAndMetadataBeforeWriting(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+
+	account := &service.Account{
+		ID: 27, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Name: "Local group", Credentials: map[string]any{"base_url": "https://example.invalid"},
+	}
+	mock.ExpectBegin()
+	mock.ExpectExec(`(?s)UPDATE accounts.*credentials = \$6::jsonb.*proxy_id IS NOT DISTINCT FROM \$7.*name = \$8 AND notes IS NOT DISTINCT FROM \$9`).
+		WithArgs("Upstream group", "", account.ID, account.Platform, account.Type, `{"base_url":"https://example.invalid"}`, nil, account.Name, nil).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+	repo := &accountRepository{client: client}
+	err = repo.SyncUpstreamBillingGroup(t.Context(), account, service.BillingGroupInfo{Name: "Upstream group"})
+	require.ErrorIs(t, err, service.ErrUpstreamBillingProbeIdentityChanged)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestLockAndMergeAccountProbeExtraUsesCurrentDatabaseSnapshot(t *testing.T) {
 	tests := []struct {
 		name              string

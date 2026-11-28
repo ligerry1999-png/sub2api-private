@@ -15,8 +15,7 @@ const {
   getAllProxies,
   getAllGroups,
   refreshCredentials,
-  previewUpstreamGroup,
-  updateAccount,
+  syncUpstreamGroup,
   showError,
   showWarning,
   showInfo
@@ -30,8 +29,7 @@ const {
   getAllProxies: vi.fn(),
   getAllGroups: vi.fn(),
   refreshCredentials: vi.fn(),
-  previewUpstreamGroup: vi.fn(),
-  updateAccount: vi.fn(),
+  syncUpstreamGroup: vi.fn(),
   showError: vi.fn(),
   showWarning: vi.fn(),
   showInfo: vi.fn()
@@ -51,8 +49,7 @@ vi.mock('@/api/admin', () => ({
       batchRefresh: vi.fn(),
       toggleSchedulable: vi.fn(),
       refreshCredentials,
-      previewUpstreamGroup,
-      update: updateAccount
+      syncUpstreamGroup
     },
     proxies: { getAllWithCount: getAllProxies },
     groups: { getAll: getAllGroups }
@@ -292,18 +289,16 @@ describe('admin AccountsView lite account list', () => {
   it('syncs the selected row without clearing notes missing from the upstream', async () => {
     const account = { ...listRow, type: 'apikey', notes: 'local notes' }
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
-    previewUpstreamGroup.mockResolvedValueOnce({}).mockResolvedValueOnce({ name: 'New group' })
-    updateAccount.mockReset().mockResolvedValue({ ...account, name: 'New group' })
+    syncUpstreamGroup.mockReset().mockResolvedValueOnce({}).mockResolvedValueOnce({ name: 'New group' })
     const wrapper = mountView()
     await flushPromises()
     const sync = wrapper.get('button[aria-label="admin.accounts.upstreamBilling.saveGroup"]')
     await sync.trigger('click')
     await flushPromises()
-    expect(updateAccount).not.toHaveBeenCalled()
+    expect(wrapper.find(`[data-account-name="${account.name}"]`).exists()).toBe(true)
     await sync.trigger('click')
     await flushPromises()
-    expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id })
-    expect(updateAccount).toHaveBeenCalledWith(account.id, { name: 'New group' })
+    expect(syncUpstreamGroup).toHaveBeenLastCalledWith(account.id, { name: account.name, notes: 'local notes' })
     expect(wrapper.find('[data-account-name="New group"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -311,19 +306,17 @@ describe('admin AccountsView lite account list', () => {
   it('preserves an edit completed while the upstream group preview is pending', async () => {
     const account = { ...listRow, type: 'apikey', notes: 'local notes' }
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
-    updateAccount.mockReset()
     showInfo.mockClear()
-    let resolvePreview!: (fields: { name: string; notes: string }) => void
-    previewUpstreamGroup.mockReturnValueOnce(new Promise(resolve => { resolvePreview = resolve }))
+    let rejectSync!: (error: { reason: string }) => void
+    syncUpstreamGroup.mockReset().mockReturnValueOnce(new Promise((_, reject) => { rejectSync = reject }))
 
     const wrapper = mountView()
     await flushPromises()
     await wrapper.get('button[aria-label="admin.accounts.upstreamBilling.saveGroup"]').trigger('click')
     wrapper.findComponent(EditAccountModalStub).vm.$emit('updated', { ...account, name: 'Edited locally' })
-    resolvePreview({ name: account.name, notes: 'Upstream notes' })
+    rejectSync({ reason: 'UPSTREAM_BILLING_PROBE_IDENTITY_CHANGED' })
     await flushPromises()
 
-    expect(updateAccount).not.toHaveBeenCalled()
     expect(showInfo).toHaveBeenCalledWith('admin.accounts.upstreamBilling.groupChanged')
     expect(wrapper.find('[data-account-name="Edited locally"]').exists()).toBe(true)
     wrapper.unmount()

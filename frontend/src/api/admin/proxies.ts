@@ -141,6 +141,7 @@ export async function testProxy(id: number): Promise<{
   region?: string
   country?: string
   country_code?: string
+  latency_checked_at?: string
 }> {
   const { data } = await apiClient.post<{
     success: boolean
@@ -151,6 +152,7 @@ export async function testProxy(id: number): Promise<{
     region?: string
     country?: string
     country_code?: string
+    latency_checked_at?: string
   }>(`/admin/proxies/${id}/test`)
   return data
 }

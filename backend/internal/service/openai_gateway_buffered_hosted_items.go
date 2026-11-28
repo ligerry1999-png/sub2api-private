@@ -213,9 +213,11 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 			}
 			switch {
 			case done && id != "":
-				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && slot.done == nil })
+				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && slot.done == nil && fits(slot) })
 			case added:
-				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && slot.added == nil && slot.done == nil })
+				found = newest(func(slot *openAICompatOutputSlot) bool {
+					return atIndex(slot) && slot.added == nil && slot.done == nil && fits(slot)
+				})
 			default:
 				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && fits(slot) })
 			}
@@ -227,7 +229,7 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 				})
 			}
 			for _, slot := range o.slots {
-				if found == nil && !slot.indexed && slot.done == nil && slot.itemType == kind {
+				if found == nil && !slot.indexed && slot.done == nil && fits(slot) {
 					found = slot
 				}
 			}

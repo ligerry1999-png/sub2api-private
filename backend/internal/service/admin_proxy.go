@@ -219,16 +219,18 @@ func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestR
 	}
 
 	proxyURL := proxy.URL()
+	checkedAt := time.Now()
 	exitInfo, latencyMs, err := s.proxyProber.ProbeProxy(ctx, proxyURL)
 	if err != nil {
 		s.saveProxyLatency(ctx, id, &ProxyLatencyInfo{
 			Success:   false,
 			Message:   err.Error(),
-			UpdatedAt: time.Now(),
+			UpdatedAt: checkedAt,
 		})
 		return &ProxyTestResult{
-			Success: false,
-			Message: err.Error(),
+			Success:          false,
+			Message:          err.Error(),
+			LatencyCheckedAt: &checkedAt,
 		}, nil
 	}
 
@@ -242,17 +244,18 @@ func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestR
 		CountryCode: exitInfo.CountryCode,
 		Region:      exitInfo.Region,
 		City:        exitInfo.City,
-		UpdatedAt:   time.Now(),
+		UpdatedAt:   checkedAt,
 	})
 	return &ProxyTestResult{
-		Success:     true,
-		Message:     "Proxy is accessible",
-		LatencyMs:   latencyMs,
-		IPAddress:   exitInfo.IP,
-		City:        exitInfo.City,
-		Region:      exitInfo.Region,
-		Country:     exitInfo.Country,
-		CountryCode: exitInfo.CountryCode,
+		Success:          true,
+		Message:          "Proxy is accessible",
+		LatencyMs:        latencyMs,
+		IPAddress:        exitInfo.IP,
+		City:             exitInfo.City,
+		Region:           exitInfo.Region,
+		Country:          exitInfo.Country,
+		CountryCode:      exitInfo.CountryCode,
+		LatencyCheckedAt: &checkedAt,
 	}, nil
 }
 
@@ -262,12 +265,14 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 		return nil, err
 	}
 
+	checkedAt := time.Now()
 	result := &ProxyQualityCheckResult{
-		ProxyID:   id,
-		Score:     100,
-		Grade:     "A",
-		CheckedAt: time.Now().Unix(),
-		Items:     make([]ProxyQualityCheckItem, 0, len(proxyQualityTargets)+1),
+		ProxyID:          id,
+		Score:            100,
+		Grade:            "A",
+		CheckedAt:        checkedAt.Unix(),
+		LatencyCheckedAt: &checkedAt,
+		Items:            make([]ProxyQualityCheckItem, 0, len(proxyQualityTargets)+1),
 	}
 
 	proxyURL := proxy.URL()
@@ -507,7 +512,10 @@ func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxyID
 		QualitySummary:   result.Summary,
 		QualityCheckedAt: &checkedAt,
 		QualityCFRay:     proxyQualityFirstCFRay(result),
-		UpdatedAt:        time.Now(),
+		UpdatedAt:        time.Unix(checkedAt, 0),
+	}
+	if result.LatencyCheckedAt != nil {
+		info.UpdatedAt = *result.LatencyCheckedAt
 	}
 	if info.Success || result.BaseLatencyMs > 0 {
 		latency := result.BaseLatencyMs
@@ -604,12 +612,19 @@ func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxyID int64, 
 	merged := *info
 	if latencies, err := s.proxyLatencyCache.GetProxyLatencies(ctx, []int64{proxyID}); err == nil {
 		if existing := latencies[proxyID]; existing != nil {
-			if merged.QualityCheckedAt == nil &&
-				merged.QualityScore == nil &&
-				merged.QualityGrade == "" &&
-				merged.QualityStatus == "" &&
-				merged.QualitySummary == "" &&
-				merged.QualityCFRay == "" {
+			if existing.UpdatedAt.After(merged.UpdatedAt) {
+				merged.Success = existing.Success
+				merged.LatencyMs = existing.LatencyMs
+				merged.Message = existing.Message
+				merged.IPAddress = existing.IPAddress
+				merged.Country = existing.Country
+				merged.CountryCode = existing.CountryCode
+				merged.Region = existing.Region
+				merged.City = existing.City
+				merged.UpdatedAt = existing.UpdatedAt
+			}
+			if merged.QualityCheckedAt == nil ||
+				(existing.QualityCheckedAt != nil && *existing.QualityCheckedAt > *merged.QualityCheckedAt) {
 				merged.QualityStatus = existing.QualityStatus
 				merged.QualityScore = existing.QualityScore
 				merged.QualityGrade = existing.QualityGrade

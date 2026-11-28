@@ -3121,6 +3121,55 @@ func (r *accountRepository) updateUpstreamBillingProbeSnapshotInTx(
 	return enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil)
 }
 
+// SyncUpstreamBillingGroup only updates the metadata observed by the admin.
+// Runtime counters can change while the network request is in flight.
+func (r *accountRepository) SyncUpstreamBillingGroup(ctx context.Context, account *service.Account, group service.BillingGroupInfo) error {
+	credentials, err := json.Marshal(account.Credentials)
+	if err != nil {
+		return err
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	client := tx.Client()
+	proxyMatches, err := lockAndMatchProbeProxyIdentity(ctx, client, account)
+	if err != nil {
+		return err
+	}
+	if !proxyMatches {
+		return service.ErrUpstreamBillingProbeIdentityChanged
+	}
+	result, err := client.ExecContext(ctx, `
+		UPDATE accounts
+		SET name = COALESCE(NULLIF($1, ''), name),
+			notes = COALESCE(NULLIF($2, ''), notes), updated_at = NOW()
+		WHERE id = $3 AND platform = $4 AND type = $5
+			AND credentials = $6::jsonb AND proxy_id IS NOT DISTINCT FROM $7
+			AND name = $8 AND notes IS NOT DISTINCT FROM $9 AND deleted_at IS NULL
+	`, group.Name, group.Description, account.ID, account.Platform, account.Type,
+		string(credentials), account.ProxyID, account.Name, account.Notes)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrUpstreamBillingProbeIdentityChanged
+	}
+	if err := enqueueSchedulerOutbox(ctx, client, service.SchedulerOutboxEventAccountChanged, &account.ID, nil, nil); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	r.syncSchedulerAccountSnapshot(ctx, account.ID)
+	return nil
+}
+
 func lockAndMatchProbeProxyIdentity(ctx context.Context, client *dbent.Client, account *service.Account) (bool, error) {
 	if account.ProxyID == nil {
 		return true, nil

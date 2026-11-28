@@ -70,8 +70,15 @@ func GroupModelAllowlist() gin.HandlerFunc {
 		}
 
 		blocked := ""
+		allowsModel := allowlist.Allows
+		if apiKey.Group.Platform == service.PlatformAnthropic {
+			switch c.FullPath() {
+			case "/v1/messages", "/v1/messages/count_tokens", "/messages/count_tokens":
+				allowsModel = allowlist.AllowsAnthropicModel
+			}
+		}
 		for _, candidate := range models {
-			if !allowlist.Allows(candidate) {
+			if !allowsModel(candidate) {
 				blocked = candidate
 				break
 			}

@@ -1061,6 +1061,17 @@ export async function previewUpstreamGroup(source: UpstreamGroupSource, signal?:
   const { data } = await apiClient.post<{ group_name?: string; group_description?: string }>(
     '/admin/accounts/upstream-billing-probe/group-preview', source, { signal }
   )
+  return upstreamGroupFields(data)
+}
+
+export async function syncUpstreamGroup(id: number, expected: { name: string; notes: string | null }) {
+  const { data } = await apiClient.post<{ group_name?: string; group_description?: string }>(
+    `/admin/accounts/${id}/upstream-billing-probe/group-sync`, expected
+  )
+  return upstreamGroupFields(data)
+}
+
+function upstreamGroupFields(data: { group_name?: string; group_description?: string }) {
   const fields: { name?: string; notes?: string } = {}
   if (data.group_name?.trim()) fields.name = data.group_name
   if (data.group_description?.trim()) fields.notes = data.group_description
@@ -1208,6 +1219,7 @@ export const accountsAPI = {
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
   previewUpstreamGroup,
+  syncUpstreamGroup,
   probeUpstreamBillingBatch,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,

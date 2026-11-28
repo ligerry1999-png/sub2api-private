@@ -551,7 +551,7 @@ import { fetchAllAccountIds } from '@/utils/accountSelection'
 import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
-import { extractApiErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { getFloatingPanelPosition } from '@/utils/floatingPanel'
 import { formatMultiplier } from '@/utils/formatters'
@@ -2379,26 +2379,23 @@ const syncUpstreamGroup = async (account: AccountListItem) => {
   if (syncingUpstreamGroup.has(account.id)) return
   syncingUpstreamGroup.add(account.id)
   try {
-    const fields = await adminAPI.accounts.previewUpstreamGroup({ account_id: account.id })
+    const expected = { name: account.name, notes: account.notes ?? null }
+    const fields = await adminAPI.accounts.syncUpstreamGroup(account.id, expected)
     if (!fields.name && !fields.notes) {
       appStore.showInfo(t('admin.accounts.upstreamBilling.groupUnavailable'))
       return
     }
     const current = accounts.value.find(item => item.id === account.id)
-    if (!current ||
-        (fields.name && current.name !== account.name && current.name !== fields.name) ||
-        (fields.notes && current.notes !== account.notes && current.notes !== fields.notes)) {
-      appStore.showInfo(t('admin.accounts.upstreamBilling.groupChanged'))
-      return
-    }
-    if (fields.name === current.name) delete fields.name
-    if (fields.notes === current.notes) delete fields.notes
-    if (fields.name || fields.notes) {
-      handleAccountUpdated(await adminAPI.accounts.update(account.id, fields))
+    if (current && current.name === expected.name && (current.notes ?? null) === expected.notes) {
+      handleAccountUpdated({ ...current, ...fields })
     }
     appStore.showSuccess(t('admin.accounts.upstreamBilling.groupSynced'))
   } catch (error) {
-    appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.groupFailed')))
+    if (extractApiErrorCode(error) === 'UPSTREAM_BILLING_PROBE_IDENTITY_CHANGED') {
+      appStore.showInfo(t('admin.accounts.upstreamBilling.groupChanged'))
+    } else {
+      appStore.showError(extractApiErrorMessage(error, t('admin.accounts.upstreamBilling.groupFailed')))
+    }
   } finally {
     syncingUpstreamGroup.delete(account.id)
   }

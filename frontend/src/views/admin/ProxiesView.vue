@@ -1512,6 +1512,7 @@ const applyLatencyResult = (
 ) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
+  if (target.latency_checked_at && Date.parse(target.latency_checked_at) > Date.parse(checkedAt)) return
   if (result.success) {
     target.latency_status = 'success'
     target.latency_ms = result.latency_ms
@@ -1546,7 +1547,7 @@ const applyQualityLatencyResult = (proxyId: number, result: ProxyQualityCheckRes
     country_code: result.country_code,
     region: result.region,
     city: result.city
-  }, new Date(result.checked_at * 1000).toISOString())
+  }, result.latency_checked_at ?? new Date(result.checked_at * 1000).toISOString())
 }
 
 const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality_status'] => {
@@ -1559,6 +1560,7 @@ const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality
 const applyQualityResult = (proxyId: number, result: ProxyQualityCheckResult) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
+  if ((target.quality_checked ?? 0) > result.checked_at) return
   target.quality_status = summarizeQualityStatus(result)
   target.quality_score = result.score
   target.quality_grade = result.grade
@@ -1595,10 +1597,11 @@ const stopQualityCheckingProxy = (proxyId: number) => {
 }
 
 const runProxyTest = async (proxyId: number, notify: boolean) => {
+  const startedAt = new Date().toISOString()
   startTestingProxy(proxyId)
   try {
     const result = await adminAPI.proxies.testProxy(proxyId)
-    applyLatencyResult(proxyId, result, new Date().toISOString())
+    applyLatencyResult(proxyId, result, result.latency_checked_at ?? startedAt)
     if (notify) {
       if (result.success) {
         const message = result.latency_ms

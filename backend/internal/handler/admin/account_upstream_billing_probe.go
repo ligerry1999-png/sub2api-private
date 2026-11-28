@@ -149,6 +149,38 @@ func (h *AccountHandler) PreviewUpstreamGroup(c *gin.Context) {
 	response.Success(c, group)
 }
 
+func (h *AccountHandler) SyncUpstreamGroup(c *gin.Context) {
+	if h.upstreamBillingProbe == nil {
+		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)
+		return
+	}
+	accountID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || accountID <= 0 {
+		response.BadRequest(c, "Invalid account ID")
+		return
+	}
+	var expect struct {
+		Name  *string `json:"name"`
+		Notes *string `json:"notes"`
+	}
+	if c.ShouldBindJSON(&expect) != nil || expect.Name == nil {
+		response.BadRequest(c, "The current account name is required")
+		return
+	}
+	ctx := c.Request.Context()
+	account, err := h.adminService.GetAccount(ctx, accountID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	group, err := h.upstreamBillingProbe.SyncGroup(ctx, account, *expect.Name, expect.Notes)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, group)
+}
+
 func (h *AccountHandler) ProbeUpstreamBillingBatch(c *gin.Context) {
 	if h.upstreamBillingProbe == nil {
 		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)

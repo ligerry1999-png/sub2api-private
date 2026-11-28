@@ -173,7 +173,7 @@ func (s *GeminiMessagesCompatService) ForwardListModels(ctx context.Context, acc
 		return geminiModelsJSONResult(http.StatusOK, gemini.FallbackModelsList())
 	}
 
-	modelIDs, failure, err := s.listVertexGeminiModels(ctx, account, account.vertexAccountLocation())
+	modelIDs, failure, err := s.listVertexGeminiModels(ctx, account, account.VertexLocation(""))
 	if err != nil {
 		return nil, err
 	}

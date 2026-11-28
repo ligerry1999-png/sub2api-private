@@ -192,6 +192,24 @@ func TestGroupModelAllowlistMessagesDeniedAnthropicFormat(t *testing.T) {
 	}
 }
 
+func TestGroupModelAllowlistAcceptsClaudeCodeWireIDForListedLongContext(t *testing.T) {
+	router, _ := newGroupModelAllowlistTestRouter(allowlistAPIKey(true, "public[1m]"), "/v1")
+	for _, check := range []struct {
+		path string
+		body string
+		want int
+	}{
+		{"/v1/messages", `{"model":"public"}`, http.StatusOK},
+		{"/v1/messages", `{"model":"private"}`, http.StatusNotFound},
+		{"/v1/responses", `{"model":"public"}`, http.StatusNotFound},
+	} {
+		w := doJSON(t, router, http.MethodPost, check.path, check.body)
+		if w.Code != check.want {
+			t.Fatalf("%s %s: expected %d, got %d", check.path, check.body, check.want, w.Code)
+		}
+	}
+}
+
 func TestGroupModelAllowlistGeminiDeniedGoogleFormat(t *testing.T) {
 	router, _ := newGroupModelAllowlistTestRouter(allowlistAPIKey(true, "gemini-2.5-pro"), "/v1beta")
 

@@ -736,6 +736,20 @@ func TestBufferedCompat_ItemsOfOneOutputIndexKeepTheirOwnEvents(t *testing.T) {
 		require.Equal(t, "call_b", calls[1].Get("id").String())
 		require.Equal(t, `{"b":2}`, calls[1].Get("function.arguments").String())
 	})
+	t.Run("tool calls at the same index with different item IDs", func(t *testing.T) {
+		sse := bufferedItemsSSE(bufferedHostedItemsCreated,
+			`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_a","call_id":"call_a","name":"get"}}`,
+			`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"item_a","delta":"{\"a\":1}"}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"item_b","call_id":"call_b","name":"get"}}`,
+			bufferedHostedItemsCompleted)
+		out := forwardBufferedHostedItems(t, "/v1/chat/completions", fnBody, sse)
+		calls := gjson.Get(out, "choices.0.message.tool_calls").Array()
+		require.Len(t, calls, 2, out)
+		require.Equal(t, "call_a", calls[0].Get("id").String())
+		require.Equal(t, `{"a":1}`, calls[0].Get("function.arguments").String())
+		require.Equal(t, "call_b", calls[1].Get("id").String())
+		require.NotEqual(t, `{"a":1}`, calls[1].Get("function.arguments").String())
+	})
 }
 
 // The signature of a reasoning item may be on its added event only; the item is

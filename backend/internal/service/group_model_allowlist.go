@@ -114,6 +114,15 @@ func (a GroupModelAllowlist) Allows(model string) bool {
 	return false
 }
 
+// Claude Code sends the base model ID when its picker selects a [1m] variant.
+func (a GroupModelAllowlist) AllowsAnthropicModel(model string) bool {
+	if a.Allows(model) {
+		return true
+	}
+	base := normalizeClaudeCodeLongContextModel(strings.TrimSpace(model))
+	return a.Allows(base + claudeCodeLongContextModelSuffix)
+}
+
 // groupAllowlistPatternMatches treats only * as a wildcard, including in the middle
 // or at either end. Matching is anchored and case-insensitive.
 func groupAllowlistPatternMatches(pattern, model string) bool {

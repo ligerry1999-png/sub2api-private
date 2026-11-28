@@ -1493,7 +1493,12 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 	if patch.hasInputTokens {
 		usage.InputTokens = patch.inputTokens
 	}
-	if patch.hasCacheCreationInput && (patch.cacheCreationInputTokens > 0 || usage.CacheCreationInputTokens <= 0) {
+	authoritativeZero := patch.promptTokens > 0 && patch.hasCacheCreationInput && patch.cacheCreationInputTokens == 0
+	if authoritativeZero {
+		usage.CacheCreation5mTokens = 0
+		usage.CacheCreation1hTokens = 0
+	}
+	if patch.hasCacheCreationInput && (patch.cacheCreationInputTokens > 0 || usage.CacheCreationInputTokens <= 0 || authoritativeZero) {
 		usage.CacheCreationInputTokens = patch.cacheCreationInputTokens
 		usage.cacheCreationInputTokensPresent = true
 		usage.cacheCreationInputTokensFromDetails = false

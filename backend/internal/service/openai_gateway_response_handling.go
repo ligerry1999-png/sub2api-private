@@ -79,6 +79,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	} else {
 		s.relayOpenAICodexTurnState(c, account, resp.Header)
 	}
+	// The turn-state belongs to this attempt. Preserve it on successful responses
+	// without sending a failed attempt's state on an early heartbeat.
+	turnStatePending := strings.TrimSpace(attemptResponseHeaders.Get(openAICodexTurnStateHeader)) != "" && !c.Writer.Written()
 
 	// Set SSE response headers
 	c.Header("Content-Type", "text/event-stream")
@@ -494,7 +497,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	var keepaliveFrame strings.Builder
 	keepaliveFrameTooLarge := false
 	forwardsKeepaliveDirect := func(eventType string) bool {
-		return eventType == "keepalive" && stageFirstOutput && !firstOutputStage.closed && !failureDelivered && !suppressCurrentEvent
+		return eventType == "keepalive" && stageFirstOutput && !turnStatePending && !firstOutputStage.closed && !failureDelivered && !suppressCurrentEvent
 	}
 	writeKeepaliveDirect := func(value string) {
 		if clientDisconnected {
@@ -672,13 +675,12 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 							// antigravity 先例），否则透传命中的 failed 在监控中不可见。
 							s.recordOpenAIStreamUpstreamError(c, account, false, upstreamRequestID, "http_error", dataBytes, failedMessage)
 							MarkResponseCommitted(c)
-							c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-							c.JSON(status, gin.H{
-								"error": gin.H{
-									"type":    errType,
-									"message": errMsg,
-								},
-							})
+							if c.Writer.Written() {
+								writeOpenAICompactSSEFailureMessage(c, status, errType, errMsg)
+							} else {
+								c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
+								c.JSON(status, gin.H{"error": gin.H{"type": errType, "message": errMsg}})
+							}
 							streamEarlyErr = fmt.Errorf("upstream response failed: passthrough rule matched message=%s", errMsg)
 							return
 						}
@@ -1109,6 +1111,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				continue
 			}
 			if stageFirstOutput {
+				if turnStatePending && !firstOutputStage.closed {
+					continue
+				}
 				// Bypass attempt-local buffered frames. The stable SSE headers may be
 				// committed here, but account headers remain private until semantic output.
 				n, err := w.Write([]byte(":\n\n"))

@@ -1030,6 +1030,7 @@ export interface ProxyQualityCheckResult {
   failed_count: number
   challenge_count: number
   checked_at: number
+  latency_checked_at?: string
   items: ProxyQualityCheckItem[]
 }
 

@@ -1424,6 +1424,7 @@ const columnDropdownRef = ref<HTMLElement | null>(null)
 const dropdownPosition = ref<{ top?: number; bottom?: number; left: number } | null>(null)
 const groupButtonRefs = ref<Map<number, HTMLElement>>(new Map())
 let abortController: AbortController | null = null
+let usageAbortController: AbortController | null = null
 
 // Get the currently selected key for group change
 const selectedKeyForGroup = computed(() => {
@@ -1599,7 +1600,6 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
-  usageLoading.value = false
   try {
     // Build filters
     const filters: {
@@ -1625,9 +1625,11 @@ const loadApiKeys = async () => {
     pagination.value.pages = response.pages
 
     // 用量统计要聚合 30 天的 usage_logs，可能比列表慢很多：不阻塞表格渲染，单独加载
+    usageAbortController?.abort()
     usageLoading.value = response.items.length > 0
     if (response.items.length > 0) {
-      void loadUsageStats(response.items.map((k) => k.id), signal)
+      usageAbortController = new AbortController()
+      void loadUsageStats(response.items.map((k) => k.id), usageAbortController.signal)
     }
   } catch (error) {
     if (isAbortError(error)) {
@@ -2108,6 +2110,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  abortController?.abort()
+  usageAbortController?.abort()
   document.removeEventListener('click', closeGroupSelector)
   if (resetTimer) clearInterval(resetTimer)
 })

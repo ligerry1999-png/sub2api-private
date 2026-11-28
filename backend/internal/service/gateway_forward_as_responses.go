@@ -378,7 +378,12 @@ func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptC
 }
 
 func mergeAnthropicCacheCreationUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
-	if src.HasCacheCreationInputTokens() && (src.CacheCreationInputTokens > 0 || dst.CacheCreationInputTokens <= 0) {
+	authoritativeZero := src.PromptTokens > 0 && src.HasCacheCreationInputTokens() && src.CacheCreationInputTokens == 0
+	if authoritativeZero {
+		dst.CacheCreation5mTokens = 0
+		dst.CacheCreation1hTokens = 0
+	}
+	if src.HasCacheCreationInputTokens() && (src.CacheCreationInputTokens > 0 || dst.CacheCreationInputTokens <= 0 || authoritativeZero) {
 		dst.CacheCreationInputTokens = max(src.CacheCreationInputTokens, 0)
 		dst.cacheCreationInputTokensPresent = true
 		dst.cacheCreationInputTokensFromDetails = false
@@ -400,6 +405,7 @@ func mergeAnthropicCacheCreationUsage(dst *ClaudeUsage, src apicompat.AnthropicU
 func mergeRawAnthropicCacheCreationUsage(node gjson.Result, dst *ClaudeUsage) {
 	aggregate := node.Get("cache_creation_input_tokens")
 	usage := apicompat.AnthropicUsage{
+		PromptTokens:                    int(node.Get("prompt_tokens").Int()),
 		CacheCreationInputTokens:        int(aggregate.Int()),
 		CacheCreationInputTokensPresent: aggregate.Exists() && aggregate.Type != gjson.Null,
 		CacheCreation:                   &apicompat.AnthropicCacheCreation{},
