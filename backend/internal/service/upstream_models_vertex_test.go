@@ -131,15 +131,31 @@ func TestFetchUpstreamSupportedModelsVertexServiceAccountPaginatesAndKeepsGemini
 	}
 }
 
-func TestFetchUpstreamSupportedModelsVertexUsesConfiguredMultiRegion(t *testing.T) {
+func TestFetchUpstreamSupportedModelsVertexUsesMultiRegionAndGlobalFallback(t *testing.T) {
 	t.Parallel()
-	upstream := &httpUpstreamRecorder{resp: vertexModelsJSONResponse(http.StatusOK,
-		`{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`)}
-	svc := vertexModelSyncTestService(upstream)
-	models, err := svc.FetchUpstreamSupportedModels(t.Context(), vertexModelSyncTestAccount(map[string]any{"location": "eu"}))
-	require.NoError(t, err)
-	require.Equal(t, []string{"gemini-3.8-flash"}, models)
-	require.Equal(t, "aiplatform.eu.rep.googleapis.com", upstream.lastReq.URL.Hostname())
+	for _, tc := range []struct {
+		name, globalBody string
+		status           int
+		want             []string
+	}{
+		{"both catalogs", `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"},{"name":"publishers/google/models/gemini-3.5-flash"},{"name":"publishers/google/models/gemini-3.1-pro-preview"}]}`,
+			http.StatusOK, []string{"gemini-3.1-pro-preview", "gemini-3.8-flash"}},
+		{"global unavailable", `{"error":{"status":"PERMISSION_DENIED"}}`, http.StatusForbidden, []string{"gemini-3.8-flash"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`),
+				vertexModelsJSONResponse(tc.status, tc.globalBody),
+			}}
+			svc := vertexModelSyncTestService(upstream)
+			models, err := svc.FetchUpstreamSupportedModels(t.Context(), vertexModelSyncTestAccount(map[string]any{"location": "eu"}))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, models)
+			require.Len(t, upstream.requests, 2)
+			require.Equal(t, "aiplatform.eu.rep.googleapis.com", upstream.requests[0].URL.Hostname())
+			require.Equal(t, "aiplatform.googleapis.com", upstream.requests[1].URL.Hostname())
+		})
+	}
 }
 
 func TestFetchUpstreamSupportedModelsVertexUpstreamErrorKeepsStatus(t *testing.T) {

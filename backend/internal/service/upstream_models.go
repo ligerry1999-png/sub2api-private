@@ -928,7 +928,7 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 		return nil, newUpstreamModelSyncConfigError("No Vertex access token is available", nil)
 	}
 
-	return listVertexGeminiPublisherModels(location, func(page int, listURL string) ([]byte, error) {
+	fetchPage := func(page int, listURL string) ([]byte, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 		if err != nil {
 			return nil, newUpstreamModelSyncConfigError("Invalid Vertex model list URL", err)
@@ -946,7 +946,27 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 			return nil, err
 		}
 		return body, nil
-	})
+	}
+	models, err := listVertexGeminiPublisherModels(location, fetchPage)
+	if err != nil || !isVertexMultiRegion(location) {
+		return models, err
+	}
+	// Multi-region accounts route unsupported models to the global endpoint.
+	// Publish those advertised by their actual route along with regional models.
+	globalModels, err := listVertexGeminiPublisherModels(vertexGlobalLocation, fetchPage)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		slog.Warn("vertex global model catalog unavailable", "account_id", account.ID, "location", location)
+		return models, nil
+	}
+	for _, model := range globalModels {
+		if resolveVertexModelLocation(location, model) == vertexGlobalLocation {
+			models = append(models, model)
+		}
+	}
+	return dedupeAndSortModelIDs(models), nil
 }
 
 // listVertexGeminiPublisherModels 按区域分页读取 Google 发布方模型列表，只保留 gemini- 前缀的模型（去重排序）。
