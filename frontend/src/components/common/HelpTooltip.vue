@@ -13,7 +13,9 @@ const props = withDefaults(defineProps<{
 })
 
 const show = ref(false)
+let triggerHovered = false
 let tooltipHovered = false
+let tabOrigin: HTMLElement | null = null
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
 const tooltipStyle = ref<CSSProperties>({ top: '0px', left: '0px' })
@@ -28,10 +30,17 @@ function openTooltip() {
 
 function closeTooltip() {
   tooltipHovered = false
+  tabOrigin = null
   show.value = false
 }
 
 function onEnter() {
+  if (props.trigger !== 'hover') return
+  triggerHovered = true
+  openTooltip()
+}
+
+function onFocusIn() {
   if (props.trigger !== 'hover') return
   openTooltip()
 }
@@ -43,6 +52,7 @@ function isInside(container: HTMLElement | null, target: EventTarget | null): bo
 // 悬停模式下指针在触发图标与提示框之间往返时保持打开，便于选中提示里的文字。
 function onLeave(event: MouseEvent) {
   if (props.trigger !== 'hover') return
+  triggerHovered = false
   if (isInside(tooltipRef.value, event.relatedTarget) || hasTooltipFocus(document.activeElement)) return
   closeTooltip()
 }
@@ -63,8 +73,36 @@ function hasTooltipFocus(target: EventTarget | null): boolean {
 }
 
 function onFocusOut(event: FocusEvent) {
-  if (props.trigger !== 'hover' || tooltipHovered || hasTooltipFocus(event.relatedTarget)) return
+  if (props.trigger !== 'hover' || triggerHovered || tooltipHovered || hasTooltipFocus(event.relatedTarget)) return
   closeTooltip()
+}
+
+function tooltipTabStops() {
+  const candidates = tooltipRef.value?.querySelectorAll<HTMLElement>(
+    'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
+  )
+  return Array.from(candidates ?? []).filter((element) => (
+    element.tabIndex >= 0 && !element.matches(':disabled') &&
+    !element.closest('[hidden], [inert]') && getComputedStyle(element).visibility === 'visible'
+  ))
+}
+
+function onTriggerTab(event: KeyboardEvent) {
+  if (!show.value || props.trigger !== 'hover' || event.shiftKey || !(event.target instanceof HTMLElement)) return
+  const first = tooltipTabStops()[0]
+  if (!first) return
+  tabOrigin = event.target
+  event.preventDefault()
+  first.focus()
+}
+
+function onTooltipTab(event: KeyboardEvent) {
+  if (!tabOrigin?.isConnected) return
+  const stops = tooltipTabStops()
+  if (event.target !== (event.shiftKey ? stops[0] : stops.at(-1))) return
+  // The tooltip lives at the end of body. Resume normal tab order at its trigger.
+  if (event.shiftKey) event.preventDefault()
+  tabOrigin.focus({ preventScroll: true })
 }
 
 function onClick(event: MouseEvent) {
@@ -150,8 +188,9 @@ onBeforeUnmount(() => {
     class="group relative ml-1 inline-flex items-center align-middle"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
-    @focusin="onEnter"
+    @focusin="onFocusIn"
     @focusout="onFocusOut"
+    @keydown.tab="onTriggerTab"
     @click="onClick"
   >
     <!-- Trigger Icon -->
@@ -187,6 +226,7 @@ onBeforeUnmount(() => {
         @mouseenter="onTooltipEnter"
         @mouseleave="onTooltipLeave"
         @focusout="onFocusOut"
+        @keydown.tab="onTooltipTab"
       >
         <button
           v-if="props.trigger === 'click'"

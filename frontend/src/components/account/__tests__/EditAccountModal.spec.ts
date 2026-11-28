@@ -405,6 +405,23 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
+  it('keeps a model filter prepared by bulk edit when saving an inactive passthrough account', async () => {
+    const account = buildAccount()
+    account.extra = { openai_passthrough_model_filter: true }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+
+    expect(wrapper.find('[data-testid="edit-openai-passthrough-model-filter"]').exists()).toBe(false)
+    await wrapper.get('textarea').setValue('Updated notes')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    expect(payload.notes).toBe('Updated notes')
+    expect(payload.extra).toHaveProperty('openai_passthrough_model_filter', true)
+    expect(payload.extra).not.toHaveProperty('openai_passthrough')
+    wrapper.unmount()
+  })
+
   it('passes existing non-identity mappings to the whitelist selector and preserves them on save', async () => {
     const account = buildAccount()
     account.credentials.model_mapping = { 'gpt-5.2': 'gpt-5.2', 'gpt-latest': 'deepseek-chat' }

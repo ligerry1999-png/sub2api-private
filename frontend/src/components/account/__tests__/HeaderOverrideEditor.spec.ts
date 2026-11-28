@@ -71,6 +71,20 @@ describe('HeaderOverrideEditor', () => {
     wrapper.unmount()
   })
 
+  it('keeps a focused blank name when the suggested header name is already used', async () => {
+    const { wrapper, rows } = mountEditor([
+      { name: 'X-Gateway-User-Id', value: 'fixed' },
+      { name: '', value: '' }
+    ])
+    wrapper.findAll<HTMLInputElement>('[data-testid="header-override-value"]')[1].element.focus()
+    await wrapper.get('[data-testid="header-override-variable-user_id"]').trigger('click')
+    expect(rows.value).toEqual([
+      { name: 'X-Gateway-User-Id', value: 'fixed' },
+      { name: '', value: '{{user_id}}' }
+    ])
+    wrapper.unmount()
+  })
+
   it('shows a preview for valid variables and an inline error for unknown ones', async () => {
     const { wrapper } = mountEditor([
       { name: 'x-user', value: 'id-{{user_id}}' },

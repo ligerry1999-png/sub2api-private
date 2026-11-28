@@ -6291,14 +6291,18 @@ const handleSubmit = async () => {
       delete newExtra.openai_ws_enabled
       if (openaiPassthroughEnabled.value) {
         newExtra.openai_passthrough = true
+        if (openaiPassthroughModelFilterEnabled.value) {
+          newExtra.openai_passthrough_model_filter = true
+        } else {
+          delete newExtra.openai_passthrough_model_filter
+        }
       } else {
+        // A bulk edit may prepare the filter before enabling passthrough.
+        if (currentExtra.openai_passthrough === true || currentExtra.openai_oauth_passthrough === true) {
+          delete newExtra.openai_passthrough_model_filter
+        }
         delete newExtra.openai_passthrough
         delete newExtra.openai_oauth_passthrough
-      }
-      if (openaiPassthroughEnabled.value && openaiPassthroughModelFilterEnabled.value) {
-        newExtra.openai_passthrough_model_filter = true
-      } else {
-        delete newExtra.openai_passthrough_model_filter
       }
       // 缺省即保留 namespace，不写空值，避免 extra 里堆积默认项
       if (props.account.type === 'oauth' && openaiFlattenNamespacesEnabled.value) {

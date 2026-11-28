@@ -753,6 +753,47 @@ describe('AccountUsageCell', () => {
     expect(wrapper.find('.usage-bar').text()).toContain('|0|2026-11-14T21:22:49Z')
   })
 
+  it('shows current Antigravity verification and reauthorization actions after a cached success', async () => {
+    const quota = {
+      antigravity_quota_groups: [
+        { key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization: 32 }] }
+      ]
+    }
+    const validationURL = 'https://accounts.google.com/verification'
+    getUsage.mockResolvedValueOnce(quota).mockResolvedValueOnce({
+      error_code: 'forbidden',
+      is_forbidden: true,
+      forbidden_type: 'validation',
+      validation_url: validationURL
+    }).mockResolvedValueOnce({
+      error: 'Token expired',
+      error_code: 'unauthenticated',
+      needs_reauth: true
+    }).mockResolvedValueOnce(quota)
+
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 1007 }) },
+      global: { stubs: { AccountQuotaInfo: true } }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('32%')
+    const query = wrapper.get('[data-testid="antigravity-active-query"]')
+
+    await query.trigger('click')
+    await flushPromises()
+    expect(wrapper.get(`a[href="${validationURL}"]`).text()).toBe('admin.accounts.openVerification')
+
+    await query.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.needsReauth')
+    expect(wrapper.find(`a[href="${validationURL}"]`).exists()).toBe(false)
+
+    await query.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('32%')
+    expect(wrapper.text()).not.toContain('admin.accounts.needsReauth')
+  })
+
   it('Antigravity 会显示 AI Credits 余额信息', async () => {
     getUsage.mockResolvedValue({
       ai_credits: [

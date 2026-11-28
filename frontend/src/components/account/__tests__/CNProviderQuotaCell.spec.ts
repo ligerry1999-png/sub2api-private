@@ -201,6 +201,22 @@ describe('CNProviderQuotaCell', () => {
     expect(button.attributes('disabled')).toBeUndefined()
   })
 
+  it('reports a failed manual query while keeping a newer snapshot', async () => {
+    let finish!: (result: { success: boolean; error: string }) => void
+    queryQuota.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(CNProviderQuotaCell, { props: { account } })
+    const button = wrapper.get('[data-test="cn-provider-quota-probe"]')
+    await button.trigger('click')
+    await wrapper.setProps({ account: {
+      ...account, extra: { ...account.extra, zhipu_5h_used_percent: 66 }
+    } })
+    finish({ success: false, error: 'Upstream quota query failed' })
+    await flushPromises()
+    expect(wrapper.findAllComponents(UsageProgressBar).map(bar => bar.props('utilization'))).toEqual([66, 27])
+    expect(wrapper.get('[title="Upstream quota query failed"]').text()).toBe('Upstream quota query failed')
+    expect(button.attributes('disabled')).toBeUndefined()
+  })
+
   it('keeps the new account snapshot when the previous account probe finishes late', async () => {
     let resolveProbe!: (value: unknown) => void
     queryQuota.mockReturnValue(new Promise(resolve => { resolveProbe = resolve }))

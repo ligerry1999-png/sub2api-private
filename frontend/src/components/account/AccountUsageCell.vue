@@ -1711,6 +1711,11 @@ const loadActiveUsage = async () => {
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
     if (isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value) {
+      if (props.account.platform === 'antigravity' && (result.is_forbidden || result.needs_reauth)) {
+        activeQueryError.value = null
+        usageInfo.value = result
+        return
+      }
       if (result.error || result.error_code) {
         activeQueryError.value = t('common.error')
         usageInfo.value ??= result

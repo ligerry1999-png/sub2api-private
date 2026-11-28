@@ -78,6 +78,20 @@ describe('PricingEntryCard default price auto-fill', () => {
     expect(emittedEntries(wrapper).at(-1)).toMatchObject({ input_price: 3, cache_write_12h_price: 4 })
   })
 
+  it('lets administrators clear a saved OpenAI default one-hour cache write price', async () => {
+    const wrapper = shallowMount(PricingEntryCard, {
+      props: {
+        entry: { ...createEntry(['gpt-6.2-sol']), cache_write_1h_price: 4, cache_write_12h_price: 6 },
+        platform: 'openai'
+      }
+    })
+    const label = wrapper.findAll('label').find(label => label.text() === 'admin.channels.form.cacheWrite1hPrice')
+    const input = wrapper.findAll('input').find(input => input.element.parentElement === label?.element.parentElement)
+    expect(input?.element.value).toBe('4')
+    await input?.setValue('')
+    expect(emittedEntries(wrapper).at(-1)).toMatchObject({ cache_write_1h_price: null, cache_write_12h_price: 6 })
+  })
+
   it('does not overwrite prices when appending a model to an entry that already has one', async () => {
     const entry = createEntry(['claude-opus-4-7'])
     const wrapper = addModels(entry, ['claude-opus-4-7', 'claude-opus-4-8'])

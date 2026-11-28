@@ -277,13 +277,13 @@ const rememberValueInput = (row: HeaderOverrideRow, event: FocusEvent) => {
 
 const insertVariable = async (variable: HeaderOverrideVariable) => {
   const token = headerOverrideVariableToken(variable)
+  const suggested = HEADER_OVERRIDE_VARIABLE_SUGGESTED_NAMES[variable]
+  const existing = props.rows.find((item) => item.name.trim().toLowerCase() === suggested)
   const row = focusedValueRow
   const input = focusedValueInput
   if (!row || !input || document.activeElement !== input || !props.rows.includes(row)) {
     // 没有正在编辑的值输入框：新增一行，带上建议的请求头名。
     // 建议名已被占用时：同值视为已添加（连点不产生重名行），否则留空名称由管理员自行命名。
-    const suggested = HEADER_OVERRIDE_VARIABLE_SUGGESTED_NAMES[variable]
-    const existing = props.rows.find((item) => item.name.trim().toLowerCase() === suggested)
     if (existing?.value.trim() === token) return
     emit('update:rows', [...props.rows, { name: existing ? '' : suggested, value: token }])
     return
@@ -292,7 +292,7 @@ const insertVariable = async (variable: HeaderOverrideVariable) => {
   const start = Math.min(input.selectionStart ?? current.length, current.length)
   const end = Math.min(input.selectionEnd ?? current.length, current.length)
   row.value = current.slice(0, start) + token + current.slice(end)
-  if (!row.name.trim()) row.name = HEADER_OVERRIDE_VARIABLE_SUGGESTED_NAMES[variable]
+  if (!row.name.trim() && !existing) row.name = suggested
   const caret = start + token.length
   await nextTick()
   if (input.isConnected) input.setSelectionRange(caret, caret)

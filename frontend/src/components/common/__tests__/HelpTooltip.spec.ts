@@ -70,7 +70,7 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).toBe('none')
   })
 
-  it('allows focus to move from the trigger into the tooltip and dismisses on focus outside', async () => {
+  it('bridges Tab and Shift+Tab between the trigger and tooltip links', async () => {
     const wrapper = mount(HelpTooltip, {
       attachTo: document.body,
       slots: { trigger: '<button type="button">Help</button>', default: '<a href="#details">Details</a>' }
@@ -82,14 +82,35 @@ describe('HelpTooltip', () => {
     await nextTick()
     expect(tooltip.style.display).not.toBe('none')
 
-    link.focus()
+    await wrapper.get('button').trigger('keydown', { key: 'Tab' })
     await nextTick()
     expect(document.activeElement).toBe(link)
     expect(tooltip.style.display).not.toBe('none')
 
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+
+    await wrapper.get('button').trigger('keydown', { key: 'Tab' })
     link.blur()
     await nextTick()
     expect(tooltip.style.display).toBe('none')
+  })
+
+  it('keeps the tooltip visible when focus leaves a hovered trigger', async () => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      slots: { trigger: '<button type="button">Help</button>', default: 'Details' }
+    })
+    const trigger = wrapper.get<HTMLButtonElement>('button')
+    trigger.element.focus()
+    await wrapper.get('.group').trigger('mouseenter')
+    trigger.element.blur()
+    await nextTick()
+    expect(getTooltipElement().style.display).not.toBe('none')
+
+    await wrapper.get('.group').trigger('mouseleave')
+    expect(getTooltipElement().style.display).toBe('none')
   })
 
   it('does not include the hover bridge when fitting the tooltip above its trigger', async () => {

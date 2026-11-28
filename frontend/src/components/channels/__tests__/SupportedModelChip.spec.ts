@@ -106,4 +106,40 @@ describe('SupportedModelChip', () => {
     expect(document.body.textContent).toContain('$20 / $75')
     wrapper.unmount()
   })
+
+  it('shows the generic OpenAI cache write price when no separate 12-hour price is configured', async () => {
+    const wrapper = mount(SupportedModelChip, {
+      attachTo: document.body,
+      props: {
+        model: {
+          name: 'gpt-test',
+          platform: 'openai',
+          pricing: {
+            billing_mode: 'token',
+            input_price: null,
+            output_price: null,
+            cache_write_price: 4e-6,
+            cache_read_price: null,
+            image_input_price: null,
+            image_output_price: null,
+            per_request_price: null,
+            intervals: []
+          }
+        }
+      }
+    })
+    try {
+      await wrapper.get('[tabindex="0"]').trigger('mouseenter')
+      const tooltip = document.body.querySelector('[role="tooltip"]')
+      expect(tooltip?.textContent).toContain('availableChannels.pricing.cacheWritePrice')
+      expect(tooltip?.textContent).not.toContain('availableChannels.pricing.cacheWrite30mPrice')
+
+      const model = wrapper.props('model')
+      await wrapper.setProps({ model: { ...model, pricing: { ...model.pricing!, cache_write_12h_price: 0 } } })
+      expect(tooltip?.textContent).toContain('availableChannels.pricing.cacheWrite30mPrice')
+      expect(tooltip?.textContent).toContain('availableChannels.pricing.cacheWrite12hPrice')
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

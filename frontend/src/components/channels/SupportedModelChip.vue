@@ -79,7 +79,7 @@
                 :scale="perMillionScale"
               />
               <PricingRow
-                :label="t(prefixKey(effectivePlatform === 'openai' ? 'cacheWrite30mPrice' : 'cacheWrite5mPrice'))"
+                :label="t(prefixKey(cacheWritePriceKey))"
                 :value="model.pricing.cache_write_price"
                 :unit="t(prefixKey('unitPerMillion'))"
                 :scale="perMillionScale"
@@ -219,6 +219,10 @@ const props = withDefaults(
 )
 
 const effectivePlatform = computed<string>(() => props.model.platform || props.platformHint || '')
+const cacheWritePriceKey = computed(() => {
+  if (effectivePlatform.value !== 'openai') return 'cacheWrite5mPrice'
+  return props.model.pricing?.cache_write_12h_price == null ? 'cacheWritePrice' : 'cacheWrite30mPrice'
+})
 
 const { t } = useI18n()
 

@@ -194,14 +194,13 @@ const handleProbe = async () => {
   try {
     const result = await adminAPI.cnProviders.queryQuota(accountID)
     if (generation !== probeGeneration) return
+    if (!result.success) {
+      error.value = result.error || t('common.error')
+      return
+    }
     if (snapshotGeneration !== observedSnapshot &&
       (!result.fetched_at || snapshotUpdatedAt.value > result.fetched_at * 1000)) return
-    // 失败时保留已渲染的快照条形图（仅显示错误行），成功才覆盖。
-    if (result.success) {
-      probeData.value = result
-    } else {
-      error.value = result.error || t('common.error')
-    }
+    probeData.value = result
   } catch (e) {
     if (generation === probeGeneration) error.value = extractErrorMessage(e)
   } finally {
