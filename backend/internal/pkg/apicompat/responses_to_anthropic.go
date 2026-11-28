@@ -66,7 +66,10 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Input: anthropicToolUseInput(item.Type, item.Name, item.Input),
 			})
 		case "tool_search_call":
-			if item.Execution != "server" {
+			if item.Execution == "server" {
+				continue
+			}
+			if resp.Status != "incomplete" || (item.Status == "completed" && item.Arguments != "") {
 				blocks = append(blocks, toolSearchCallToolUse(item))
 			}
 		case "web_search_call":

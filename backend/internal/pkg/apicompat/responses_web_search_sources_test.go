@@ -221,6 +221,7 @@ func TestBufferedResponses_WebSearchDoneSuppliesMissingTerminalSources(t *testin
 	for _, output := range [][]ResponsesOutput{
 		nil,
 		{{Type: "web_search_call", ID: search.ID, Status: "completed"}},
+		{decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q1"}}`)},
 	} {
 		acc := NewBufferedResponseAccumulator()
 		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &search})
@@ -229,5 +230,18 @@ func TestBufferedResponses_WebSearchDoneSuppliesMissingTerminalSources(t *testin
 		require.Len(t, terminal.Output, 1)
 		results := webSearchResultContents(ResponsesToAnthropic(terminal, "test").Content)
 		require.JSONEq(t, webSearchSourcesWantWS1, results["srvtoolu_ws_1"])
+	}
+}
+
+func TestBufferedResponses_WebSearchTerminalActionFieldsTakePrecedence(t *testing.T) {
+	search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
+	acc := NewBufferedResponseAccumulator()
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &search})
+
+	for _, fields := range []string{`"type":"search","sources":[]`, `"type":"search","sources":null`, `"type":"open_page"`} {
+		item := decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{`+fields+`}}`)
+		terminal := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{item}}
+		acc.SupplementResponseOutput(terminal)
+		require.Equal(t, item.Action, terminal.Output[0].Action)
 	}
 }

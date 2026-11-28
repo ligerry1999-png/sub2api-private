@@ -364,4 +364,11 @@ func TestResponsesEventToAnthropic_IncompleteTerminalRetainsCompletedClientToolS
 	require.Equal(t, "call_search", events[0].ContentBlock.ID)
 	require.JSONEq(t, `{"query":"docs"}`, events[1].Delta.PartialJSON)
 	require.Equal(t, "max_tokens", events[3].Delta.StopReason)
+
+	buffered := ResponsesToAnthropic(event.Response, "gpt-test")
+	require.Len(t, buffered.Content, 1)
+	require.Equal(t, "tool_use", buffered.Content[0].Type)
+	require.Equal(t, "call_search", buffered.Content[0].ID)
+	require.JSONEq(t, `{"query":"docs"}`, string(buffered.Content[0].Input))
+	require.Equal(t, "max_tokens", AnthropicStopReasonString(buffered.StopReason))
 }

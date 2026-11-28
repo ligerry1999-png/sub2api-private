@@ -163,10 +163,38 @@ func TestStream_NewUnindexedCallDoesNotOverwriteIndexedCallAwaitingID(t *testing
 }
 
 func TestStream_AnonymousDeltaUsesImplicitZeroInIndexedStream(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		fragment string
+	}{
+		{"anonymous", `{"function":{"arguments":"1}"}}`},
+		{"matching name", `{"function":{"name":"read","arguments":"1}"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := NewChatCompletionsToResponsesStreamState("some-model")
+			events := feedChatChunks(t, state, []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[` + test.fragment + `]}}]}`,
+			})
+			require.NoError(t, state.ValidateToolCallArguments())
+			events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+			output := requireChatStreamOutputOrder(t, events)
+			require.Len(t, output, 2)
+			require.Equal(t, "call_a", output[0].CallID)
+			require.JSONEq(t, `{"key":1}`, output[0].Arguments)
+			require.Equal(t, "call_b", output[1].CallID)
+			require.JSONEq(t, `{}`, output[1].Arguments)
+		})
+	}
+}
+
+func TestStream_ImplicitZeroAfterUnindexedCallReceivesExplicitIndex(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{
-		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
-		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
 		`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"1}"}}]}}]}`,
 	})
 	require.NoError(t, state.ValidateToolCallArguments())
@@ -174,9 +202,9 @@ func TestStream_AnonymousDeltaUsesImplicitZeroInIndexedStream(t *testing.T) {
 	output := requireChatStreamOutputOrder(t, events)
 	require.Len(t, output, 2)
 	require.Equal(t, "call_a", output[0].CallID)
-	require.JSONEq(t, `{"key":1}`, output[0].Arguments)
+	require.JSONEq(t, `{}`, output[0].Arguments)
 	require.Equal(t, "call_b", output[1].CallID)
-	require.JSONEq(t, `{}`, output[1].Arguments)
+	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
 }
 
 func TestStream_IndexedContinuationFindsPreviouslyUnindexedToolCall(t *testing.T) {

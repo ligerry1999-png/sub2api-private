@@ -808,9 +808,22 @@ func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesR
 		if item.Status == "" {
 			item.Status = call.item.Status
 		}
+		bufferedAction := call.item.Action
 		if item.Action == nil {
-			item.Action = call.item.Action
+			item.Action = bufferedAction
+			continue
 		}
+		if bufferedAction == nil || item.Action.Type == "" || item.Action.Type != bufferedAction.Type {
+			continue
+		}
+		action := *item.Action
+		if len(action.Sources) == 0 {
+			action.Sources = bufferedAction.Sources
+		}
+		if len(action.URL) == 0 {
+			action.URL = bufferedAction.URL
+		}
+		item.Action = &action
 	}
 }
 

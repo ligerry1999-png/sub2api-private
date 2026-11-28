@@ -1784,10 +1784,14 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		last := state.lastToolCallSlot
 		if state.hasUnindexedToolCall {
 			last = state.lastUnindexedToolCall
-		} else if toolCall.ID == "" && toolCall.Function.Name == "" {
+		} else if toolCall.ID == "" {
 			// Keep the implicit index zero used by legacy indexed streams.
 			if slot, exists := state.toolCallSlotsByIndex[0]; exists {
-				return slot
+				name := toolCall.Function.Name
+				zeroName := state.ToolCalls[slot].Function.Name
+				if name == "" || zeroName == "" || name == zeroName {
+					return slot
+				}
 			}
 		}
 		if previous := state.ToolCalls[last]; previous != nil {
@@ -1870,10 +1874,6 @@ func ChatCompletionsChunkToResponsesEvents(
 		for _, toolCall := range choice.Delta.ToolCalls {
 			idx := chatToolCallSlot(state, toolCall)
 			state.lastToolCallSlot = idx
-			if toolCall.Index == nil {
-				state.lastUnindexedToolCall = idx
-				state.hasUnindexedToolCall = true
-			}
 			stored, ok := state.ToolCalls[idx]
 			if !ok {
 				// A tool call closes any open reasoning item first.
@@ -1903,6 +1903,12 @@ func ChatCompletionsChunkToResponsesEvents(
 				if stored.Index == nil && toolCall.Index != nil {
 					stored.Index = toolCall.Index
 				}
+			}
+			if stored.Index == nil {
+				state.lastUnindexedToolCall = idx
+				state.hasUnindexedToolCall = true
+			} else if state.hasUnindexedToolCall && state.lastUnindexedToolCall == idx {
+				state.hasUnindexedToolCall = false
 			}
 			if toolCall.ID != "" {
 				state.toolCallHasUpstreamID[idx] = true

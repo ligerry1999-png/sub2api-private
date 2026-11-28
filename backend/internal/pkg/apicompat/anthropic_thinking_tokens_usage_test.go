@@ -65,23 +65,25 @@ func TestAnthropicThinkingTokensBecomeReasoningTokens(t *testing.T) {
 func TestAnthropicStreamThinkingTokensUseLatestReportedValue(t *testing.T) {
 	for _, test := range []struct {
 		name  string
-		delta string
+		usage string
+		total int
 		want  int
 	}{
-		{"delta reports thinking", `,"output_tokens_details":{"thinking_tokens":40}`, 40},
-		{"delta reports zero", `,"output_tokens_details":{"thinking_tokens":0}`, 0},
-		{"delta omits details", ``, 25},
-		{"delta omits the count within details", `,"output_tokens_details":{}`, 25},
+		{"delta reports thinking", `{"output_tokens":120,"output_tokens_details":{"thinking_tokens":40}}`, 120, 40},
+		{"delta reports zero", `{"output_tokens":120,"output_tokens_details":{"thinking_tokens":0}}`, 120, 0},
+		{"delta omits details", `{"output_tokens":120}`, 120, 25},
+		{"delta omits the count within details", `{"output_tokens":120,"output_tokens_details":{}}`, 120, 25},
+		{"delta only reports cache usage", `{"cache_read_input_tokens":4}`, 50, 25},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := NewAnthropicEventToResponsesState()
 			var completed *ResponsesUsage
 			for _, payload := range []string{
-				`{"type":"message_start","message":{"id":"msg_s","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5","usage":{"input_tokens":12,"output_tokens":1,"output_tokens_details":{"thinking_tokens":25}}}}`,
+				`{"type":"message_start","message":{"id":"msg_s","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4-5","usage":{"input_tokens":12,"output_tokens":50,"output_tokens_details":{"thinking_tokens":25}}}}`,
 				`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
 				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
 				`{"type":"content_block_stop","index":0}`,
-				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":120` + test.delta + `}}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":` + test.usage + `}`,
 				`{"type":"message_stop"}`,
 			} {
 				var event AnthropicStreamEvent
@@ -93,7 +95,7 @@ func TestAnthropicStreamThinkingTokensUseLatestReportedValue(t *testing.T) {
 				}
 			}
 			require.NotNil(t, completed)
-			require.Equal(t, 120, completed.OutputTokens)
+			require.Equal(t, test.total, completed.OutputTokens)
 			if test.want == 0 {
 				require.Nil(t, completed.OutputTokensDetails)
 				return
