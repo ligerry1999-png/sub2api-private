@@ -88,11 +88,11 @@ func (s *stickyWritebackCache) SetSessionAccountID(ctx context.Context, groupID 
 	return nil
 }
 
-func (s *stickyWritebackCache) ReserveSessionAccountID(ctx context.Context, _ int64, _ string, accountID int64, _ time.Duration) (string, error) {
+func (s *stickyWritebackCache) ReserveSessionAccountID(ctx context.Context, _ int64, _ string, accountID int64, _ time.Duration, createIfMissing bool) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if s.accountID != 0 {
+	if s.accountID != 0 || !createIfMissing {
 		return "", nil
 	}
 	s.accountID = accountID

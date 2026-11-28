@@ -574,7 +574,7 @@ type GatewayStickySessionCompareCache interface {
 }
 
 type gatewayStickySessionReservationCache interface {
-	ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (string, error)
+	ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration, createIfMissing bool) (string, error)
 	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error)
 }
 
@@ -1090,12 +1090,12 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 
 // ReserveStickySessionForForward advertises a missing affinity binding after
 // admission and returns the revision allowed to remove it if forwarding fails.
-func (s *GatewayService) ReserveStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (string, error) {
+func (s *GatewayService) ReserveStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64, createIfMissing bool) (string, error) {
 	cache, ok := s.cache.(gatewayStickySessionReservationCache)
 	if !ok || sessionHash == "" || accountID <= 0 {
 		return "", nil
 	}
-	return cache.ReserveSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
+	return cache.ReserveSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL, createIfMissing)
 }
 
 func (s *GatewayService) ReleaseStickySessionReservation(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) error {

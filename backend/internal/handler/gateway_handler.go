@@ -923,8 +923,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			var stickyReservation string
 			if selection.ProfitGateActive() && sessionKey != "" {
 				bindCtx := requestCtx
-				reserve := func() {
-					revision, err := h.gatewayService.ReserveStickySessionForForward(bindCtx, selection.StickyGroupID, sessionKey, account.ID)
+				reserve := func(createIfMissing bool) {
+					if stickyReservation != "" {
+						return
+					}
+					revision, err := h.gatewayService.ReserveStickySessionForForward(bindCtx, selection.StickyGroupID, sessionKey, account.ID, createIfMissing)
 					if err != nil {
 						reqLog.Warn("gateway.reserve_forward_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 					}
@@ -933,9 +936,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 				}
 				if reqStream {
-					requestCtx = service.WithGatewayStreamAccepted(requestCtx, reserve)
+					// Join a live reservation before dispatch, while a new
+					// stream binding still waits for upstream acceptance.
+					reserve(false)
+					requestCtx = service.WithGatewayStreamAccepted(requestCtx, func() { reserve(true) })
 				} else {
-					reserve()
+					reserve(true)
 				}
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover

@@ -152,7 +152,7 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, cache.DeleteSessionAccountID(ctx, groupID, session))
-			revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, accountID, ttl)
+			revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, accountID, ttl, true)
 			require.NoError(t, err)
 			require.NotEmpty(t, revision)
 			renew(t)
@@ -166,7 +166,7 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 	}
 }
 
-func TestGatewayCacheReservedStickyBindingBelongsToOneAttempt(t *testing.T) {
+func TestGatewayCacheReservedStickyBindingWaitsForOtherAttempts(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -176,27 +176,62 @@ func TestGatewayCacheReservedStickyBindingBelongsToOneAttempt(t *testing.T) {
 	const session = "provisional-stream"
 	const ttl = time.Minute
 
-	revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl)
-	require.NoError(t, err)
-	require.NotEmpty(t, revision)
-	account, err := cache.GetSessionAccountID(ctx, groupID, session)
-	require.NoError(t, err)
-	require.Equal(t, firstAccount, account)
-	reused, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl)
-	require.NoError(t, err)
-	require.Empty(t, reused)
-	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, 2*ttl))
-	require.Equal(t, ttl, mr.TTL(buildSessionKey(groupID, session)))
-	require.Equal(t, ttl, mr.TTL(sessionRevisionKey(buildSessionKey(groupID, session))))
-	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, firstAccount, revision)
-	require.NoError(t, err)
-	require.True(t, deleted)
-	bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, secondAccount, ttl)
-	require.NoError(t, err)
-	require.True(t, bound)
-	reused, err = cache.ReserveSessionAccountID(ctx, groupID, session, secondAccount, ttl)
-	require.NoError(t, err)
-	require.Empty(t, reused)
+	for _, test := range []struct {
+		name             string
+		secondSucceeds   bool
+		secondUsesCompat bool
+	}{
+		{name: "both forwards fail"},
+		{name: "second forward confirms", secondSucceeds: true},
+		{name: "in-flight compat request confirms", secondSucceeds: true, secondUsesCompat: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, cache.DeleteSessionAccountID(ctx, groupID, session))
+			unaccepted, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl, false)
+			require.NoError(t, err)
+			require.Empty(t, unaccepted)
+			first, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl, true)
+			require.NoError(t, err)
+			require.NotEmpty(t, first)
+
+			var second string
+			if test.secondUsesCompat {
+				second, err = cache.MarkSessionBindingRevision(ctx, groupID, session, firstAccount, ttl)
+			} else {
+				second, err = cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl, false)
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, second)
+			require.NotEqual(t, first, second)
+			require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, 2*ttl))
+			require.Equal(t, ttl, mr.TTL(buildSessionKey(groupID, session)))
+			require.Equal(t, ttl, mr.TTL(sessionRevisionKey(buildSessionKey(groupID, session))))
+
+			deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, firstAccount, first)
+			require.NoError(t, err)
+			require.False(t, deleted)
+			competing, err := cache.ReserveSessionAccountID(ctx, groupID, session, secondAccount, ttl, true)
+			require.NoError(t, err)
+			require.Empty(t, competing)
+			account, err := cache.GetSessionAccountID(ctx, groupID, session)
+			require.NoError(t, err)
+			require.Equal(t, firstAccount, account)
+
+			if test.secondUsesCompat {
+				require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, firstAccount, second, ttl))
+			} else if test.secondSucceeds {
+				bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, firstAccount, ttl)
+				require.NoError(t, err)
+				require.True(t, bound)
+			}
+			deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, firstAccount, second)
+			require.NoError(t, err)
+			require.Equal(t, !test.secondSucceeds, deleted)
+			bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, secondAccount, ttl)
+			require.NoError(t, err)
+			require.Equal(t, !test.secondSucceeds, bound)
+		})
+	}
 }
 
 func TestGatewayCacheCompatibilityAttemptUsesRenewedBindingTTL(t *testing.T) {

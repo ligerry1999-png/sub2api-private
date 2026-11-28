@@ -175,7 +175,9 @@ local activeAttempt = redis.call('HDEL', KEYS[2], ARGV[2])
 if activeAttempt ~= 0 and ARGV[3] == '1' then
   redis.call('HSET', KEYS[2], 'cleanup_requested', 1)
 end
-if redis.call('HLEN', KEYS[2]) == 1 and redis.call('HEXISTS', KEYS[2], 'cleanup_requested') == 1 then
+local cleanup_requested = redis.call('HEXISTS', KEYS[2], 'cleanup_requested')
+if redis.call('HLEN', KEYS[2]) == cleanup_requested and
+    (cleanup_requested == 1 or redis.call('EXISTS', KEYS[3]) == 1) then
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
   return 1
 end
@@ -213,36 +215,41 @@ func (c *gatewayCache) ConfirmSessionBindingAttempt(ctx context.Context, groupID
 		strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Err()
 }
 
-var compareAndDeleteStickySessionScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('GET', KEYS[2]) == ARGV[2] then
-  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
-  return 1
-end
-return 0
-`)
-
 func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error) {
-	key := buildSessionKey(groupID, sessionHash)
-	deleted, err := compareAndDeleteStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
-	return deleted == 1, err
+	return c.FinishSessionBindingAttempt(ctx, groupID, sessionHash, accountID, revision, false)
 }
 
-// A forward attempt can advertise a missing binding immediately.
-// A later failure may remove it only while this attempt's revision still owns it.
+// Every forwarding attempt sharing provisional affinity has its own marker.
+// A completed attempt cannot remove a binding other attempts still use.
 var reserveStickySessionScript = redis.NewScript(`
-if redis.call('EXISTS', KEYS[1]) ~= 0 then
+local current = redis.call('GET', KEYS[1])
+if current == false then
+  if ARGV[4] ~= '1' then
+    return 0
+  end
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
+  redis.call('DEL', KEYS[2])
+elseif current ~= ARGV[1] or redis.call('EXISTS', KEYS[3]) == 0 then
   return 0
+else
+  redis.call('PEXPIRE', KEYS[1], ARGV[3])
 end
-redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
-redis.call('DEL', KEYS[3])
+redis.call('SET', KEYS[3], '1', 'PX', ARGV[3])
+` + stickyAttemptClock + pruneExpiredStickyAttempts + `
+redis.call('HSET', KEYS[2], ARGV[2], now + tonumber(ARGV[3]))
+redis.call('PEXPIRE', KEYS[2], ARGV[3])
 return 1
 `)
 
-func (c *gatewayCache) ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (string, error) {
+func (c *gatewayCache) ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration, createIfMissing bool) (string, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	revision := uuid.NewString()
-	marked, err := reserveStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Int()
+	createFlag := 0
+	if createIfMissing {
+		createFlag = 1
+	}
+	marked, err := reserveStickySessionScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key), sessionRevisionKey(key)},
+		strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds(), createFlag).Int()
 	if err != nil || marked != 1 {
 		return "", err
 	}
