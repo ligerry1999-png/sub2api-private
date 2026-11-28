@@ -578,6 +578,8 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 		{"reasoning_text, second empty", rawDeltas, "[]", "[" + raw("first ") + "," + raw("") + "]", "first second"},
 		{"reasoning_text, both empty", rawDeltas, "[]", "[" + raw("") + "," + raw("") + "]", "first second"},
 		{"reasoning_text, both with text, the done item wins", rawDeltas, "[]", "[" + raw("one ") + "," + raw("two") + "]", "one two"},
+		{"both completed, only raw streamed", rawDeltas[:1], "[" + summary("summary") + "]", "[" + raw("full reasoning ") + "]", "full reasoning summary"},
+		{"both completed, only summary streamed", summaryDeltas[:1], "[" + summary("full summary ") + "]", "[" + raw("reasoning") + "]", "full summary reasoning"},
 	}
 	for _, entry := range bufferedPartsEntries {
 		for _, tc := range cases {

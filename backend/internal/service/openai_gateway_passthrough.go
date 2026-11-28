@@ -862,6 +862,9 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 		return true
 	}
 	if code == "thinking_signature_invalid" {
+		if upstreamMsg == "" {
+			upstreamMsg = extractUpstreamErrorMessage(body)
+		}
 		lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))

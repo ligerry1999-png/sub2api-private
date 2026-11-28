@@ -350,7 +350,7 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 			case "supports_search_tool", "use_responses_lite":
 				fallback = json.RawMessage("false")
 			case "service_tiers":
-				fallback = json.RawMessage("[]")
+				fallback = intersectCodexServiceTiers(candidates)
 			}
 			result.CodexToolCapabilities[field] = fallback
 		}
@@ -455,6 +455,64 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 		}
 	}
 	return result
+}
+
+// intersectCodexServiceTiers keeps tiers supported by every eligible route.
+// If routes explain billing differently, expose the shared tier without a
+// route-specific price or subscription claim.
+func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) json.RawMessage {
+	tiersByRoute := make([]map[string]json.RawMessage, len(candidates))
+	var first []json.RawMessage
+	for i, candidate := range candidates {
+		var tiers []json.RawMessage
+		if err := json.Unmarshal(candidate.CodexToolCapabilities["service_tiers"], &tiers); err != nil || len(tiers) == 0 {
+			return json.RawMessage("[]")
+		}
+		if i == 0 {
+			first = tiers
+		}
+		tiersByRoute[i] = make(map[string]json.RawMessage, len(tiers))
+		for _, tier := range tiers {
+			if id := strings.TrimSpace(gjson.GetBytes(tier, "id").String()); id != "" {
+				tiersByRoute[i][id] = tier
+			}
+		}
+	}
+
+	shared := make([]json.RawMessage, 0, len(first))
+	for _, raw := range first {
+		var tier configuredCodexServiceTier
+		if json.Unmarshal(raw, &tier) != nil || strings.TrimSpace(tier.ID) == "" {
+			continue
+		}
+		tier.ID = strings.TrimSpace(tier.ID)
+		if _, ok := tiersByRoute[0][tier.ID]; !ok {
+			continue
+		}
+		delete(tiersByRoute[0], tier.ID)
+		present, equal := true, true
+		for _, route := range tiersByRoute[1:] {
+			other, ok := route[tier.ID]
+			if !ok {
+				present = false
+				break
+			}
+			equal = equal && bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(other))
+		}
+		if !present {
+			continue
+		}
+		if !equal {
+			tier.Description = ""
+			raw, _ = json.Marshal(tier)
+		}
+		shared = append(shared, raw)
+	}
+	encoded, err := json.Marshal(shared)
+	if err != nil {
+		return json.RawMessage("[]")
+	}
+	return encoded
 }
 
 func applyUpstreamModelMetadataToCodexDescriptor(

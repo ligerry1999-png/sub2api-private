@@ -81,6 +81,16 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentPreserves
 	require.Empty(t, rec.Header().Values("X-Admin-Debug"))
 }
 
+func TestOpenAIPassthroughKeepsSignatureErrorOnRetryable400(t *testing.T) {
+	account := &Account{Type: AccountTypeAPIKey, Credentials: map[string]any{
+		"pool_mode": true, "pool_mode_retry_status_codes": []any{400},
+	}}
+	require.True(t, account.IsPoolMode())
+	require.True(t, account.IsPoolModeRetryableStatus(http.StatusBadRequest))
+	body := []byte(`{"error":{"message":"The encrypted content could not be verified.","code":"thinking_signature_invalid"}}`)
+	require.False(t, shouldFailoverOpenAIPassthroughResponse(account, http.StatusBadRequest, body))
+}
+
 func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUpstreamHostAndGuardsNon400(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

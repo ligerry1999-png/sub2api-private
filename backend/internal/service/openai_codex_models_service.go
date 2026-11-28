@@ -2529,17 +2529,18 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			continue
 		}
 
-		completeDescriptor := completeAll || isDeepSeekCodexModel(slug)
-		forceOfficialImage := officialOpenAI && isOpenAICodexImageInputModel(slug)
-		if !completeDescriptor && !forceOfficialImage {
-			continue
-		}
-
-		descriptor := newConfiguredCodexModelDescriptor(slug)
 		capabilityModel := slug
 		if account != nil {
 			capabilityModel = account.GetMappedModel(slug)
 		}
+		completeDescriptor := completeAll || isDeepSeekCodexModel(slug)
+		forceOfficialImage := officialOpenAI && isOpenAICodexImageInputModel(slug)
+		declaredImage := accountDeclaresImageInputModel(account, capabilityModel) && accountCodexModelSupportsImageInput(account, capabilityModel)
+		if !completeDescriptor && !forceOfficialImage && !declaredImage {
+			continue
+		}
+
+		descriptor := newConfiguredCodexModelDescriptor(slug)
 		// A subscription descriptor alone cannot establish audio support for an API key.
 		descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, false)
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
@@ -2568,21 +2569,30 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			}
 			modelChanged = merged || modelChanged
 		}
-		if forceOfficialImage {
-			modalities, err := json.Marshal([]string{"text", "image"})
+		if forceOfficialImage || declaredImage {
+			var declared []string
+			_ = json.Unmarshal(model["input_modalities"], &declared)
+			modalities := []string{"text", "image"}
+			if accountCodexModelSupportsAudioInput(account, capabilityModel, normalizeCodexInputModalities(declared)) {
+				modalities = append(modalities, "audio")
+			}
+			encoded, err := json.Marshal(modalities)
 			if err != nil {
 				return nil, fmt.Errorf("encode input modalities for model %q: %w", slug, err)
 			}
-			if !bytes.Equal(bytes.TrimSpace(model["input_modalities"]), modalities) {
-				model["input_modalities"] = modalities
+			if !bytes.Equal(bytes.TrimSpace(model["input_modalities"]), encoded) {
+				model["input_modalities"] = encoded
 				modelChanged = true
 			}
+		}
+		if forceOfficialImage {
 			imageDetailOriginal := json.RawMessage("true")
 			if !bytes.Equal(bytes.TrimSpace(model["supports_image_detail_original"]), imageDetailOriginal) {
 				model["supports_image_detail_original"] = imageDetailOriginal
 				modelChanged = true
 			}
-		} else if account != nil && resolveUpstreamProtocol(account, APIProtocolResponses, capabilityModel, nil) != APIProtocolResponses {
+		}
+		if account != nil && resolveUpstreamProtocol(account, APIProtocolResponses, capabilityModel, nil) != APIProtocolResponses {
 			var modalities []string
 			if json.Unmarshal(model["input_modalities"], &modalities) == nil && slices.Contains(modalities, "audio") {
 				model["input_modalities"], err = json.Marshal(codexAudioInputModalities(modalities, false))

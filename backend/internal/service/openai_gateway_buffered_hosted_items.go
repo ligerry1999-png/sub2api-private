@@ -61,19 +61,20 @@ func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) str
 // two kinds of reasoning text are kept per part, and the reasoning text also in
 // arrival order across its kinds.
 type openAICompatOutputSlot struct {
-	index         int64
-	indexed       bool
-	itemType      string
-	id            string
-	added         *apicompat.ResponsesOutput
-	done          *apicompat.ResponsesOutput
-	reasoning     strings.Builder
-	summaryText   openAICompatPartText
-	reasoningText openAICompatPartText
-	text          openAICompatPartText
-	refusal       openAICompatPartText
-	args          strings.Builder
-	argsDone      string
+	index                       int64
+	indexed                     bool
+	itemType                    string
+	id                          string
+	added                       *apicompat.ResponsesOutput
+	done                        *apicompat.ResponsesOutput
+	reasoning                   strings.Builder
+	reasoningStartedWithSummary bool
+	summaryText                 openAICompatPartText
+	reasoningText               openAICompatPartText
+	text                        openAICompatPartText
+	refusal                     openAICompatPartText
+	args                        strings.Builder
+	argsDone                    string
 }
 
 // openAICompatOutputSlots records the output items of a buffered upstream stream
@@ -115,6 +116,9 @@ func (o *openAICompatOutputSlots) Observe(payload []byte) {
 	case "response.reasoning_summary_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			slot := o.slot(payload, "reasoning", gjson.GetBytes(payload, "item_id").String(), "", false, true)
+			if slot.reasoning.Len() == 0 {
+				slot.reasoningStartedWithSummary = true
+			}
 			_, _ = slot.reasoning.WriteString(delta)
 			slot.summaryText.write(gjson.GetBytes(payload, "summary_index").Int(), delta)
 		}
@@ -337,6 +341,31 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			content = content || (part.Type == "reasoning_text" && part.Text != "")
 		}
 		switch {
+		case summary && content:
+			// Preserve both completed kinds. Compatibility responses render one
+			// combined thinking field, so project the two kinds into Summary.
+			summaries := append([]apicompat.ResponsesSummary(nil), item.Summary...)
+			for i := range summaries {
+				if summaries[i].Type == "summary_text" && summaries[i].Text == "" {
+					summaries[i].Text = s.summaryText.at(int64(i))
+				}
+			}
+			contents := make([]apicompat.ResponsesSummary, 0, len(item.Content))
+			for i, part := range item.Content {
+				if part.Type != "reasoning_text" {
+					continue
+				}
+				text := part.Text
+				if text == "" {
+					text = s.reasoningText.at(int64(i))
+				}
+				contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: text})
+			}
+			if s.reasoningStartedWithSummary {
+				item.Summary = append(summaries, contents...)
+			} else {
+				item.Summary = append(contents, summaries...)
+			}
 		case summary == content || (s.summaryText.any() && s.reasoningText.any()):
 			item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
 			item.Content = nil

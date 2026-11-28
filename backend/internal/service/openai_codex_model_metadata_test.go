@@ -116,9 +116,38 @@ func TestCodexModelListHonorsMappedImageDeclaration(t *testing.T) {
 	raw := []byte(`{"data":[{"id":"vision-alias"}]}`)
 	manifest := convertOpenAIModelListToCodexManifestForAccount(raw, account)
 	require.Equal(t, []any{"text", "image"}, decodeCodexManifestModels(t, manifest)[0]["input_modalities"])
-	completed, err := completeAPIKeyCodexModelsManifestMetadata([]byte(`{"models":[{"slug":"vision-alias"}]}`), true, account)
+	completed, err := completeAPIKeyCodexModelsManifestMetadata([]byte(`{"models":[{"slug":"vision-alias","input_modalities":["text"]}]}`), true, account)
 	require.NoError(t, err)
 	require.Equal(t, []any{"text", "image"}, decodeCodexManifestModels(t, completed)[0]["input_modalities"])
+}
+
+func TestOfficialCodexVisionCatalogKeepsDeclaredAudio(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}}
+	manifest := convertOpenAIModelListToCodexManifestForAccount([]byte(
+		`{"data":[{"id":"gpt-6.2-sol","input_modalities":["text","image","audio"]}]}`), account)
+	completed, err := completeAPIKeyCodexModelsManifestMetadata(manifest, true, account)
+	require.NoError(t, err)
+	require.Equal(t, []any{"text", "image", "audio"}, decodeCodexManifestModels(t, completed)[0]["input_modalities"])
+}
+
+func TestCodexGroupKeepsSharedTierIDsAcrossRouteDescriptions(t *testing.T) {
+	metadata := func(tiers string) UpstreamModelMetadata {
+		return UpstreamModelMetadata{CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(tiers)}}
+	}
+	fast := `{"id":"fast","name":"Fast","description":"Faster responses."}`
+	apiUltra := `{"id":"ultrafast","name":"Ultrafast","description":"Uses a price multiplier."}`
+	proUltra := `{"id":"ultrafast","name":"Ultrafast","description":"Counts against the subscription."}`
+	model := intersectUpstreamModelMetadata("gpt-6.2-sol", []UpstreamModelMetadata{
+		metadata("[" + fast + "," + apiUltra + "]"),
+		metadata("[" + fast + "," + proUltra + "]"),
+	})
+	require.JSONEq(t, "["+fast+`,{"id":"ultrafast","name":"Ultrafast","description":""}]`, string(model.CodexToolCapabilities["service_tiers"]))
+	model = intersectUpstreamModelMetadata("gpt-6.2-sol", []UpstreamModelMetadata{
+		metadata("[" + fast + "]"),
+		metadata("[" + fast + "," + proUltra + "]"),
+	})
+	require.JSONEq(t, "["+fast+"]", string(model.CodexToolCapabilities["service_tiers"]))
 }
 
 func TestCodexCatalogUsesAntigravityCapabilitiesInGeminiMixedGroup(t *testing.T) {
