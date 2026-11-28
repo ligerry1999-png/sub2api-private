@@ -19,9 +19,9 @@ func TestKimiChatDynamicToolsAcrossProtocols(t *testing.T) {
 		"tools":[{"type":"function","function":{"name":"Lookup","parameters":{"type":"object"}}}],
 		"tool_choice":"required",
 		"messages":[
-			{"role":"system","content":"Answer briefly."},
+			{"role":"system","content":"Answer briefly.","tools":null},
 			{"role":"user","content":"Calculate 23 * 47.","tools":[{"type":"function","function":{"name":"IgnoreMe"}}]},
-			{"role":"system","tools":[{"type":"function","function":{"name":"Calculator","parameters":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}}}]}
+			{"role":"system","content":null,"tools":[{"type":"function","function":{"name":"Calculator","parameters":{"type":"object","properties":{"expr":{"type":"string"}},"required":["expr"]}}}]}
 		]
 	}`)
 	for _, protocol := range []string{APIProtocolChatCompletions, APIProtocolResponses, APIProtocolAnthropic} {
@@ -44,6 +44,7 @@ func TestKimiChatDynamicToolsAcrossProtocols(t *testing.T) {
 				require.JSONEq(t, schema, out.Get("tools.1.parameters").Raw)
 				require.Equal(t, "required", out.Get("tool_choice").String())
 				require.Len(t, out.Get("input").Array(), 2)
+				require.Equal(t, "Answer briefly.", out.Get("input.0.content").String())
 			case APIProtocolAnthropic:
 				require.JSONEq(t, `["Lookup","Calculator"]`, out.Get("tools.#.name").Raw)
 				require.JSONEq(t, schema, out.Get("tools.1.input_schema").Raw)

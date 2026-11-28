@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,12 +58,16 @@ func parseChatRequestForBridge(body []byte, platform string, req *apicompat.Chat
 			req.Messages = append(req.Messages, msg.ChatMessage)
 			continue
 		}
-		if msg.Content != nil {
-			return fmt.Errorf("messages[%d]: Kimi system tools cannot be used with content", i)
-		}
 		var tools []apicompat.ChatTool
 		if err := json.Unmarshal(msg.Tools, &tools); err != nil {
 			return fmt.Errorf("messages[%d].tools: %w", i, err)
+		}
+		if len(tools) == 0 {
+			req.Messages = append(req.Messages, msg.ChatMessage)
+			continue
+		}
+		if msg.Content != nil && !bytes.Equal(bytes.TrimSpace(msg.Content), []byte("null")) {
+			return fmt.Errorf("messages[%d]: Kimi system tools cannot be used with content", i)
 		}
 		for j, tool := range tools {
 			if tool.Type != "function" || tool.Function == nil || strings.TrimSpace(tool.Function.Name) == "" {
