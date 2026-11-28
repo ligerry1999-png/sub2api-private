@@ -68,30 +68,41 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 	if info == nil {
 		return nil
 	}
-	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) *service.ProxyLatencyInfo {
+	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) (*service.ProxyLatencyInfo, error) {
 		merged := *info
 		if existing != nil {
 			merged = mergeProxyLatencySnapshot(*existing, merged)
 		}
-		return &merged
+		return &merged, nil
 	})
 }
 
-func (c *proxyLatencyCache) PromoteLegacyProxyLatency(ctx context.Context, proxyID int64, digest string, previousConfigAt time.Time) error {
-	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) *service.ProxyLatencyInfo {
-		if existing == nil || existing.ProxyConnectionDigest != "" || existing.UpdatedAt.Before(previousConfigAt) {
-			return nil
+func (c *proxyLatencyCache) AdvanceUnchangedProxyLatency(ctx context.Context, proxyID int64, digest string, previousConfigAt, currentConfigAt time.Time, verifyCurrent func(context.Context) (bool, error)) error {
+	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) (*service.ProxyLatencyInfo, error) {
+		if existing == nil {
+			return nil, nil
+		}
+		if existing.ProxyConnectionDigest == "" {
+			if existing.UpdatedAt.Before(previousConfigAt) || existing.UpdatedAt.After(currentConfigAt) {
+				return nil, nil
+			}
+			if existing.QualityObservationTime().Before(previousConfigAt) {
+				copyProxyQuality(existing, service.ProxyLatencyInfo{})
+			}
+		} else if existing.ProxyConnectionDigest != digest || !existing.ProxyConfigUpdatedAt.Equal(previousConfigAt) {
+			return nil, nil
+		}
+		current, err := verifyCurrent(ctx)
+		if err != nil || !current {
+			return nil, err
 		}
 		existing.ProxyConnectionDigest = digest
-		existing.ProxyConfigUpdatedAt = previousConfigAt
-		if existing.QualityObservationTime().Before(previousConfigAt) {
-			copyProxyQuality(existing, service.ProxyLatencyInfo{})
-		}
-		return existing
+		existing.ProxyConfigUpdatedAt = currentConfigAt
+		return existing, nil
 	})
 }
 
-func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int64, update func(*service.ProxyLatencyInfo) *service.ProxyLatencyInfo) error {
+func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int64, update func(*service.ProxyLatencyInfo) (*service.ProxyLatencyInfo, error)) error {
 	key := proxyLatencyKey(proxyID)
 	for range 4 {
 		err := c.rdb.Watch(ctx, func(tx *redis.Tx) error {
@@ -104,9 +115,9 @@ func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int6
 			if err == nil && json.Unmarshal(raw, &prior) == nil {
 				existing = &prior
 			}
-			next := update(existing)
-			if next == nil {
-				return nil
+			next, err := update(existing)
+			if next == nil || err != nil {
+				return err
 			}
 			payload, err := json.Marshal(next)
 			if err != nil {
@@ -127,6 +138,16 @@ func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int6
 
 func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) service.ProxyLatencyInfo {
 	sameConnection := existing.ProxyConnectionDigest == merged.ProxyConnectionDigest
+	if sameConnection && merged.ProxyConnectionDigest != "" {
+		// Changing an endpoint and changing it back can repeat a digest.
+		// A metadata-only edit explicitly advances the old snapshot instead.
+		if existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
+			return existing
+		}
+		if merged.ProxyConfigUpdatedAt.After(existing.ProxyConfigUpdatedAt) {
+			return merged
+		}
+	}
 	if !sameConnection {
 		if merged.ProxyConnectionDigest == "" || existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
 			return existing

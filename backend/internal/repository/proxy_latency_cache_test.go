@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -57,20 +58,28 @@ func TestProxyLatencyCacheDoesNotCarryQualityAcrossConnectionChanges(t *testing.
 		Success: true, IPAddress: "192.0.2.1", UpdatedAt: checkTime,
 		QualityStatus: "healthy", QualityCheckedAt: &past, QualityObservedAt: &checkTime,
 	}
-	require.NoError(t, cache.SetProxyLatency(ctx, 1, old))
-	fresh := &service.ProxyLatencyInfo{
-		ProxyConnectionDigest: "new", ProxyConfigUpdatedAt: editTime,
-		Success: true, IPAddress: "192.0.2.2", UpdatedAt: editTime.Add(time.Second),
+	for i, tc := range []struct{ name, digest string }{
+		{"different endpoint", "new"},
+		{"reverted endpoint with the old digest", "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(i + 1)
+			require.NoError(t, cache.SetProxyLatency(ctx, id, old))
+			fresh := &service.ProxyLatencyInfo{
+				ProxyConnectionDigest: tc.digest, ProxyConfigUpdatedAt: editTime,
+				Success: true, IPAddress: "192.0.2.2", UpdatedAt: editTime.Add(time.Second),
+			}
+			require.NoError(t, cache.SetProxyLatency(ctx, id, fresh))
+			late := *old
+			late.UpdatedAt = editTime.Add(2 * time.Second)
+			require.NoError(t, cache.SetProxyLatency(ctx, id, &late))
+			snapshots, err := cache.GetProxyLatencies(ctx, []int64{id})
+			require.NoError(t, err)
+			require.Equal(t, fresh.IPAddress, snapshots[id].IPAddress)
+			require.Nil(t, snapshots[id].QualityCheckedAt)
+			require.Empty(t, snapshots[id].QualityStatus)
+		})
 	}
-	require.NoError(t, cache.SetProxyLatency(ctx, 1, fresh))
-	late := *old
-	late.UpdatedAt = editTime.Add(2 * time.Second)
-	require.NoError(t, cache.SetProxyLatency(ctx, 1, &late))
-	snapshots, err := cache.GetProxyLatencies(ctx, []int64{1})
-	require.NoError(t, err)
-	require.Equal(t, fresh.IPAddress, snapshots[1].IPAddress)
-	require.Nil(t, snapshots[1].QualityCheckedAt)
-	require.Empty(t, snapshots[1].QualityStatus)
 }
 
 func TestProxyLatencyCacheChecksLegacyQualityTimeSeparately(t *testing.T) {
@@ -105,7 +114,7 @@ func TestProxyLatencyCacheChecksLegacyQualityTimeSeparately(t *testing.T) {
 	}
 }
 
-func TestProxyLatencyCachePromotesOnlyObservationsForTheSameLegacyConnection(t *testing.T) {
+func TestProxyLatencyCacheAdvancesOnlyObservationsForTheVerifiedUnchangedConnection(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -114,27 +123,35 @@ func TestProxyLatencyCachePromotesOnlyObservationsForTheSameLegacyConnection(t *
 	configAt := time.Unix(1700000000, 0)
 	before := configAt.Add(-time.Second)
 	after := configAt.Add(time.Second)
+	savedAt := after.Add(time.Second)
 	for _, tc := range []struct {
 		name        string
 		info        service.ProxyLatencyInfo
 		wantDigest  string
 		wantQuality string
+		changed     bool
 	}{
-		{"matching quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "healthy", QualityObservedAt: &after}, "unchanged", "healthy"},
-		{"older quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "unrelated", QualityObservedAt: &before}, "unchanged", ""},
-		{"older snapshot", service.ProxyLatencyInfo{UpdatedAt: before}, "", ""},
-		{"different digest", service.ProxyLatencyInfo{UpdatedAt: after, ProxyConnectionDigest: "other"}, "other", ""},
+		{"matching quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "healthy", QualityObservedAt: &after}, "unchanged", "healthy", false},
+		{"older quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "unrelated", QualityObservedAt: &before}, "unchanged", "", false},
+		{"older snapshot", service.ProxyLatencyInfo{UpdatedAt: before}, "", "", false},
+		{"different digest", service.ProxyLatencyInfo{UpdatedAt: after, ProxyConnectionDigest: "other"}, "other", "", false},
+		{"matching tagged revision", service.ProxyLatencyInfo{UpdatedAt: after, ProxyConnectionDigest: "unchanged", ProxyConfigUpdatedAt: configAt, QualityStatus: "healthy"}, "unchanged", "healthy", false},
+		{"different database revision", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "healthy"}, "", "healthy", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := int64(5)
 			require.NoError(t, client.Del(ctx, proxyLatencyKey(id)).Err())
 			tc.info.IPAddress = "192.0.2.1"
 			require.NoError(t, cache.SetProxyLatency(ctx, id, &tc.info))
-			require.NoError(t, cache.PromoteLegacyProxyLatency(ctx, id, "unchanged", configAt))
+			require.NoError(t, cache.AdvanceUnchangedProxyLatency(ctx, id, "unchanged", configAt, savedAt,
+				func(context.Context) (bool, error) { return !tc.changed, nil }))
 			snapshots, err := cache.GetProxyLatencies(ctx, []int64{id})
 			require.NoError(t, err)
 			require.Equal(t, tc.wantDigest, snapshots[id].ProxyConnectionDigest)
 			require.Equal(t, tc.wantQuality, snapshots[id].QualityStatus)
+			if tc.wantDigest == "unchanged" {
+				require.True(t, snapshots[id].ProxyConfigUpdatedAt.Equal(savedAt))
+			}
 			require.Equal(t, tc.info.IPAddress, snapshots[id].IPAddress)
 			require.True(t, snapshots[id].UpdatedAt.Equal(tc.info.UpdatedAt))
 		})

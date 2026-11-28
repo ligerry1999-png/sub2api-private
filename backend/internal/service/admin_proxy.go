@@ -158,10 +158,18 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 		return nil, err
 	}
 	if s.proxyLatencyCache != nil && previousDigest == proxyConnectionDigest(proxy) {
-		// Legacy observations valid for the old revision also describe this
-		// unchanged connection, even though saving metadata moves UpdatedAt.
-		if err := s.proxyLatencyCache.PromoteLegacyProxyLatency(ctx, id, previousDigest, previousConfigAt); err != nil {
-			logger.LegacyPrintf("service.admin", "Warning: qualify legacy proxy latency failed: %v", err)
+		// A metadata-only edit can carry observations to its saved revision.
+		// Recheck that revision after the cache read and before the CAS write.
+		savedAt := proxy.UpdatedAt
+		verifyCurrent := func(checkCtx context.Context) (bool, error) {
+			latest, err := s.proxyRepo.GetByID(checkCtx, id)
+			if err != nil {
+				return false, err
+			}
+			return latest.UpdatedAt.Equal(savedAt) && proxyConnectionDigest(latest) == previousDigest, nil
+		}
+		if err := s.proxyLatencyCache.AdvanceUnchangedProxyLatency(ctx, id, previousDigest, previousConfigAt, savedAt, verifyCurrent); err != nil {
+			logger.LegacyPrintf("service.admin", "Warning: advance proxy latency revision failed: %v", err)
 		}
 	}
 	return proxy, nil
@@ -598,7 +606,7 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 			if info.UpdatedAt.Before(proxy.UpdatedAt) {
 				continue
 			}
-		} else if info.ProxyConnectionDigest != proxyConnectionDigest(proxy) {
+		} else if info.ProxyConnectionDigest != proxyConnectionDigest(proxy) || !info.ProxyConfigUpdatedAt.Equal(proxy.UpdatedAt) {
 			continue
 		}
 		if info.Success {
