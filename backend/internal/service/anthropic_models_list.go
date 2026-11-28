@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"slices"
 	"strings"
 )
 
@@ -25,10 +26,13 @@ func (s *GatewayService) ExpandAnthropicLongContextModels(ctx context.Context, g
 		if strings.HasSuffix(strings.ToLower(model), claudeCodeLongContextModelSuffix) || strings.Contains(model, "*") {
 			continue
 		}
-		// Routing gives preferred accounts priority; scheduling may fall back
-		// to any eligible account in this same group.
+		var routedAccountIDs []int64
+		if group != nil {
+			routedAccountIDs = group.GetRoutingAccountIDs(model)
+		}
 		for _, account := range accounts {
-			if !account.IsAnthropic() || !account.IsModelSupported(model) {
+			if !account.IsAnthropic() || !account.IsModelSupported(model) ||
+				(len(routedAccountIDs) > 0 && !slices.Contains(routedAccountIDs, account.ID)) {
 				continue
 			}
 			metadata, ok := account.GetUpstreamModelMetadata(account.GetMappedModel(model))
