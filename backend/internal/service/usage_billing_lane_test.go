@@ -67,12 +67,15 @@ func (r *laneTestRepo) leave(userID int64) {
 	r.inflight[userID]--
 }
 
-func (r *laneTestRepo) wait(requestID string) {
+func (r *laneTestRepo) wait(ctx context.Context, requestID string) {
 	r.mu.Lock()
 	ch := r.gate[requestID]
 	r.mu.Unlock()
 	if ch != nil {
-		<-ch
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
 	}
 }
 
@@ -88,7 +91,7 @@ func (r *laneTestRepo) Apply(ctx context.Context, cmd *UsageBillingCommand) (*Us
 	r.enter(cmd.UserID)
 	defer r.leave(cmd.UserID)
 	r.started <- cmd.RequestID
-	r.wait(cmd.RequestID)
+	r.wait(ctx, cmd.RequestID)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -109,7 +112,7 @@ func (r *laneTestRepo) Apply(ctx context.Context, cmd *UsageBillingCommand) (*Us
 	return r.deduct(cmd), nil
 }
 
-func (r *laneTestRepo) ApplyBatch(_ context.Context, cmds []*UsageBillingCommand) ([]UsageBillingBatchOutcome, error) {
+func (r *laneTestRepo) ApplyBatch(ctx context.Context, cmds []*UsageBillingCommand) ([]UsageBillingBatchOutcome, error) {
 	userID := cmds[0].UserID
 	r.enter(userID)
 	defer r.leave(userID)
@@ -119,7 +122,10 @@ func (r *laneTestRepo) ApplyBatch(_ context.Context, cmds []*UsageBillingCommand
 		r.started <- cmd.RequestID
 	}
 	for _, cmd := range cmds {
-		r.wait(cmd.RequestID)
+		r.wait(ctx, cmd.RequestID)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	r.mu.Lock()
 	r.batchCalls = append(r.batchCalls, ids)
@@ -506,6 +512,34 @@ func TestUsageBillingLane_StopWaitsForQueuedCommandsThenBypassesLanes(t *testing
 func TestUsageBillingLane_StopOnNilCombiner(t *testing.T) {
 	var c *UsageBillingLaneCombiner
 	require.NotPanics(t, c.Stop)
+}
+
+func TestUsageBillingLane_ShutdownCancelsBlockedAndQueuedSettlements(t *testing.T) {
+	repo := newLaneTestRepo()
+	c := newLaneTestCombiner(repo, 8)
+	out := make(chan laneTestResult, 2)
+	release := repo.block("blocked")
+	defer close(release)
+	applyAsync(c, laneTestCommand(7, "blocked", 1), out)
+	waitStarted(t, repo, "blocked")
+	applyAsync(c, laneTestCommand(7, "queued", 1), out)
+	waitPending(t, c, 7, 1)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	stopped := make(chan error, 1)
+	go func() { stopped <- c.StopWithin(ctx) }()
+	select {
+	case err := <-stopped:
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Fatal("shutdown deadline did not cancel settlements")
+	}
+	results := collectResults(t, out, 2)
+	require.ErrorIs(t, results["blocked"].err, context.Canceled)
+	require.ErrorIs(t, results["queued"].err, context.Canceled)
+	require.Empty(t, repo.applyCalls)
+	require.Zero(t, laneCount(c))
 }
 
 func TestUsageBillingLane_ConcurrentUsersReceiveTheirOwnResults(t *testing.T) {

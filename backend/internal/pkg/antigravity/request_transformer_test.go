@@ -763,6 +763,8 @@ func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
 			content := json.RawMessage(`[
 				{"type":"tool_result","tool_use_id":"image-1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]},
 				{"type":"text","text":"Keep this notice."},
+				{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"d29ybGQ="}},
+				{"type":"text","text":"Caption for the standalone image."},
 				{"type":"tool_result","tool_use_id":"image-2","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}]}
 			]`)
 			parts, stripped, err := buildParts(content, map[string]string{"image-1": "Read", "image-2": "Read"}, true, multimodal)
@@ -772,16 +774,21 @@ func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
 				require.NotNil(t, parts[i].FunctionResponse)
 				require.Equal(t, id, parts[i].FunctionResponse.ID)
 			}
-			require.Equal(t, "Keep this notice.", parts[2].Text)
 			if multimodal {
-				require.Len(t, parts, 3)
+				require.Len(t, parts, 5)
 				require.Equal(t, "aGVsbG8=", parts[0].FunctionResponse.Parts[0].InlineData.Data)
 				require.Equal(t, "JVBERi0=", parts[1].FunctionResponse.Parts[0].InlineData.Data)
+				require.Equal(t, "Keep this notice.", parts[2].Text)
+				require.Equal(t, "d29ybGQ=", parts[3].InlineData.Data)
+				require.Equal(t, "Caption for the standalone image.", parts[4].Text)
 			} else {
-				require.Len(t, parts, 5)
-				require.Equal(t, "aGVsbG8=", parts[3].InlineData.Data)
-				require.Equal(t, "application/pdf", parts[4].InlineData.MimeType)
-				require.Equal(t, "JVBERi0=", parts[4].InlineData.Data)
+				require.Len(t, parts, 7)
+				require.Equal(t, "aGVsbG8=", parts[2].InlineData.Data)
+				require.Equal(t, "Keep this notice.", parts[3].Text)
+				require.Equal(t, "d29ybGQ=", parts[4].InlineData.Data)
+				require.Equal(t, "Caption for the standalone image.", parts[5].Text)
+				require.Equal(t, "application/pdf", parts[6].InlineData.MimeType)
+				require.Equal(t, "JVBERi0=", parts[6].InlineData.Data)
 			}
 		})
 	}

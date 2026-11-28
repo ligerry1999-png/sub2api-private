@@ -39,6 +39,25 @@ func TestAccountHandlerUpstreamBillingGroupPreviewKeepsStoredCredentialsBound(t 
 	}
 }
 
+func TestCreateAccountIdempotencyFingerprintPreservesLegacyPayload(t *testing.T) {
+	input := CreateAccountRequest{
+		Name: "Legacy account", Platform: "openai", Type: "apikey",
+		Credentials: map[string]any{"api_key": "test-key"},
+	}
+	legacy := json.RawMessage(`{"name":"Legacy account","notes":null,"platform":"openai","type":"apikey","credentials":{"api_key":"test-key"},"extra":null,"proxy_id":null,"concurrency":0,"priority":0,"rate_multiplier":null,"load_factor":null,"group_ids":null,"expires_at":null,"auto_pause_on_expired":null,"upstream_billing_probe_enabled":null,"confirm_mixed_channel_risk":null}`)
+	previous, err := service.BuildIdempotencyFingerprint(http.MethodPost, "/admin/accounts", "user:1", legacy)
+	require.NoError(t, err)
+	current, err := service.BuildIdempotencyFingerprint(http.MethodPost, "/admin/accounts", "user:1", input)
+	require.NoError(t, err)
+	require.Equal(t, previous, current)
+
+	enabled := true
+	input.GroupSyncEnabled = &enabled
+	optedIn, err := service.BuildIdempotencyFingerprint(http.MethodPost, "/admin/accounts", "user:1", input)
+	require.NoError(t, err)
+	require.NotEqual(t, previous, optedIn)
+}
+
 func TestAccountHandlerGetUpstreamBillingProbeSettingsReturnsDefaults(t *testing.T) {
 	router := setupUpstreamBillingProbeRouter()
 	recorder := httptest.NewRecorder()

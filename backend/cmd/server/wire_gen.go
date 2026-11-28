@@ -673,8 +673,7 @@ func provideCleanup(
 				return nil
 			}},
 			{"UsageBillingLaneCombiner", func() error {
-				usageBillingLanes.Stop()
-				return nil
+				return usageBillingLanes.StopWithin(ctx)
 			}},
 			{"OAuthService", func() error {
 				oauth.Stop()

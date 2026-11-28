@@ -30,8 +30,10 @@ var errUsageBillingLaneBatchOutcomeMismatch = errors.New("usage billing batch ou
 // 批量生图的冻结/结算/释放直接调用底层仓储。
 // 通道只在本进程内合并同一用户的计费；结算的原子性与幂等性由底层仓储的事务提供。
 type UsageBillingLaneCombiner struct {
-	repo     UsageBillingBatchRepository
-	maxBatch int
+	repo              UsageBillingBatchRepository
+	maxBatch          int
+	settlements       context.Context
+	cancelSettlements context.CancelFunc
 
 	shards [usageBillingLaneShardCount]usageBillingLaneShard
 	wg     sync.WaitGroup
@@ -77,7 +79,8 @@ func NewUsageBillingLaneCombiner(repo UsageBillingBatchRepository) *UsageBilling
 }
 
 func newUsageBillingLaneCombiner(repo UsageBillingBatchRepository, maxBatch int) *UsageBillingLaneCombiner {
-	c := &UsageBillingLaneCombiner{repo: repo, maxBatch: maxBatch}
+	settlements, cancel := context.WithCancel(context.Background())
+	c := &UsageBillingLaneCombiner{repo: repo, maxBatch: maxBatch, settlements: settlements, cancelSettlements: cancel}
 	for i := range c.shards {
 		c.shards[i].lanes = make(map[int64]*usageBillingLane)
 	}
@@ -120,8 +123,19 @@ func (c *UsageBillingLaneCombiner) ReleaseBatchImageBalance(ctx context.Context,
 
 // Stop 拒收新命令（之后的 Apply 直接调用底层仓储），并等待所有通道结算完已排队的命令。可重复调用。
 func (c *UsageBillingLaneCombiner) Stop() {
+	_ = c.StopWithin(context.Background())
+}
+
+// StopWithin drains accepted settlements until the application's shutdown deadline.
+// At the deadline, cancel database work and deliver an error to any remaining callers.
+func (c *UsageBillingLaneCombiner) StopWithin(ctx context.Context) error {
 	if c == nil {
-		return
+		return nil
+	}
+	stop := context.AfterFunc(ctx, c.cancelSettlements)
+	defer stop()
+	if ctx.Err() != nil {
+		c.cancelSettlements()
 	}
 	for i := range c.shards {
 		shard := &c.shards[i]
@@ -133,6 +147,19 @@ func (c *UsageBillingLaneCombiner) Stop() {
 	stats := c.Stats()
 	logger.LegacyPrintf("service.usage_billing_lane", "[UsageBillingLane] stopped: single=%d batches=%d batched_commands=%d fallbacks=%d max_batch=%d",
 		stats.SingleApplies, stats.Batches, stats.BatchedCommands, stats.BatchFallbacks, stats.MaxBatchSize)
+	return ctx.Err()
+}
+
+func (c *UsageBillingLaneCombiner) settlementContext(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), postUsageBillingTimeout)
+	stop := context.AfterFunc(c.settlements, cancel)
+	if c.settlements.Err() != nil {
+		cancel()
+	}
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Stats 返回累计计数。
@@ -252,8 +279,12 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 
 // applyOne uses an independent transaction budget and preserves context values.
 func (c *UsageBillingLaneCombiner) applyOne(req *usageBillingLaneRequest) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), postUsageBillingTimeout)
+	ctx, cancel := c.settlementContext(req.ctx)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		deliverUsageBillingLaneResult(req, nil, err)
+		return
+	}
 	res, err := func() (res *UsageBillingApplyResult, err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -269,8 +300,11 @@ func (c *UsageBillingLaneCombiner) applyOne(req *usageBillingLaneRequest) {
 
 // applyBatch 调用底层 ApplyBatch，panic 视同返回 error（事务已由底层回滚）。
 func (c *UsageBillingLaneCombiner) applyBatch(ctx context.Context, cmds []*UsageBillingCommand) (outcomes []UsageBillingBatchOutcome, err error) {
-	batchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), postUsageBillingTimeout)
+	batchCtx, cancel := c.settlementContext(ctx)
 	defer cancel()
+	if err := batchCtx.Err(); err != nil {
+		return nil, err
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			logger.LegacyPrintf("service.usage_billing_lane", "[UsageBillingLane] ALERT: panic while settling user=%d batch=%d: %v",

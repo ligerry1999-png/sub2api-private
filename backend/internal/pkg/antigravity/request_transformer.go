@@ -506,7 +506,6 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 	}
 
 	var toolResults []GeminiPart
-	var trailingMedia []GeminiPart
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
@@ -539,17 +538,12 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 
 		case "image", "document":
 			if block.Source != nil && block.Source.Type == "base64" && strings.TrimSpace(block.Source.Data) != "" {
-				part := GeminiPart{
+				parts = append(parts, GeminiPart{
 					InlineData: &GeminiInlineData{
 						MimeType: block.Source.MediaType,
 						Data:     block.Source.Data,
 					},
-				}
-				if len(trailingMedia) > 0 {
-					trailingMedia = append(trailingMedia, part)
-				} else {
-					parts = append(parts, part)
-				}
+				})
 			}
 
 		case "tool_use":
@@ -600,15 +594,13 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 					response.Parts = append(response.Parts, GeminiFunctionResponsePart{InlineData: part.InlineData})
 				}
 			} else {
-				trailingMedia = append(trailingMedia, media...)
+				parts = append(parts, media...)
 			}
 			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
 		}
 	}
 
-	// Keep tool responses contiguous and preserve the order of flattened media.
-	parts = append(parts, trailingMedia...)
-	// Interleaved notices must not split a parallel tool-result batch.
+	// Keep parallel responses contiguous without changing the order of other parts.
 	return append(toolResults, parts...), strippedThinking, nil
 }
 
