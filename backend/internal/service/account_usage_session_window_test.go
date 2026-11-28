@@ -74,8 +74,10 @@ func TestAnthropicUsageReadCachesSuccessDespiteFailedPassiveWrite(t *testing.T) 
 
 	cached, ok := svc.cache.apiCache.Load(account.ID)
 	require.True(t, ok)
+	entry, ok := cached.(*apiUsageCache)
+	require.True(t, ok)
 	svc.cache.apiCache.Store(account.ID, &apiUsageCache{
-		response: cached.(*apiUsageCache).response, timestamp: time.Now().Add(-apiCacheTTL - time.Second),
+		response: entry.response, timestamp: time.Now().Add(-apiCacheTTL - time.Second),
 	})
 	_, err = svc.GetUsageForAccount(t.Context(), account)
 	require.NoError(t, err)
