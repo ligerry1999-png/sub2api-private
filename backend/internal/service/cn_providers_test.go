@@ -518,6 +518,17 @@ func TestKimiSchedulingUsesIndependentMonthlyResets(t *testing.T) {
 	lowThreshold := pickLatestResetSchedulingCandidate(candidates, 30, now)
 	require.NotNil(t, lowThreshold)
 	require.Equal(t, wantLater, *lowThreshold.until)
+
+	refreshed := []byte(`{"usages":{"limit_month_code":{"used_ratio":0.97}}}`)
+	next := cnQuotaExtraUpdates(PlatformKimi, parseKimiUsageTiers(refreshed), now)
+	setKimiMonthlyQuotaWindows(refreshed, next)
+	for key, value := range next {
+		updates[key] = value
+	}
+	require.Equal(t, 97.0, updates["kimi_monthly_code_used_percent"])
+	require.Nil(t, updates["kimi_monthly_code_reset_at"])
+	require.Nil(t, updates["kimi_monthly_reset_at"])
+	require.Nil(t, pickLatestResetSchedulingCandidate(cnProviderThresholdCandidates(account, PlatformKimi), 90, now))
 }
 
 // TestCNProviderResponseIndicatesInsufficientBalance 覆盖中英文余额不足文案与否定用例。

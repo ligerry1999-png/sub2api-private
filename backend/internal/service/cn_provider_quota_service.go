@@ -527,6 +527,7 @@ func setKimiMonthlyQuotaWindows(body []byte, updates map[string]any) {
 		tier, ok := kimiUsedRatioTier(body, window.upstream, "monthly")
 		if ok {
 			updates[usedKey] = tier.UsedPercent
+			updates[resetKey] = nil
 			if tier.ResetAt != "" {
 				updates[resetKey] = tier.ResetAt
 			}
@@ -781,6 +782,8 @@ func cnQuotaExtraUpdates(provider string, tiers []CNQuotaTier, now time.Time) ma
 			updates[cnExtraKey(provider, cnExtraSuffixMonthlyUsed)] = t.UsedPercent
 			if t.ResetAt != "" {
 				updates[cnExtraKey(provider, cnExtraSuffixMonthlyReset)] = t.ResetAt
+			} else if provider == PlatformKimi {
+				updates[cnExtraKey(provider, cnExtraSuffixMonthlyReset)] = nil
 			}
 		}
 	}
