@@ -481,6 +481,7 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnsafeContainsUpperBound
 	for _, property := range []string{
 		`"maxContains":1,` + contains + `,"minContains":1`,
 		contains + `,"minContains":1,"maxContains":1`,
+		contains + `,"minContains":1,"maxContains":1,"pattern":"(?=item)"`,
 	} {
 		body := []byte(`{"tools":[{"type":"function","name":"t","parameters":{"type":"object","properties":{"tags":{"type":"array",` +
 			property + `}}}}]}`)
@@ -489,9 +490,23 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnsafeContainsUpperBound
 		require.True(t, changed)
 		schema := gjson.GetBytes(sanitized, "tools.0.parameters")
 		require.False(t, schema.Get("properties.tags.maxContains").Exists())
+		require.False(t, schema.Get("properties.tags.pattern").Exists())
 		require.Equal(t, int64(1), schema.Get("properties.tags.minContains").Int())
 		requireJSONSchemaAdmits(t, schema.Raw, `{"tags":["abc","123"]}`)
 	}
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_ReopensUnevaluatedProperties(t *testing.T) {
+	body := []byte(`{"tools":[{"type":"function","name":"t","parameters":{
+		"type":"object","patternProperties":{"^(?<key>[a-z]+)$":{"type":"string"}},"unevaluatedProperties":false
+	}}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+	require.JSONEq(t, "{}", schema.Get("patternProperties").Raw)
+	require.True(t, schema.Get("unevaluatedProperties").Bool())
+	requireJSONSchemaAdmits(t, schema.Raw, `{"abc":"value"}`)
 }
 
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnicodePropertyEscape(t *testing.T) {

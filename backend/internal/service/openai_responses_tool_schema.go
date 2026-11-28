@@ -325,6 +325,14 @@ type openAIResponsesToolSchemaEdit struct {
 	replacement string
 }
 
+type openAIResponsesToolSchemaMemberRemoval struct {
+	index             int
+	start             int
+	end               int
+	previousComma     int
+	ifContainsChanged bool
+}
+
 type openAIResponsesToolSchemaParser struct {
 	body      []byte
 	pos       int
@@ -431,8 +439,7 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		return nil
 	}
 	previousComma := -1
-	deleteRunStart := -1
-	deleteRunPreviousComma := -1
+	memberIndex := 0
 	rootTypeCount := 0
 	nullRootTypeStart := -1
 	nullRootTypeEnd := -1
@@ -444,9 +451,9 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 	strictTool := false
 	toolEditStart := len(p.edits)
 	isTool := context == openAIResponsesToolSchemaTool || context == openAIResponsesToolSchemaFunction
-	var additionalPropertiesEdits []openAIResponsesToolSchemaEdit
+	var closedPropertiesEdits []openAIResponsesToolSchemaEdit
 	var conditionalBranches []openAIResponsesToolSchemaEdit
-	var maxContainsRemovals []openAIResponsesToolSchemaEdit
+	var memberRemovals []openAIResponsesToolSchemaMemberRemoval
 	conditionalSelectorChanged := false
 	containsSelectorChanged := false
 	for {
@@ -495,11 +502,11 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 					lostPatternProperty = true
 				}
 			}
-			if context == openAIResponsesToolSchema && key.is("additionalProperties") &&
+			if context == openAIResponsesToolSchema && key.isAny("additionalProperties", "unevaluatedProperties") &&
 				!bytes.Equal(p.body[valueStart:valueEnd], []byte("true")) {
 				// Defer the edit: patternProperties may appear after this
 				// member, and only actual key removal requires reopening.
-				additionalPropertiesEdits = append(additionalPropertiesEdits, openAIResponsesToolSchemaEdit{
+				closedPropertiesEdits = append(closedPropertiesEdits, openAIResponsesToolSchemaEdit{
 					start:       valueStart,
 					end:         valueEnd,
 					replacement: "true",
@@ -566,31 +573,20 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		if p.pos >= len(p.body) {
 			return p.syntaxError("unterminated object")
 		}
-		if p.options.removeUnsupportedRegexPatterns && context == openAIResponsesToolSchema && key.is("maxContains") {
-			start, end := memberStart, p.pos
-			if p.body[p.pos] == ',' {
-				end++
-			} else if previousComma >= 0 {
-				start = previousComma
-			}
-			maxContainsRemovals = append(maxContainsRemovals, openAIResponsesToolSchemaEdit{start: start, end: end})
-		}
+		removeForContains := p.options.removeUnsupportedRegexPatterns && context == openAIResponsesToolSchema && key.is("maxContains")
 		if deleteMember && context == openAIResponsesToolSchemaPatternPropertiesMap {
 			droppedPatternPropertyKeys++
 		}
-		if deleteMember && deleteRunStart < 0 {
-			deleteRunStart = memberStart
-			deleteRunPreviousComma = previousComma
-		}
-		if !deleteMember && deleteRunStart >= 0 {
-			// Remove through the delimiter after the deleted run, but retain the
-			// whitespace that originally preceded the next member.
-			if err := p.addEdit(deleteRunStart, previousComma+1, ""); err != nil {
-				return err
+		if deleteMember || removeForContains {
+			if len(memberRemovals) >= openAIResponsesToolSchemaMaxEdits {
+				return errOpenAIResponsesToolSchemaLimit
 			}
-			deleteRunStart = -1
-			deleteRunPreviousComma = -1
+			memberRemovals = append(memberRemovals, openAIResponsesToolSchemaMemberRemoval{
+				index: memberIndex, start: memberStart, end: p.pos, previousComma: previousComma,
+				ifContainsChanged: removeForContains,
+			})
 		}
+		memberIndex++
 		if p.body[p.pos] == ',' {
 			comma := p.pos
 			p.pos++
@@ -600,14 +596,8 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		if p.body[p.pos] != '}' {
 			return p.syntaxError("expected comma or closing brace")
 		}
-		if deleteRunStart >= 0 {
-			start := deleteRunStart
-			if deleteRunPreviousComma >= 0 {
-				start = deleteRunPreviousComma
-			}
-			if err := p.addEdit(start, p.pos, ""); err != nil {
-				return err
-			}
+		if err := p.removeObjectMembers(memberRemovals, containsSelectorChanged); err != nil {
+			return err
 		}
 		if p.options.replaceNullParameterTypes && rootTypeCount == 1 && nullRootTypeStart >= 0 {
 			if err := p.addEdit(nullRootTypeStart, nullRootTypeEnd, openAIResponsesToolSchemaFallbackType); err != nil {
@@ -632,12 +622,9 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			p.patternPropertiesDrops[objectStart] = droppedPatternPropertyKeys
 		}
 		if lostPatternProperty {
-			// Removing a patternProperties entry turns keys that only matched
-			// that pattern into additional properties. Keeping
-			// additionalProperties: false would reject argument keys the client
-			// declared as valid, so reopen the object. This only widens what the
-			// upstream accepts; it does not invent constraints.
-			for _, edit := range additionalPropertiesEdits {
+			// Keys that only matched the removed pattern are now additional
+			// or unevaluated. Reopen either closure that would reject them.
+			for _, edit := range closedPropertiesEdits {
 				if err := p.addEdit(edit.start, edit.end, edit.replacement); err != nil {
 					return err
 				}
@@ -648,15 +635,6 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			// the other branch. Retire this conditional while keeping siblings.
 			for _, branch := range conditionalBranches {
 				if err := p.addEdit(branch.start, branch.end, branch.replacement); err != nil {
-					return err
-				}
-			}
-		}
-		if containsSelectorChanged {
-			// Relaxing contains only increases its matching item count. Keep
-			// any lower bound and omit an upper bound that could reject input.
-			for _, removal := range maxContainsRemovals {
-				if err := p.addEdit(removal.start, removal.end, ""); err != nil {
 					return err
 				}
 			}
@@ -672,6 +650,32 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		p.pos++
 		return nil
 	}
+}
+
+func (p *openAIResponsesToolSchemaParser) removeObjectMembers(removals []openAIResponsesToolSchemaMemberRemoval, containsChanged bool) error {
+	if !containsChanged {
+		// A contains upper bound needs removal only if the selector widened.
+		removals = slices.DeleteFunc(removals, func(member openAIResponsesToolSchemaMemberRemoval) bool {
+			return member.ifContainsChanged
+		})
+	}
+	for first := 0; first < len(removals); {
+		last := first
+		for last+1 < len(removals) && removals[last+1].index == removals[last].index+1 {
+			last++
+		}
+		start, end := removals[first].start, removals[last].end
+		if p.body[end] == ',' {
+			end++
+		} else if removals[first].previousComma >= 0 {
+			start = removals[first].previousComma
+		}
+		if err := p.addEdit(start, end, ""); err != nil {
+			return err
+		}
+		first = last + 1
+	}
+	return nil
 }
 
 var (
