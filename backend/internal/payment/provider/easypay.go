@@ -619,7 +619,7 @@ func parseEasyPayRefundResponse(status int, body []byte, successCode int) error 
 }
 
 func easyPayResponseCodeIsSuccess(code json.RawMessage, successCode int) bool {
-	if len(code) == 0 || len(code) > 64 {
+	if len(code) == 0 {
 		return false
 	}
 	if code[0] == '"' {
@@ -629,6 +629,9 @@ func easyPayResponseCodeIsSuccess(code json.RawMessage, successCode int) bool {
 		}
 		n, err := strconv.Atoi(strings.TrimSpace(value))
 		return err == nil && n == successCode
+	}
+	if len(code) > 64 {
+		return false
 	}
 	value, err := decimal.NewFromString(string(code))
 	if err != nil {

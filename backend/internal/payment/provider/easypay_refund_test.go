@@ -183,10 +183,13 @@ func TestEasyPayRefundResponseErrors(t *testing.T) {
 func TestEasyPayRefundSuccessCode(t *testing.T) {
 	t.Parallel()
 
+	paddedOne := `"1` + strings.Repeat(" ", 64) + `"`
+	paddedZero := `"0` + strings.Repeat(" ", 64) + `"`
+
 	for _, successCode := range []string{"", "1", "0"} {
 		t.Run("configured="+successCode, func(t *testing.T) {
 			t.Parallel()
-			for _, code := range []string{`0`, `"0"`, `1`, `"1"`, `1.0`, `0e-400`, `1e-400`, `1.0000000000000001`, `-1`, `1.5`, `0.5`, `null`, `false`, `""`} {
+			for _, code := range []string{`0`, `"0"`, `1`, `"1"`, `1.0`, paddedOne, paddedZero, `0e-400`, `1e-400`, `1.0000000000000001`, `-1`, `1.5`, `0.5`, `null`, `false`, `""`} {
 				t.Run("response="+code, func(t *testing.T) {
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 						_, _ = w.Write([]byte(`{"code":` + code + `,"msg":"gateway result"}`))
@@ -201,9 +204,9 @@ func TestEasyPayRefundSuccessCode(t *testing.T) {
 						t.Fatal(err)
 					}
 					resp, err := provider.Refund(context.Background(), payment.RefundRequest{OrderID: "out-456", Amount: "1.50"})
-					wantSuccess := code == `1` || code == `"1"` || code == `1.0`
+					wantSuccess := code == `1` || code == `"1"` || code == `1.0` || code == paddedOne
 					if successCode == "0" {
-						wantSuccess = code == `0` || code == `"0"` || code == `0e-400`
+						wantSuccess = code == `0` || code == `"0"` || code == `0e-400` || code == paddedZero
 					}
 					if wantSuccess {
 						if err != nil || resp == nil || resp.Status != payment.ProviderStatusSuccess {
