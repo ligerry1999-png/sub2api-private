@@ -105,17 +105,20 @@ describe('proxy list filter pagination', () => {
     expect(wrapper.get('[data-test="page"]').text()).toBe('2')
   })
 
-  it('keeps the most recent quality and latency when an earlier probe finishes in the same second', async () => {
+  it.each([
+    ['900', '100'],
+    ['123900', '123100']
+  ])('keeps newer proxy quality and latency at fractions %s and %s', async (newerFraction, olderFraction) => {
     const row = { id: 1, name: 'proxy', status: 'active' }
     const checkedAt = '2026-11-28T12:00:00'
-    const report = (millisecond: string, score: number, latency: number) => ({
+    const report = (fraction: string, score: number, latency: number) => ({
       proxy_id: row.id, grade: 'A', score, summary: `score ${score}`, base_latency_ms: latency,
       passed_count: 1, warn_count: 0, failed_count: 0, challenge_count: 0,
       checked_at: Date.parse(`${checkedAt}Z`) / 1000,
-      latency_checked_at: `${checkedAt}.${millisecond}Z`,
+      latency_checked_at: `${checkedAt}.${fraction}Z`,
       items: [{ target: 'base_connectivity', status: 'pass' }]
     })
-    const newer = report('900', 98, 41)
+    const newer = report(newerFraction, 98, 41)
     let finishOlder!: (result: ReturnType<typeof report>) => void
     checkProxyQuality.mockReturnValueOnce(new Promise(resolve => { finishOlder = resolve })).mockResolvedValueOnce(newer)
     listProxies
@@ -137,7 +140,7 @@ describe('proxy list filter pagination', () => {
     expect(checkProxyQuality).toHaveBeenCalledTimes(2)
     const table = wrapper.getComponent({ name: 'DataTable' })
     expect(table.props('data')[0]?.quality_observed_at).toBe(newer.latency_checked_at)
-    finishOlder(report('100', 67, 95))
+    finishOlder(report(olderFraction, 67, 95))
     await flushPromises()
 
     expect(table.props('data')[0]).toMatchObject({ quality_score: 98, quality_summary: 'score 98', latency_ms: 41 })

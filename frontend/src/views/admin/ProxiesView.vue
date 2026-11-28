@@ -1496,6 +1496,17 @@ const handleUpdateProxy = async () => {
   }
 }
 
+const isOlderProxyObservation = (incoming: string, previous?: string, previousSeconds = 0): boolean => {
+  const incomingMillis = Date.parse(incoming)
+  const previousMillis = previous ? Date.parse(previous) : previousSeconds * 1000
+  if (!previous || previousMillis !== incomingMillis) return previousMillis > incomingMillis
+  // Date.parse truncates the server's fractional seconds to milliseconds.
+  const fraction = (timestamp: string) => (
+    timestamp.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/i)?.[1] ?? ''
+  ).replace(/0+$/, '')
+  return fraction(previous) > fraction(incoming)
+}
+
 const applyLatencyResult = (
   proxyId: number,
   result: {
@@ -1512,7 +1523,7 @@ const applyLatencyResult = (
 ) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
-  if (checkedAt && target.latency_checked_at && Date.parse(target.latency_checked_at) > Date.parse(checkedAt)) return
+  if (checkedAt && target.latency_checked_at && isOlderProxyObservation(checkedAt, target.latency_checked_at)) return
   if (result.success) {
     target.latency_status = 'success'
     target.latency_ms = result.latency_ms
@@ -1561,10 +1572,7 @@ const applyQualityResult = (proxyId: number, result: ProxyQualityCheckResult) =>
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
   const observedAt = result.latency_checked_at ?? new Date(result.checked_at * 1000).toISOString()
-  const previousObservation = target.quality_observed_at
-    ? Date.parse(target.quality_observed_at)
-    : (target.quality_checked ?? 0) * 1000
-  if (previousObservation > Date.parse(observedAt)) return
+  if (isOlderProxyObservation(observedAt, target.quality_observed_at, target.quality_checked ?? 0)) return
   applyQualityLatencyResult(proxyId, result, observedAt)
   target.quality_status = summarizeQualityStatus(result)
   target.quality_score = result.score
