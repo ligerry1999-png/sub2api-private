@@ -437,6 +437,25 @@ func TestForwardAsAnthropic_BufferedNonObjectToolInput(t *testing.T) {
 	require.Equal(t, "tool_use", gjson.Get(out, "stop_reason").String(), out)
 }
 
+func TestBufferedCompat_DoneArgumentsReplaceAddedPlaceholder(t *testing.T) {
+	sse := bufferedItemsSSE(
+		bufferedHostedItemsCreated,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get","arguments":"{}"}}`,
+		`{"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_1","arguments":"{\"path\":\"actual\"}"}`,
+		bufferedHostedItemsCompleted,
+	)
+	for _, entry := range bufferedPartsEntries {
+		t.Run(entry.name, func(t *testing.T) {
+			out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
+			if entry.name == "chat" {
+				require.JSONEq(t, `{"path":"actual"}`, gjson.Get(out, "choices.0.message.tool_calls.0.function.arguments").String())
+			} else {
+				require.JSONEq(t, `{"path":"actual"}`, gjson.Get(out, "content.0.input").Raw)
+			}
+		})
+	}
+}
+
 // A reasoning item with a summary and raw reasoning_text content: the converters render one of the two,
 // so the deltas that carried both supply the text, as the streaming path shows it.
 func TestForwardAsAnthropic_BufferedReasoningSummaryAndContentKeepBoth(t *testing.T) {
@@ -573,6 +592,8 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 		{"summary, both empty", summaryDeltas, "[" + summary("") + "," + summary("") + "]", "[]", "first second"},
 		{"summary, both with text, the done item wins", summaryDeltas, "[" + summary("one ") + "," + summary("two") + "]", "[]", "one two"},
 		{"summary present, both kinds streamed", []string{rawDeltas[0], summaryDeltas[1]}, "[" + summary("second") + "]", "[]", "first second"},
+		{"completed raw and streamed summary", summaryDeltas[:1], "[]", "[" + raw("full reasoning") + "]", "first full reasoning"},
+		{"completed summary and both deltas", []string{summaryDeltas[0], rawDeltas[1]}, "[" + summary("full summary ") + "]", "[]", "full summary second"},
 		{"summary present, only raw streamed", []string{rawDeltas[0]}, "[" + summary("second") + "]", "[]", "first second"},
 		{"reasoning_text, first empty", rawDeltas, "[]", "[" + raw("") + "," + raw("second") + "]", "first second"},
 		{"reasoning_text, second empty", rawDeltas, "[]", "[" + raw("first ") + "," + raw("") + "]", "first second"},

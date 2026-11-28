@@ -345,33 +345,42 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			content = content || (part.Type == "reasoning_text" && part.Text != "")
 		}
 		switch {
-		case summary && content:
-			// Preserve both completed kinds. Compatibility responses render one
-			// combined thinking field, so project the two kinds into Summary.
+		case !summary && !content:
+			item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
+			item.Content = nil
+		case (summary || s.summaryText.any()) && (content || s.reasoningText.any()):
+			// Keep finalized text for each kind that supplied it and use the
+			// deltas for a kind omitted from the completed item.
 			summaries := append([]apicompat.ResponsesSummary(nil), item.Summary...)
-			for i := range summaries {
-				if summaries[i].Type == "summary_text" && summaries[i].Text == "" {
-					summaries[i].Text = s.summaryText.at(int64(i))
+			if !summary {
+				summaries = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.summaryText.unclaimed(nil, 0)}}
+			} else {
+				for i := range summaries {
+					if summaries[i].Type == "summary_text" && summaries[i].Text == "" {
+						summaries[i].Text = s.summaryText.at(int64(i))
+					}
 				}
 			}
-			contents := make([]apicompat.ResponsesSummary, 0, len(item.Content))
-			for i, part := range item.Content {
-				if part.Type != "reasoning_text" {
-					continue
+			var contents []apicompat.ResponsesSummary
+			if !content {
+				contents = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoningText.unclaimed(nil, 0)}}
+			} else {
+				for i, part := range item.Content {
+					if part.Type != "reasoning_text" {
+						continue
+					}
+					text := part.Text
+					if text == "" {
+						text = s.reasoningText.at(int64(i))
+					}
+					contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: text})
 				}
-				text := part.Text
-				if text == "" {
-					text = s.reasoningText.at(int64(i))
-				}
-				contents = append(contents, apicompat.ResponsesSummary{Type: "summary_text", Text: text})
 			}
 			if s.reasoningStartedWithSummary {
 				item.Summary = append(summaries, contents...)
 			} else {
 				item.Summary = append(contents, summaries...)
 			}
-		case summary == content || (s.summaryText.any() && s.reasoningText.any()):
-			item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
 			item.Content = nil
 		case summary:
 			// The item keeps its text; a summary part it left empty takes the
@@ -388,11 +397,6 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			}
 			if rest := s.summaryText.unclaimed(claimed, int64(len(item.Summary))); rest != "" {
 				item.Summary = append(item.Summary, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
-			}
-			if s.reasoningText.any() && !s.summaryText.any() {
-				// The final summary was not streamed, so keep the received
-				// raw reasoning before the final summary.
-				item.Summary = append([]apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}, item.Summary...)
 			}
 		default:
 			item.Content = append([]apicompat.ResponsesContentPart(nil), item.Content...)
@@ -497,10 +501,11 @@ func (s *openAICompatOutputSlot) buildToolCall() (apicompat.ResponsesOutput, boo
 	if item.Type == "custom_tool_call" {
 		arguments = item.Input
 	}
-	if arguments == "" {
+	// The argument completion event supersedes an initial item's placeholder.
+	if s.argsDone != "" && (s.done == nil || arguments == "") {
 		arguments = s.argsDone
 	}
-	if arguments == "" {
+	if arguments == "" || (s.done == nil && strings.TrimSpace(arguments) == "{}" && s.args.Len() > 0 && s.argsDone == "") {
 		arguments = s.args.String()
 	}
 	if item.Type == "custom_tool_call" {
