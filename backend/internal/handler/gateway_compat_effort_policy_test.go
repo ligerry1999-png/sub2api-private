@@ -97,6 +97,7 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 				}{
 					{name: "ceiling", effort: "high", ceiling: "medium", want: "medium"},
 					{name: "mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "low"}}, want: "low"},
+					{name: "higher effort maps to the same value", effort: "xhigh", mappings: []service.ReasoningEffortMapping{{From: "xhigh", To: "low"}}, want: "low"},
 					{name: "mapping then ceiling", effort: "low", ceiling: "medium", mappings: []service.ReasoningEffortMapping{{From: "low", To: "high"}}, want: "medium"},
 					{name: "model mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "low", MatchType: "exact", Model: model}}, want: "low"},
 					{name: "other model mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "low", MatchType: "exact", Model: "other-model"}}, want: "high"},
@@ -195,6 +196,8 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 						require.Equal(t, tc.want, gjson.GetBytes(upstream.bodies[0], "output_config.effort").String())
 						require.Equal(t, model, gjson.GetBytes(upstream.bodies[0], "model").String())
 						require.Contains(t, recorder.Body.String(), "partial")
+						require.Len(t, billingRepo.commands, 1)
+						require.Equal(t, service.HashUsageRequestPayload(body), billingRepo.commands[0].RequestPayloadHash)
 						require.Len(t, usageRepo.created, 1)
 						usage := <-usageRepo.created
 						if tc.effort == "" {

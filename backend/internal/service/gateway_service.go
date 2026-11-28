@@ -1107,6 +1107,15 @@ func (s *GatewayService) ReleaseStickySessionReservation(ctx context.Context, gr
 	return err
 }
 
+// ConfirmStickySessionForForward commits a still-current provisional attempt.
+// Requests with no reservation use the existing account comparison.
+func (s *GatewayService) ConfirmStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) error {
+	if cache, ok := s.cache.(gatewayCompatStickySessionCache); ok && revision != "" {
+		return cache.ConfirmSessionBindingAttempt(ctx, derefGroupID(groupID), sessionHash, accountID, revision, stickySessionTTL)
+	}
+	return s.BindStickySessionUnlessRebound(ctx, groupID, sessionHash, accountID)
+}
+
 // bindGatewayStickySessionDuringSelection preserves the normal eager sticky
 // behavior unless a profit gate is installed. Profit-controlled requests bind
 // only after the terminal post-slot check, otherwise a rejected candidate could

@@ -37,6 +37,27 @@ func IsAntigravityCompatCommittedNoContent(err error) bool {
 	return errors.As(err, &target)
 }
 
+// BeginCompatStickyForward shares a provisional affinity with concurrent
+// requests until there is a forwarding result. Antigravity also tracks
+// established bindings because an empty committed stream can retire them.
+func (s *GatewayService) BeginCompatStickyForward(ctx context.Context, selection *AccountSelectionResult, sessionHash string, antigravity bool) string {
+	profitAdmitted := selection.ProfitGateActive()
+	if profitAdmitted {
+		groupID, accountID := selection.StickyGroupID, selection.Account.ID
+		revision, err := s.ReserveStickySessionForForward(ctx, groupID, sessionHash, accountID, true)
+		if err != nil {
+			slog.Warn("compat_sticky_reservation_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
+		}
+		if revision != "" {
+			return revision
+		}
+	}
+	if profitAdmitted || antigravity {
+		return s.MarkAntigravityCompatStickyBinding(ctx, selection.StickyGroupID, sessionHash, selection.Account.ID)
+	}
+	return ""
+}
+
 // MarkAntigravityCompatStickyBinding marks the existing binding for one
 // request. Only an existing binding to the selected account is marked.
 func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64) string {
@@ -56,7 +77,7 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 }
 
 // CompleteAntigravityCompatStickyBinding records the outcome of one tracked
-// request. A metered partial response still confirms the account that served it.
+// compatible request. A metered partial response still confirms the account that served it.
 func (s *GatewayService) CompleteAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, result *ForwardResult, err error) bool {
 	if revision == "" || sessionHash == "" || accountID <= 0 {
 		return false

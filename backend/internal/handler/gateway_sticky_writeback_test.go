@@ -289,8 +289,13 @@ func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T
 			client := redis.NewClient(&redis.Options{Addr: redisTest.Addr()})
 			t.Cleanup(func() { _ = client.Close() })
 			cache := repository.NewGatewayCache(client)
+			failForward := false
 			upstream := &stickyWritebackUpstream{responses: map[int64]func() *http.Response{
 				account.ID: func() *http.Response {
+					if failForward {
+						return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}},
+							Body: io.NopCloser(strings.NewReader(`{"error":{"message":"request rejected"}}`))}
+					}
 					payload := `data: {"response":{"responseId":"resp_buffered","candidates":[{"content":{"parts":[{"text":"served"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":3}}}`
 					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
 						Body: io.NopCloser(strings.NewReader(payload + "\n\n"))}
@@ -309,7 +314,7 @@ func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T
 				antigravityGatewayService: service.NewAntigravityGatewayService(nil, cache, snapshot, &service.AntigravityTokenProvider{}, nil, upstream, service.NewSettingService(&ingressRejectSettingRepo{}, cfg), nil),
 				concurrencyHelper:         NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
 			}
-			send := func() {
+			send := func() *httptest.ResponseRecorder {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
 				c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)).
@@ -319,10 +324,11 @@ func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T
 				c.Set(string(middleware.ContextKeyAPIKey), key)
 				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9403})
 				tc.serve(handler, c)
-				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-				require.Contains(t, rec.Body.String(), "served")
+				return rec
 			}
-			send()
+			rec := send()
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "served")
 			const prefix = "sticky_session:9400:"
 			keys := redisTest.Keys()
 			require.Len(t, keys, 1)
@@ -331,7 +337,9 @@ func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T
 			pending := gateway.MarkAntigravityCompatStickyBinding(ctx, &group.ID, session, account.ID)
 			require.NotEmpty(t, pending)
 
-			send()
+			rec = send()
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			require.Contains(t, rec.Body.String(), "served")
 			markers, ok := cache.(interface {
 				FinishSessionBindingAttempt(context.Context, int64, string, int64, string, bool) (bool, error)
 			})
@@ -342,6 +350,22 @@ func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T
 			bound, err := cache.GetSessionAccountID(ctx, group.ID, session)
 			require.NoError(t, err)
 			require.Equal(t, account.ID, bound)
+
+			group.ProfitControlEnabled = true
+			group.ProfitMinMargin = 0.5
+			accountRate := 0.1
+			account.RateMultiplier = &accountRate
+			require.NoError(t, cache.DeleteSessionAccountID(ctx, group.ID, session))
+			messagesAttempt, err := gateway.ReserveStickySessionForForward(ctx, &group.ID, session, account.ID, true)
+			require.NoError(t, err)
+			require.NotEmpty(t, messagesAttempt)
+			failForward = true
+			rec = send()
+			require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest, rec.Body.String())
+			require.Equal(t, account.ID, upstream.seen[len(upstream.seen)-1])
+			require.NoError(t, gateway.ReleaseStickySessionReservation(ctx, &group.ID, session, account.ID, messagesAttempt))
+			_, err = cache.GetSessionAccountID(ctx, group.ID, session)
+			require.ErrorIs(t, err, service.ErrStickySessionNotFound, "two failed forwards must not confirm a provisional binding")
 		})
 	}
 }
