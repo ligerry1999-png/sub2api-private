@@ -45,9 +45,22 @@ func buildOpenAIResponsesSessionWindowKey(groupID int64, sessionHash string) str
 	return fmt.Sprintf("%s%d:%s", openAIResponsesSessionWindowPrefix, groupID, sessionHash)
 }
 
+var getStickySessionScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if current == false or redis.call('HEXISTS', KEYS[2], 'cleanup_requested') == 0 then
+  return current
+end
+` + stickyAttemptClock + pruneExpiredStickyAttempts + `
+if redis.call('HLEN', KEYS[2]) == 1 then
+  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+  return false
+end
+return current
+`)
+
 func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, sessionHash string) (int64, error) {
 	key := buildSessionKey(groupID, sessionHash)
-	accountID, err := c.rdb.Get(ctx, key).Int64()
+	accountID, err := getStickySessionScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key), sessionRevisionKey(key)}).Int64()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return 0, service.ErrStickySessionNotFound
@@ -94,16 +107,20 @@ var refreshStickySessionScript = redis.NewScript(`
 if redis.call('EXISTS', KEYS[2]) ~= 0 then
   return 0
 end
-local refreshed = redis.call('PEXPIRE', KEYS[1], ARGV[1])
+local refreshed = redis.call('EXPIRE', KEYS[1], ARGV[1])
 if refreshed ~= 0 then
-  redis.call('PEXPIRE', KEYS[3], ARGV[1])
+  redis.call('EXPIRE', KEYS[3], ARGV[1])
 end
 return refreshed
 `)
 
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
-	return refreshStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, ttl.Milliseconds()).Err()
+	seconds := int64(ttl / time.Second)
+	if ttl > 0 && seconds == 0 {
+		seconds = 1
+	}
+	return refreshStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, seconds).Err()
 }
 
 // DeleteSessionAccountID 删除粘性会话与账号的绑定关系。

@@ -234,6 +234,51 @@ func TestGatewayCacheReservedStickyBindingWaitsForOtherAttempts(t *testing.T) {
 	}
 }
 
+func TestGatewayCacheCompatibilityCleanupKeepsInFlightForward(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "compat-empty-while-forward-active"
+	const ttl = time.Minute
+	forward, err := cache.ReserveSessionAccountID(ctx, groupID, session, accountID, ttl, true)
+	require.NoError(t, err)
+	require.NotEmpty(t, forward)
+	compat, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, ttl)
+	require.NoError(t, err)
+	require.NotEmpty(t, compat)
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, compat, true)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	current, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, accountID, current)
+	bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, accountID, ttl)
+	require.NoError(t, err)
+	require.True(t, bound)
+	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, accountID, forward)
+	require.NoError(t, err)
+	require.False(t, deleted)
+}
+
+func TestGatewayCacheRefreshStickyTTLWithPositiveSubsecondDuration(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "subsecond-refresh"
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, time.Minute))
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, 500*time.Microsecond))
+	bound, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, accountID, bound)
+	require.Equal(t, time.Second, mr.TTL(buildSessionKey(groupID, session)))
+}
+
 func TestGatewayCacheCompatibilityAttemptUsesRenewedBindingTTL(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
@@ -324,6 +369,41 @@ func TestGatewayCacheLastExpiredAttemptCompletesPendingCleanup(t *testing.T) {
 	require.True(t, deleted)
 	_, err = cache.GetSessionAccountID(ctx, groupID, session)
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestGatewayCacheLookupCleansAbandonedCompatibilityAttempt(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "abandoned-cleanup-before-scheduling"
+	const attemptTTL = time.Minute
+	now := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
+	mr.SetTime(now)
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, time.Hour))
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	abandoned, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, abandoned)
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	bound, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, accountID, bound)
+
+	mr.FastForward(attemptTTL + time.Second)
+	mr.SetTime(now.Add(attemptTTL + time.Second))
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, time.Hour))
+	_, err = cache.GetSessionAccountID(ctx, groupID, session)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+	boundElsewhere, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, accountID+1, time.Hour)
+	require.NoError(t, err)
+	require.True(t, boundElsewhere)
 }
 
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
