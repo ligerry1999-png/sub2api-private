@@ -122,6 +122,7 @@ type antigravityUsageCache struct {
 	usageInfo *UsageInfo
 	timestamp time.Time
 	startedAt time.Time
+	degraded  bool
 }
 
 const (
@@ -502,11 +503,12 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 				}
 				// 只有上游刚返回的观测可回写被动数据和解除限流。
 				observedAt := time.Now()
-				s.syncActiveToPassive(ctx, account, s.buildUsageInfo(resp, &observedAt))
-				s.cache.apiCache.Store(accountID, &apiUsageCache{
-					response:  resp,
-					timestamp: observedAt,
-				})
+				if s.syncActiveToPassive(ctx, account, s.buildUsageInfo(resp, &observedAt)) {
+					s.cache.apiCache.Store(accountID, &apiUsageCache{
+						response:  resp,
+						timestamp: observedAt,
+					})
+				}
 				return resp, nil
 			})
 			if flightErr != nil {
@@ -755,12 +757,13 @@ func buildPassiveUsageWindow(extra map[string]any, utilKey, resetKey string) *Us
 // 主动查询是“重置卡生效后额度已恢复”最直接的观测点：这里在拿到 API 明确回报的
 // 7d_oi 用量后，顺手撤销窗口耗尽写入的模型级限流。回填被动采样发生在调用方，
 // 因此本函数的 usage.SevenDayFable 一定是上游返回值，不会把旧采样当成恢复依据。
-func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *Account, usage *UsageInfo) {
+func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *Account, usage *UsageInfo) bool {
 	if account == nil {
-		return
+		return true
 	}
 	accountID := account.ID
 	extraUpdates := make(map[string]any, 4)
+	persisted := true
 
 	if usage.FiveHour != nil {
 		extraUpdates["session_window_utilization"] = usage.FiveHour.Utilization / 100
@@ -781,6 +784,7 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	if len(extraUpdates) > 0 {
 		extraUpdates["passive_usage_sampled_at"] = time.Now().UTC().Format(time.RFC3339)
 		if err := s.accountRepo.UpdateExtra(ctx, accountID, extraUpdates); err != nil {
+			persisted = false
 			slog.Warn("sync_active_to_passive_failed", "account_id", accountID, "error", err)
 		}
 	}
@@ -789,6 +793,7 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	// 读这个字段作为窗口结束时间；只塞 Extra 会让 UI 一直拿到上个窗口的过期时间。
 	if usage.FiveHour != nil && usage.FiveHour.ResetsAt != nil {
 		if err := s.accountRepo.UpdateSessionWindowEnd(ctx, accountID, *usage.FiveHour.ResetsAt); err != nil {
+			persisted = false
 			slog.Warn("sync_active_to_passive_session_window_end_failed", "account_id", accountID, "error", err)
 		}
 	}
@@ -796,6 +801,7 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	if observedFable {
 		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, fable.Utilization/100)
 	}
+	return persisted
 }
 
 func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
@@ -1206,8 +1212,16 @@ func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUs
 		if !loaded {
 			return
 		}
-		if previous, ok := existing.(*antigravityUsageCache); ok && !previous.startedAt.Before(entry.startedAt) {
-			return
+		if previous, ok := existing.(*antigravityUsageCache); ok {
+			if entry.degraded && !previous.degraded && previous.usageInfo != nil &&
+				time.Since(previous.timestamp) < antigravityCacheTTL(previous.usageInfo) {
+				// A forced refresh still reports its failure to the caller. Keep
+				// recent good quota available for later ordinary reads.
+				return
+			}
+			if (entry.degraded || !previous.degraded) && !previous.startedAt.Before(entry.startedAt) {
+				return
+			}
 		}
 		if c.antigravityCache.CompareAndSwap(accountID, existing, entry) {
 			return
@@ -1253,6 +1267,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 			usageInfo: usage,
 			timestamp: time.Now(),
 			startedAt: startedAt,
+			degraded:  err != nil,
 		})
 		return usage, nil
 	})

@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // sessionWindowSyncRepo 记录 syncActiveToPassive 触发的所有写操作。
@@ -14,6 +17,7 @@ type sessionWindowSyncRepo struct {
 	mu                sync.Mutex
 	extraUpdates      []map[string]any
 	sessionWindowEnds []sessionWindowEndCall
+	extraFailures     int
 }
 
 type sessionWindowEndCall struct {
@@ -24,12 +28,53 @@ type sessionWindowEndCall struct {
 func (r *sessionWindowSyncRepo) UpdateExtra(_ context.Context, _ int64, updates map[string]any) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.extraFailures > 0 {
+		r.extraFailures--
+		return errors.New("temporary usage snapshot write failure")
+	}
 	copied := make(map[string]any, len(updates))
 	for k, v := range updates {
 		copied[k] = v
 	}
 	r.extraUpdates = append(r.extraUpdates, copied)
 	return nil
+}
+
+type countedClaudeUsageFetcher struct {
+	ClaudeUsageFetcher
+	calls int
+}
+
+func (f *countedClaudeUsageFetcher) FetchUsageWithOptions(context.Context, *ClaudeUsageFetchOptions) (*ClaudeUsageResponse, error) {
+	f.calls++
+	response := &ClaudeUsageResponse{}
+	response.FiveHour.Utilization = 53
+	return response, nil
+}
+
+func TestAnthropicUsageReadRetriesFailedPassiveWrite(t *testing.T) {
+	repo := &sessionWindowSyncRepo{extraFailures: 1}
+	fetcher := &countedClaudeUsageFetcher{}
+	svc := &AccountUsageService{accountRepo: repo, usageFetcher: fetcher, cache: NewUsageCache()}
+	account := &Account{
+		ID: 82, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive,
+		Credentials: map[string]any{"access_token": "fixture"},
+	}
+
+	usage, err := svc.GetUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.Equal(t, float64(53), usage.FiveHour.Utilization)
+	require.Empty(t, repo.extraUpdates)
+
+	_, err = svc.GetUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.Len(t, repo.extraUpdates, 1)
+	require.Equal(t, 0.53, repo.extraUpdates[0]["session_window_utilization"])
+
+	_, err = svc.GetUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.Equal(t, 2, fetcher.calls)
+	require.Len(t, repo.extraUpdates, 1)
 }
 
 func (r *sessionWindowSyncRepo) UpdateSessionWindowEnd(_ context.Context, id int64, end time.Time) error {

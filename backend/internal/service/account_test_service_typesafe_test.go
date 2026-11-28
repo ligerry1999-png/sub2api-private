@@ -95,6 +95,15 @@ func TestTypeSafeAccountTestMappedModelForbiddenKeepsAccountState(t *testing.T) 
 	require.Zero(t, repo.errorCalls)
 }
 
+func TestTypeSafeAccountTestMappedModelWithRejectedKeyMarksError(t *testing.T) {
+	svc, repo, _, c, rec := newTypeSafeAccountTestFixture(t, http.StatusForbidden, `{"detail":"invalid key"}`)
+	repo.account.Credentials["model_mapping"] = map[string]any{"jev-latest": "decision-model-preview"}
+
+	require.Error(t, svc.TestAccountConnection(c, 31, "", "", AccountTestModeDefault))
+	require.Contains(t, rec.Body.String(), "invalid key")
+	require.Equal(t, 1, repo.errorCalls)
+}
+
 func TestTypeSafeAccountTestTransientFailureKeepsAccountState(t *testing.T) {
 	svc, repo, _, c, _ := newTypeSafeAccountTestFixture(t, http.StatusServiceUnavailable, `{"detail":"busy"}`)
 	require.Error(t, svc.TestAccountConnection(c, 31, "", "", AccountTestModeDefault))

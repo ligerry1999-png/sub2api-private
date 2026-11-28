@@ -1163,7 +1163,7 @@ func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, acco
 }
 
 func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, account *Account, resp *http.Response, omittedIdentity bool) {
-	if resp == nil || omittedIdentity {
+	if resp == nil || (omittedIdentity && (resp.StatusCode < 200 || resp.StatusCode >= 300)) {
 		return
 	}
 	now := time.Now()

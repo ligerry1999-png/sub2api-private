@@ -81,7 +81,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 		errMsg := fmt.Sprintf("API returned %d: %s", resp.StatusCode, truncateString(string(body), typeSafeTestMaxPreviewBytes))
 		// A mapped model can be forbidden even when the account key works.
 		keyRejected := resp.StatusCode == http.StatusUnauthorized ||
-			(resp.StatusCode == http.StatusForbidden && model == typesafe.JevLatestModel)
+			(resp.StatusCode == http.StatusForbidden && (model == typesafe.JevLatestModel || typeSafeTestExplicitKeyRejection(body)))
 		if keyRejected && s.accountRepo != nil {
 			_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
 		}
@@ -95,4 +95,19 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	s.sendEvent(c, TestEvent{Type: "content", Text: truncateString(string(decoded.Body), typeSafeTestMaxPreviewBytes)})
 	s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 	return nil
+}
+
+func typeSafeTestExplicitKeyRejection(body []byte) bool {
+	var response struct {
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(response.Detail)) {
+	case "invalid key", "invalid api key":
+		return true
+	default:
+		return false
+	}
 }

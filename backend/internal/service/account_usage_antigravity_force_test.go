@@ -38,10 +38,36 @@ func TestAntigravityQuotaCacheKeepsLatestStartedObservation(t *testing.T) {
 	})
 	s.cache.storeAntigravityUsage(7, &antigravityUsageCache{
 		usageInfo: &UsageInfo{Error: "older request failed"}, timestamp: now, startedAt: now.Add(-time.Minute),
+		degraded: true,
 	})
 	usage, ok := s.cachedAntigravityUsage(7, false)
 	if !ok || usage.Source != "newer" || usage.Error != "" {
 		t.Fatalf("expected the latest observation, got %+v", usage)
+	}
+}
+
+func TestAntigravityQuotaCacheKeepsSuccessfulObservationThroughTransientFailure(t *testing.T) {
+	for _, failureFirst := range []bool{false, true} {
+		s := &AccountUsageService{cache: NewUsageCache()}
+		now := time.Now()
+		good := &antigravityUsageCache{
+			usageInfo: &UsageInfo{Source: "upstream", FiveHour: &UsageProgress{Utilization: 12}},
+			timestamp: now, startedAt: now.Add(-5 * time.Second),
+		}
+		failed := &antigravityUsageCache{
+			usageInfo: &UsageInfo{Error: "short network failure"},
+			timestamp: now, startedAt: now.Add(-time.Second), degraded: true,
+		}
+		if failureFirst {
+			s.cache.storeAntigravityUsage(7, failed)
+			s.cache.storeAntigravityUsage(7, good)
+		} else {
+			s.cache.storeAntigravityUsage(7, good)
+			s.cache.storeAntigravityUsage(7, failed)
+		}
+		if usage, ok := s.cachedAntigravityUsage(7, false); !ok || usage.FiveHour == nil || usage.Error != "" {
+			t.Fatalf("expected the successful observation, got %+v", usage)
+		}
 	}
 }
 

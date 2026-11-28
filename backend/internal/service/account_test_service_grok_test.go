@@ -374,6 +374,24 @@ func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *tes
 	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
 	require.Zero(t, repo.tempUnschedCalls)
 	require.Zero(t, repo.rateLimitedCalls)
+	require.Zero(t, repo.updateCalls)
+
+	upstream.resp = &http.Response{
+		StatusCode: http.StatusOK,
+		Header: http.Header{
+			"X-Ratelimit-Limit-Requests":     []string{"10"},
+			"X-Ratelimit-Remaining-Requests": []string{"7"},
+		},
+		Body: io.NopCloser(strings.NewReader(`{"text":"probe audio"}`)),
+	}
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1950/test", nil)
+	require.NoError(t, svc.TestAccountConnection(c, account.ID, "", "", AccountTestModeGrokSTT))
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
+	require.Contains(t, rec.Body.String(), "stt ok")
+	require.Equal(t, 1, repo.updateCalls)
+	require.Contains(t, repo.updates[account.ID], grokQuotaSnapshotExtraKey)
 }
 
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {

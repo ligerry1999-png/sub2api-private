@@ -536,12 +536,13 @@ func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) 
 	if s.proxyProber == nil || proxy == nil {
 		return
 	}
+	checkedAt := time.Now()
 	exitInfo, latencyMs, err := s.proxyProber.ProbeProxy(ctx, proxy.URL())
 	if err != nil {
 		s.saveProxyLatency(ctx, proxy.ID, &ProxyLatencyInfo{
 			Success:   false,
 			Message:   err.Error(),
-			UpdatedAt: time.Now(),
+			UpdatedAt: checkedAt,
 		})
 		return
 	}
@@ -556,7 +557,7 @@ func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) 
 		CountryCode: exitInfo.CountryCode,
 		Region:      exitInfo.Region,
 		City:        exitInfo.City,
-		UpdatedAt:   time.Now(),
+		UpdatedAt:   checkedAt,
 	})
 }
 
