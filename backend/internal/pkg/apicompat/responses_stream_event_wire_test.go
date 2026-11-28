@@ -209,3 +209,19 @@ func TestResponsesStreamEventUnmarshal_ToolSearchObjectArguments(t *testing.T) {
 	require.NotNil(t, event.Item)
 	require.Equal(t, `{"query":"gmail"}`, event.Item.Arguments)
 }
+
+func TestResponsesStreamEventMarshalKeepsFunctionEncryptionMarker(t *testing.T) {
+	for _, marker := range []string{`null`, `[]`, `["argument"]`} {
+		event := ResponsesStreamEvent{Type: "response.output_item.done", Item: &ResponsesOutput{
+			Type: "function_call", ID: "tool_1", CallID: "call_1", Name: "fixture",
+			EncryptedFunctionArgs: json.RawMessage(marker), EncryptedContent: "sealed-content",
+		}}
+		wire, err := json.Marshal(event)
+		require.NoError(t, err)
+		var decoded ResponsesStreamEvent
+		require.NoError(t, json.Unmarshal(wire, &decoded))
+		require.NotNil(t, decoded.Item)
+		require.JSONEq(t, marker, string(decoded.Item.EncryptedFunctionArgs))
+		require.Equal(t, event.Item.EncryptedContent, decoded.Item.EncryptedContent)
+	}
+}

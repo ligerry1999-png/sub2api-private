@@ -62,6 +62,7 @@ func streamingWebSearchResults(t *testing.T, items ...string) map[string]string 
 			Item:        &item,
 		}, state)...)
 	}
+	events = append(events, FinalizeResponsesAnthropicStream(state)...)
 	var blocks []AnthropicContentBlock
 	for _, evt := range events {
 		if evt.Type == "content_block_start" && evt.ContentBlock != nil {
@@ -76,6 +77,37 @@ func TestResponsesEventToAnthropic_WebSearchSources(t *testing.T) {
 	require.Len(t, got, 2)
 	require.JSONEq(t, webSearchSourcesWantWS1, got["srvtoolu_ws_1"])
 	require.JSONEq(t, webSearchSourcesWantWS2, got["srvtoolu_ws_2"])
+}
+
+func TestResponsesEventToAnthropic_DeliversTerminalWebSearchSourcesOnce(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+		Type: "response.created", Response: &ResponsesResponse{ID: "resp_search"},
+	}, state)
+	item := decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q1"}}`)
+	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state)
+	require.Empty(t, events)
+	item = decodeWebSearchItem(t, webSearchCallWithTwoSources)
+	item.Action.Query = ""
+	events = ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+		Type:     "response.completed",
+		Response: &ResponsesResponse{ID: "resp_search", Status: "completed", Output: []ResponsesOutput{item}},
+	}, state)
+	var results []json.RawMessage
+	for _, event := range events {
+		if event.Type != "content_block_start" {
+			continue
+		}
+		if event.ContentBlock.Type == "server_tool_use" {
+			require.JSONEq(t, `{"query":"q1"}`, string(event.ContentBlock.Input))
+		}
+		if event.ContentBlock.Type == "web_search_tool_result" {
+			results = append(results, event.ContentBlock.Content)
+		}
+	}
+	require.Len(t, results, 1)
+	require.JSONEq(t, webSearchSourcesWantWS1, string(results[0]))
+	require.Empty(t, FinalizeResponsesAnthropicStream(state))
 }
 
 func TestResponsesToAnthropic_WebSearchSources(t *testing.T) {

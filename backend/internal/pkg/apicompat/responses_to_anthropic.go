@@ -229,6 +229,8 @@ type ResponsesEventToAnthropicState struct {
 	PendingThinkingSignature string
 	HasToolCall              bool
 	toolSearchEmitted        map[string]bool
+	pendingWebSearches       []anthropicWebSearch
+	webSearchEmitted         map[string]bool
 
 	// XAIServerSideSearch is set by callers whose upstream is xAI. A
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
@@ -314,6 +316,7 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 
 	var events []AnthropicStreamEvent
 	events = append(events, closeCurrentBlock(state)...)
+	events = append(events, resToAnthFinalizeWebSearches(nil, state)...)
 
 	stopReason := "end_turn"
 	if state.HasToolCall {
@@ -668,7 +671,7 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 
 	// Handle web_search_call → synthesize server_tool_use + web_search_tool_result blocks.
 	if evt.Item.Type == "web_search_call" && evt.Item.Status == "completed" {
-		return resToAnthHandleWebSearchDone(evt, state)
+		return resToAnthCollectWebSearch(evt.Item, evt.OutputIndex, state)
 	}
 	// The native tool_search_call carries its arguments only on done.
 	if evt.Item.Type == "tool_search_call" {
@@ -691,19 +694,66 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	return nil
 }
 
-// resToAnthHandleWebSearchDone converts an OpenAI web_search_call output item
-// into Anthropic server_tool_use + web_search_tool_result content block pairs.
-// This allows Claude Code to count the searches performed.
-func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	var events []AnthropicStreamEvent
-	events = append(events, closeCurrentBlock(state)...)
+type anthropicWebSearch struct {
+	toolUseID string
+	query     string
+	results   json.RawMessage
+}
 
-	toolUseID := "srvtoolu_" + evt.Item.ID
-	query := ""
-	if evt.Item.Action != nil {
-		query = evt.Item.Action.Query
+func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	id := item.ID
+	if id == "" {
+		id = fmt.Sprintf("index_%d", outputIndex)
 	}
-	inputJSON, _ := json.Marshal(map[string]string{"query": query})
+	search := anthropicWebSearch{toolUseID: "srvtoolu_" + id, results: webSearchCallResults(item)}
+	if state.webSearchEmitted[search.toolUseID] {
+		return nil
+	}
+	if item.Action != nil {
+		search.query = item.Action.Query
+	}
+	if string(search.results) == "[]" {
+		// Some providers deliver the sources only on the terminal response.
+		state.pendingWebSearches = append(state.pendingWebSearches, search)
+		return nil
+	}
+	if search.query == "" {
+		for _, pending := range state.pendingWebSearches {
+			if pending.toolUseID == search.toolUseID && pending.query != "" {
+				search.query = pending.query
+				break
+			}
+		}
+	}
+	return resToAnthEmitWebSearch(search, state)
+}
+
+func resToAnthFinalizeWebSearches(output []ResponsesOutput, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	var events []AnthropicStreamEvent
+	for index := range output {
+		item := &output[index]
+		if item.Type == "web_search_call" && item.Status == "completed" {
+			events = append(events, resToAnthCollectWebSearch(item, index, state)...)
+		}
+	}
+	for _, pending := range state.pendingWebSearches {
+		events = append(events, resToAnthEmitWebSearch(pending, state)...)
+	}
+	state.pendingWebSearches = nil
+	return events
+}
+
+// Emit a completed web search as a server tool use and its accompanying result.
+func resToAnthEmitWebSearch(search anthropicWebSearch, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	if state.webSearchEmitted[search.toolUseID] {
+		return nil
+	}
+	if state.webSearchEmitted == nil {
+		state.webSearchEmitted = make(map[string]bool)
+	}
+	state.webSearchEmitted[search.toolUseID] = true
+	events := closeCurrentBlock(state)
+	inputJSON, _ := json.Marshal(map[string]string{"query": search.query})
 
 	// Emit server_tool_use block (start + stop).
 	idx1 := state.ContentBlockIndex
@@ -712,7 +762,7 @@ func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEve
 		Index: &idx1,
 		ContentBlock: &AnthropicContentBlock{
 			Type:  "server_tool_use",
-			ID:    toolUseID,
+			ID:    search.toolUseID,
 			Name:  "web_search",
 			Input: inputJSON,
 		},
@@ -730,8 +780,8 @@ func resToAnthHandleWebSearchDone(evt *ResponsesStreamEvent, state *ResponsesEve
 		Index: &idx2,
 		ContentBlock: &AnthropicContentBlock{
 			Type:      "web_search_tool_result",
-			ToolUseID: toolUseID,
-			Content:   webSearchCallResults(evt.Item),
+			ToolUseID: search.toolUseID,
+			Content:   search.results,
 		},
 	})
 	events = append(events, AnthropicStreamEvent{
@@ -783,6 +833,11 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	var events []AnthropicStreamEvent
 	events = append(events, closeCurrentBlock(state)...)
 	events = append(events, resToAnthRecoverTerminalText(evt, state)...)
+	var output []ResponsesOutput
+	if evt.Response != nil {
+		output = evt.Response.Output
+	}
+	events = append(events, resToAnthFinalizeWebSearches(output, state)...)
 
 	stopReason := "end_turn"
 	if evt.Usage != nil {
