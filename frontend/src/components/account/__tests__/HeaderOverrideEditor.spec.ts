@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { createI18n } from 'vue-i18n'
 import { createPinia } from 'pinia'
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import HeaderOverrideEditor from '../HeaderOverrideEditor.vue'
 import type { HeaderOverrideRow } from '../credentialsBuilder'
 
@@ -82,6 +82,21 @@ describe('HeaderOverrideEditor', () => {
       { name: 'X-Gateway-User-Id', value: 'fixed' },
       { name: '', value: '{{user_id}}' }
     ])
+    wrapper.unmount()
+  })
+
+  it('inserts into the previous value selection when the variable button has keyboard focus', async () => {
+    const { wrapper, rows } = mountEditor([{ name: 'x-trace', value: 'u=?;end' }])
+    const input = wrapper.get<HTMLInputElement>('[data-testid="header-override-value"]').element
+    const variable = wrapper.get<HTMLButtonElement>('[data-testid="header-override-variable-request_id"]')
+    input.focus()
+    input.setSelectionRange(2, 3)
+    variable.element.focus()
+    variable.element.click()
+    await nextTick()
+    expect(rows.value).toEqual([{ name: 'x-trace', value: 'u={{request_id}};end' }])
+    expect(document.activeElement).toBe(input)
+    expect(input.selectionStart).toBe('u={{request_id}}'.length)
     wrapper.unmount()
   })
 

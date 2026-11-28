@@ -119,7 +119,7 @@
         class="group flex items-start gap-2 rounded-lg border border-gray-200 bg-white px-2.5 py-2 text-left transition-colors hover:border-primary-400 hover:bg-primary-50/60 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-dark-500 dark:bg-dark-800 dark:hover:border-primary-500 dark:hover:bg-primary-900/20"
         :data-testid="`header-override-variable-${variable}`"
         @mousedown.prevent
-        @click="insertVariable(variable)"
+        @click="insertVariable(variable, $event)"
       >
         <span class="min-w-0 flex-1">
           <span class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -265,8 +265,7 @@ const rowPreviews = computed<Array<PreviewPart[] | null>>(() =>
   })
 )
 
-// 当前聚焦的值输入框。变量按钮用 mousedown.prevent 保住焦点，
-// 因此"点击时焦点仍在某个值输入框"就等价于"用户想插到这里"。
+// 保留最近编辑的值输入框，方便键盘移到变量按钮后仍能在原处插入。
 let focusedValueRow: HeaderOverrideRow | null = null
 let focusedValueInput: HTMLInputElement | null = null
 
@@ -275,13 +274,15 @@ const rememberValueInput = (row: HeaderOverrideRow, event: FocusEvent) => {
   focusedValueInput = event.target as HTMLInputElement
 }
 
-const insertVariable = async (variable: HeaderOverrideVariable) => {
+const insertVariable = async (variable: HeaderOverrideVariable, event: MouseEvent) => {
   const token = headerOverrideVariableToken(variable)
   const suggested = HEADER_OVERRIDE_VARIABLE_SUGGESTED_NAMES[variable]
   const existing = props.rows.find((item) => item.name.trim().toLowerCase() === suggested)
   const row = focusedValueRow
   const input = focusedValueInput
-  if (!row || !input || document.activeElement !== input || !props.rows.includes(row)) {
+  const keyboardActivation = event.detail === 0 && document.activeElement === event.currentTarget
+  if (!row || !input?.isConnected || !props.rows.includes(row) ||
+      (document.activeElement !== input && !keyboardActivation)) {
     // 没有正在编辑的值输入框：新增一行，带上建议的请求头名。
     // 建议名已被占用时：同值视为已添加（连点不产生重名行），否则留空名称由管理员自行命名。
     if (existing?.value.trim() === token) return
@@ -295,7 +296,10 @@ const insertVariable = async (variable: HeaderOverrideVariable) => {
   if (!row.name.trim() && !existing) row.name = suggested
   const caret = start + token.length
   await nextTick()
-  if (input.isConnected) input.setSelectionRange(caret, caret)
+  if (input.isConnected) {
+    if (keyboardActivation) input.focus()
+    input.setSelectionRange(caret, caret)
+  }
 }
 
 const addRow = () => {
