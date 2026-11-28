@@ -33,6 +33,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		nextPrevious      string
 		store             bool
 		firstTurnUnstored bool
+		nextTurnUnstored  bool
 		independent       bool
 		wantReconnect     bool
 		wantFailClose     bool
@@ -52,6 +53,11 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			nextFields: search, nextInput: toolOutput, wantReconnect: true,
 			wantTypes: []string{"message", "reasoning", "message", "function_call", "function_call_output"}},
 		{name: "stored continuation survives reconnect", accountType: AccountTypeOAuth, store: true, nextFields: search, nextInput: userInput, nextPrevious: "resp_stored", wantReconnect: true, wantTypes: []string{"message"}},
+		{name: "unstored search continues a stored parent from before the socket", accountType: AccountTypeOAuth, store: true, nextTurnUnstored: true,
+			firstFields: `,"previous_response_id":"resp_older_stored"`, firstOutput: firstOutput,
+			nextFields: search, nextInput: toolOutput, wantReconnect: true, wantTypes: []string{"function_call_output"}},
+		{name: "unstored search keeps provider-resolved stored parent", accountType: AccountTypeOAuth, store: true, nextTurnUnstored: true,
+			nextPrevious: "resp_external_stored", nextFields: search, nextInput: userInput, wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "string input continuation becomes a user message", accountType: AccountTypeOAuth, nextFields: search, nextInput: `"continue"`, wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "independent string input keeps shorthand", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
 	} {
@@ -137,7 +143,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			if !tc.independent {
 				nextFields = fmt.Sprintf(`,"previous_response_id":%q`, previous) + nextFields
 			}
-			write(tc.store, nextFields, tc.nextInput)
+			write(tc.store && !tc.nextTurnUnstored, nextFields, tc.nextInput)
 			if tc.wantFailClose {
 				_, _, err := client.Read(ctx)
 				require.Error(t, err)
@@ -163,8 +169,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			require.Len(t, second.writes, 3)
 			forwarded, err := json.Marshal(second.writes[0])
 			require.NoError(t, err)
-			require.Equal(t, tc.store, gjson.GetBytes(forwarded, "store").Bool())
-			if tc.store && !tc.firstTurnUnstored {
+			require.Equal(t, tc.store && !tc.nextTurnUnstored, gjson.GetBytes(forwarded, "store").Bool())
+			usesStoredParent := tc.store && !tc.firstTurnUnstored
+			if usesStoredParent {
 				require.Equal(t, previous, gjson.GetBytes(forwarded, "previous_response_id").String())
 			} else {
 				require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
@@ -178,7 +185,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			} else {
 				require.Equal(t, tc.wantTypes, types)
 			}
-			if tc.firstOutput != "" {
+			if tc.firstOutput != "" && !usesStoredParent {
 				require.Contains(t, string(forwarded), "Run lookup for my original question")
 				require.Contains(t, string(forwarded), "Keep this reasoning")
 				require.Contains(t, string(forwarded), "Keep this answer")

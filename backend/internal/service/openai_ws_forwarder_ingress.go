@@ -1617,7 +1617,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		replayHasFunctionCallOutput := currentTurnReplayInputExists &&
 			openAIWSRawItemsHasFunctionCallOutput(currentTurnReplayInput)
 		hasFunctionCallOutput = hasFunctionCallOutput || replayHasFunctionCallOutput
-		if storeDisabled && turn > 1 && currentPreviousResponseID != "" {
+		chainsFromLastTurn := currentPreviousResponseID != "" && currentPreviousResponseID == lastTurnResponseID
+		storedSearchParent := storeDisabled && currentPreviousResponseID != "" &&
+			!(chainsFromLastTurn && lastTurnStoreDisabled) && account.IsOpenAIOAuthLike() &&
+			s.isOpenAIWSStoreRecoveryAllowed(account) && openAIWSWebSearchDeclared(currentPayload)
+		if storeDisabled && turn > 1 && currentPreviousResponseID != "" && !storedSearchParent {
 			shouldKeepPreviousResponseID := false
 			strictReason := ""
 			var strictErr error
@@ -1719,10 +1723,11 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		requiresWebSearch := account.IsOpenAIOAuthLike() && openAIWSWebSearchDeclared(currentPayload)
 		if requiresWebSearch && sessionLease.initializedWithoutWebSearch() {
 			// store:true applies to this turn only. It cannot make the
-			// previous turn available on a newly opened websocket.
+			// previous turn available on a new socket. With recovery enabled,
+			// the provider can resolve a parent reference on a store:false turn.
 			previousWasUnstored := lastTurnStoreDisabled && currentPreviousResponseID != "" &&
 				currentPreviousResponseID == lastTurnResponseID
-			replayOnNewSocket := storeDisabled || previousWasUnstored
+			replayOnNewSocket := previousWasUnstored || (storeDisabled && !storedSearchParent)
 			if replayOnNewSocket && !currentTurnReplayInputComplete {
 				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "web search activation requires complete input history; please reconnect with full input", nil)
 			}
