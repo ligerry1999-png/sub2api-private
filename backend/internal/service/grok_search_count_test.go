@@ -26,13 +26,15 @@ func TestCountGrokNativeSearchCalls_ServerSideSearchCustomToolCall(t *testing.T)
 	xSearch := `{"type":"custom_tool_call","id":"ctc_1","call_id":"xs_1","name":"x_keyword_search","input":"{}"}`
 	attachment := `{"type":"custom_tool_call","id":"ctc_2","call_id":"as_1","name":"attachment_search","input":"{}"}`
 	client := `{"type":"custom_tool_call","id":"ctc_3","call_id":"call_1","name":"exec","input":"dir"}`
+	failed := `{"type":"custom_tool_call","id":"ctc_4","call_id":"xs_2","name":"x_thread_fetch","status":"failed"}`
 
-	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes([]byte(`{"output":[`+xSearch+`,`+attachment+`,`+client+`]}`)))
+	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes([]byte(`{"output":[`+xSearch+`,`+attachment+`,`+client+`,`+failed+`]}`)))
 	require.Equal(t, 0, countGrokNativeSearchCallsFromJSONBytes([]byte(`{"output":[`+client+`]}`)))
 
 	sse := stringsJoin(
 		`data: {"type":"response.output_item.done","item":`+xSearch+`}`,
 		`data: {"type":"response.output_item.done","item":`+client+`}`,
+		`data: {"type":"response.output_item.done","item":`+failed+`}`,
 		`data: {"type":"response.completed","response":{"output":[`+xSearch+`,`+client+`]}}`,
 	)
 	require.Equal(t, 1, countGrokNativeSearchCallsFromSSEBody(sse), "item.done and the terminal output list the same call once")

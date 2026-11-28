@@ -49,7 +49,7 @@ func (b *geminiToolCallBoundary) observe(fc map[string]any) {
 	_, b.stringArgs = fc["args"].(string)
 }
 
-func geminiToolCallArgsJSON(args any) string {
+func (b *geminiToolCallBoundary) argumentsJSON(seenJSON string, args any) string {
 	switch v := args.(type) {
 	case nil:
 	case string:
@@ -57,8 +57,21 @@ func geminiToolCallArgsJSON(args any) string {
 			return v
 		}
 	default:
-		if b, err := json.Marshal(args); err == nil && len(b) > 0 {
-			return string(b)
+		if encoded, err := json.Marshal(args); err == nil && len(encoded) > 0 {
+			snapshot := string(encoded)
+			if b.stringArgs && json.Valid([]byte(seenJSON)) {
+				decoder := json.NewDecoder(strings.NewReader(seenJSON))
+				decoder.UseNumber()
+				var received any
+				if decoder.Decode(&received) == nil {
+					if canonical, err := json.Marshal(received); err == nil && string(canonical) == snapshot {
+						// A terminal object may sort keys differently from
+						// the string already sent to the client.
+						return seenJSON
+					}
+				}
+			}
+			return snapshot
 		}
 	}
 	return "{}"

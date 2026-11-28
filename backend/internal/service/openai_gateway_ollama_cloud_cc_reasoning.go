@@ -148,7 +148,7 @@ func normalizeOllamaCloudChatCompletionsResponseJSON(body []byte) []byte {
 			if !obj.Exists() || !obj.IsObject() {
 				continue
 			}
-			if obj.Get("reasoning_content").Exists() {
+			if value := obj.Get("reasoning_content"); value.Exists() && value.Type != gjson.Null {
 				continue
 			}
 			src, ok := jsonNonEmptyString(obj.Get("reasoning"))

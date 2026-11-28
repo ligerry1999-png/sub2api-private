@@ -89,6 +89,9 @@ func TestCodexCatalogAudioFromLiveAPIKeyManifest(t *testing.T) {
 			t.Run(fixture.name+"/"+tc.name, func(t *testing.T) {
 				account := native
 				account.Extra = tc.extra
+				account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+					"gpt-6.2-sol": {InputModalities: []string{"text"}},
+				}})
 				body := convertOpenAIModelListToCodexManifestForAccount([]byte(fixture.body), &account)
 				response := &OpenAIModelsResponse{
 					Body:                         body,
@@ -100,6 +103,22 @@ func TestCodexCatalogAudioFromLiveAPIKeyManifest(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestCodexModelListHonorsMappedImageDeclaration(t *testing.T) {
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url":      "https://vision.example/v1",
+			"model_mapping": map[string]any{"vision-alias": "qwen3-vl"},
+		},
+		Extra: map[string]any{ImageInputModelsExtraKey: []any{"qwen3-vl"}},
+	}
+	raw := []byte(`{"data":[{"id":"vision-alias"}]}`)
+	manifest := convertOpenAIModelListToCodexManifestForAccount(raw, account)
+	require.Equal(t, []any{"text", "image"}, decodeCodexManifestModels(t, manifest)[0]["input_modalities"])
+	completed, err := completeAPIKeyCodexModelsManifestMetadata([]byte(`{"models":[{"slug":"vision-alias"}]}`), true, account)
+	require.NoError(t, err)
+	require.Equal(t, []any{"text", "image"}, decodeCodexManifestModels(t, completed)[0]["input_modalities"])
 }
 
 func TestCodexCatalogUsesAntigravityCapabilitiesInGeminiMixedGroup(t *testing.T) {

@@ -1341,6 +1341,18 @@ func TestGatewayService_ParseSSEUsagePassthrough_FallbackFromUsageNode(t *testin
 	require.Equal(t, 3, usage.CacheCreationInputTokens)
 }
 
+func TestGatewayService_ParseSSEUsagePassthrough_CacheReadPrecedence(t *testing.T) {
+	var usage ClaudeUsage
+	parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{"input_tokens":12}},"usage":{"cached_tokens":9}}`, &usage)
+	require.Equal(t, 9, usage.CacheReadInputTokens)
+	parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"cache_read_input_tokens":30}}`, &usage)
+	parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"output_tokens":2,"cached_tokens":5}}`, &usage)
+	require.Equal(t, 30, usage.CacheReadInputTokens)
+	parseSSEUsagePassthrough(`{"type":"message_delta","usage":{"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":100}}`, &usage)
+	require.Zero(t, usage.CacheReadInputTokens)
+	require.Equal(t, 100, usage.InputTokens)
+}
+
 func TestGatewayService_ParseSSEUsagePassthrough_OtherEventCacheCreation(t *testing.T) {
 	tests := []struct {
 		name          string

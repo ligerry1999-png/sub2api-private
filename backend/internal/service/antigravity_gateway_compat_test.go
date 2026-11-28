@@ -1577,6 +1577,11 @@ func TestAntigravityCompatInterleavedThoughtChunksResetIdleTimeout(t *testing.T)
 	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }()
+	deadline := time.AfterFunc(6*time.Second, func() {
+		_ = writer.CloseWithError(context.DeadlineExceeded)
+		_ = reader.CloseWithError(context.DeadlineExceeded)
+	})
+	t.Cleanup(func() { deadline.Stop() })
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},

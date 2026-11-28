@@ -25,6 +25,17 @@ type geminiCompatHTTPUpstreamStub struct {
 	lastReq  *http.Request
 }
 
+func TestCollectedGeminiAnswerKeepsTextBeforeThought(t *testing.T) {
+	reply := "data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"答"}]}}]}}` + "\n\n" +
+		"data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"reasoning","thought":true},{"text":"案"},{"text":"。"}]}}]}}` + "\n\n"
+	response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
+	require.NoError(t, err)
+	parts := extractGeminiParts(response)
+	require.Len(t, parts, 2)
+	require.True(t, isGeminiThoughtPart(parts[0]))
+	require.Equal(t, "答案。", parts[1]["text"])
+}
+
 func (s *geminiCompatHTTPUpstreamStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	s.calls++
 	s.lastReq = req

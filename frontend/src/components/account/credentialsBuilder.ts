@@ -37,6 +37,7 @@ export function applyAntigravityProjectID(
 
 export const HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY = 'header_override_enabled'
 export const HEADER_OVERRIDES_CREDENTIAL_KEY = 'header_overrides'
+export const HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY = 'header_override_variables_enabled'
 
 export interface HeaderOverrideRow {
   name: string
@@ -176,6 +177,7 @@ export type HeaderOverrideRowError =
 export interface HeaderOverrideValidationOptions {
   /** 账号是否允许使用变量（仅 api_key 账号；OAuth 账号不会把网关身份发给上游） */
   allowVariables?: boolean
+  variablesEnabled?: boolean
 }
 
 /**
@@ -207,7 +209,7 @@ export function getHeaderOverrideRowErrors(
     ) {
       return 'invalidValue'
     }
-    if (headerOverrideHasVariable(value)) {
+    if (options.variablesEnabled && headerOverrideHasVariable(value)) {
       if (!allowVariables) return 'variableNotAllowed'
       if (parseHeaderOverrideTemplate(value) === null) return 'invalidVariable'
     }
@@ -695,14 +697,21 @@ export function applyHeaderOverride(
   credentials: Record<string, unknown>,
   enabled: boolean,
   rows: HeaderOverrideRow[],
-  mode: 'create' | 'edit'
+  mode: 'create' | 'edit',
+  variablesEnabled = false
 ): void {
   if (enabled) {
     credentials[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY] = true
     credentials[HEADER_OVERRIDES_CREDENTIAL_KEY] = buildHeaderOverridesObject(rows)
+    if (variablesEnabled) {
+      credentials[HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY] = true
+    } else {
+      delete credentials[HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY]
+    }
   } else if (mode === 'edit') {
     delete credentials[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY]
     delete credentials[HEADER_OVERRIDES_CREDENTIAL_KEY]
+    delete credentials[HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY]
   }
 }
 

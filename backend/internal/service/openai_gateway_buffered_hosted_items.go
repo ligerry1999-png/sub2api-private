@@ -196,7 +196,7 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 	if done && id != "" {
 		found = newest(func(slot *openAICompatOutputSlot) bool { return slot.done != nil && slot.done.ID == id })
 	}
-	if found == nil && id != "" && (done || added || !index.Exists()) {
+	if found == nil && id != "" {
 		found = newest(func(slot *openAICompatOutputSlot) bool {
 			return slot.id == id && matches(slot) && slot.done == nil && (!added || slot.added == nil)
 		})
@@ -213,7 +213,7 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 			case added:
 				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && slot.added == nil && slot.done == nil })
 			default:
-				found = newest(atIndex)
+				found = newest(func(slot *openAICompatOutputSlot) bool { return atIndex(slot) && fits(slot) })
 			}
 		case added:
 		case done:
@@ -337,7 +337,7 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			content = content || (part.Type == "reasoning_text" && part.Text != "")
 		}
 		switch {
-		case summary == content:
+		case summary == content || (s.summaryText.any() && s.reasoningText.any()):
 			item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
 			item.Content = nil
 		case summary:
@@ -355,6 +355,11 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 			}
 			if rest := s.summaryText.unclaimed(claimed, int64(len(item.Summary))); rest != "" {
 				item.Summary = append(item.Summary, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
+			}
+			if s.reasoningText.any() && !s.summaryText.any() {
+				// The final summary was not streamed, so keep the received
+				// raw reasoning before the final summary.
+				item.Summary = append([]apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}, item.Summary...)
 			}
 		default:
 			item.Content = append([]apicompat.ResponsesContentPart(nil), item.Content...)

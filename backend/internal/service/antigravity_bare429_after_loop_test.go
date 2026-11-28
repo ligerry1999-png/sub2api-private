@@ -13,6 +13,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestIsBareAntigravity429WithoutDetailEntries(t *testing.T) {
+	for _, details := range []string{"[]", "null"} {
+		body := []byte(`{"error":{"message":"Resource exhausted","details":` + details + `}}`)
+		require.True(t, isBareAntigravity429(http.StatusTooManyRequests, body))
+	}
+}
+
 // 2026-11-19 17:03 UTC: one Codex request (/v1/responses, 2 MB) got the bare 429
 // on #2, #7 and #6. The retry loop cooled #2 and logged bare_429_cooldown_skipped
 // for #7 and #6, but the compat path then cooled #7 and #6 anyway when it turned

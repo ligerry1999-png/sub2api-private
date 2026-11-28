@@ -789,15 +789,21 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 }
 
 func checkBillingModeRequirements(p ChannelModelPricing) error {
-	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
-		if p.PerRequestPrice == nil && len(p.Intervals) == 0 {
-			return infraerrors.BadRequest(
-				"BILLING_MODE_MISSING_PRICE",
-				"per-request price or intervals required for per_request/image billing mode",
-			)
+	if p.BillingMode != BillingModePerRequest && p.BillingMode != BillingModeImage && p.BillingMode != BillingModeVideo {
+		return nil
+	}
+	if p.PerRequestPrice != nil {
+		return nil
+	}
+	for _, interval := range p.Intervals {
+		if interval.PerRequestPrice != nil {
+			return nil
 		}
 	}
-	return nil
+	return infraerrors.BadRequest(
+		"BILLING_MODE_MISSING_PRICE",
+		"per-request price or intervals required, with a per-request rate on at least one interval",
+	)
 }
 
 func checkPricesNotNegative(p ChannelModelPricing) error {

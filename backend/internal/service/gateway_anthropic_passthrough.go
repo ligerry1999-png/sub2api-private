@@ -685,13 +685,16 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	usageNode := parsed.Get("usage")
 	if parsed.Get("type").String() == "message_start" {
 		usageNode = parsed.Get("message.usage")
+		if !usageNode.Exists() || usageNode.Type == gjson.Null {
+			usageNode = parsed.Get("usage")
+		}
 	}
-	if !usageNode.Exists() || usageNode.Type == gjson.Null {
-		usageNode = parsed.Get("message.usage")
+	if tokens := int(usageNode.Get("cache_read_input_tokens").Int()); tokens > 0 {
+		usage.CacheReadInputTokens = tokens
 	}
-	for _, path := range []string{"cache_read_input_tokens", "cached_tokens", "prompt_tokens_details.cached_tokens", "prompt_cache_hit_tokens"} {
-		if value := usageNode.Get(path); value.Exists() && value.Type != gjson.Null {
-			if tokens := int(value.Int()); tokens > 0 {
+	if usage.CacheReadInputTokens == 0 {
+		for _, path := range []string{"message.usage.cached_tokens", "usage.cached_tokens", "message.usage.prompt_tokens_details.cached_tokens", "usage.prompt_tokens_details.cached_tokens"} {
+			if tokens := int(parsed.Get(path).Int()); tokens > 0 {
 				usage.CacheReadInputTokens = tokens
 				break
 			}
@@ -726,7 +729,8 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	}
 
 	mergeRawAnthropicCacheCreationUsage(usageNode, usage)
-	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 {
+	explicitZeroHit := promptCacheHitTokens.Type == gjson.Number && promptCacheHitTokens.Num == 0
+	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 || explicitZeroHit {
 		usage.CacheReadInputTokens = cacheReadTokens
 	}
 	var cacheMissTokens *int

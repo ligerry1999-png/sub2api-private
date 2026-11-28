@@ -134,6 +134,11 @@ func headerOverrideHasVariable(value string) bool {
 	return strings.Contains(value, headerOverrideVarOpen)
 }
 
+func headerOverrideVariablesEnabled(credentials map[string]any) bool {
+	enabled, _ := credentials[credKeyHeaderOverrideVariablesEnabled].(bool)
+	return enabled
+}
+
 // walkHeaderOverrideTemplate 逐段扫描模板：字面量交给 literal，变量名交给 variable。
 // 任何 "{{" 都必须构成一个完整的 {{name}}（name 两侧允许空白）；否则返回 false。
 // variable 返回 false 时中止并整体返回 false。
@@ -284,7 +289,7 @@ func (a *Account) supportsHeaderOverrideVariables() bool {
 // ValidateHeaderOverrideVariableUsage 在保存路径拒绝非 api_key 账号使用覆写变量。
 // 运行时 ApplyHeaderOverrides 仍会独立拦截，这里只是让管理员尽早看到明确的错误。
 func ValidateHeaderOverrideVariableUsage(accountType string, credentials map[string]any) error {
-	if accountType == AccountTypeAPIKey || credentials == nil {
+	if accountType == AccountTypeAPIKey || !headerOverrideVariablesEnabled(credentials) {
 		return nil
 	}
 	for name, value := range stringMappingFromRaw(credentials[credKeyHeaderOverrides]) {
@@ -300,7 +305,7 @@ func ValidateHeaderOverrideVariableUsage(accountType string, credentials map[str
 // （按名排序的 name=value）。用于会跨请求复用的上游连接（OpenAI WS 连接池）：
 // 握手头在建连时固定，上报身份不同的请求不得共用同一条连接。
 func (a *Account) headerOverrideReportedIdentity(h http.Header) string {
-	if !a.supportsHeaderOverrideVariables() {
+	if !a.supportsHeaderOverrideVariables() || !headerOverrideVariablesEnabled(a.Credentials) {
 		return ""
 	}
 	var names []string

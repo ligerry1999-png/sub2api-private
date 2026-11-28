@@ -257,6 +257,37 @@ func TestOpenAICacheWriteTTLPrices(t *testing.T) {
 		require.InDelta(t, (9*1e-6+2390*2e-6)*3*2, cost.CacheCreationCost, 1e-12)
 		require.InDelta(t, 2e-6, *p.CacheCreation12hPricePerToken, 1e-12, "the shared base price is immutable")
 	})
+	t.Run("flat interval overrides only unconfigured long rate", func(t *testing.T) {
+		resolver := &ModelPricingResolver{billingService: service}
+		for _, tc := range []struct {
+			name        string
+			channel12h  *float64
+			interval12h *float64
+			longPrice   float64
+		}{
+			{name: "catalog premium flattens", longPrice: 1e-6},
+			{name: "keep channel premium", channel12h: float64Ptr(2e-6), longPrice: 2e-6},
+			{name: "keep explicit free channel rate", channel12h: float64Ptr(0)},
+			{name: "interval overrides channel rate", channel12h: float64Ptr(2e-6), interval12h: float64Ptr(3e-6), longPrice: 3e-6},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				card := &ChannelModelPricing{
+					CacheWrite12hPrice: tc.channel12h,
+					Intervals: []PricingInterval{{
+						MinTokens: 1000, CacheWritePrice: float64Ptr(1e-6), CacheWrite12hPrice: tc.interval12h,
+					}},
+				}
+				resolved := resolver.resolveConfiguredPricing(card, "gpt-6-luna", PricingSourceChannel, time.Time{})
+				interval := resolver.GetIntervalPricing(resolved, 2399)
+				cost := service.computeTokenBreakdown(interval, tokens, 1, "", false)
+				want := 9e-6 + 2390*tc.longPrice
+				require.InDelta(t, want, cost.CacheCreationCost, 1e-12)
+				statsCost := calculateTokenStatsCost(card, tokens)
+				require.NotNil(t, statsCost)
+				require.InDelta(t, want, *statsCost, 1e-12)
+			})
+		}
+	})
 	t.Run("account stats custom TTL prices", func(t *testing.T) {
 		cost := calculateStatsCost(&ChannelModelPricing{
 			BillingMode: BillingModeToken, CacheWritePrice: float64Ptr(1e-6), CacheWrite12hPrice: float64Ptr(2e-6),
@@ -264,4 +295,25 @@ func TestOpenAICacheWriteTTLPrices(t *testing.T) {
 		require.NotNil(t, cost)
 		require.InDelta(t, 9e-6+2390*2e-6, *cost, 1e-12)
 	})
+}
+
+func TestChannelPricingForNewCacheOptions(t *testing.T) {
+	card := &ChannelModelPricing{
+		BillingMode:         BillingModeToken,
+		CacheWrite12hPrice:  float64Ptr(0),
+		UltrafastMultiplier: float64Ptr(3),
+		Intervals:           []PricingInterval{{MinTokens: 1000, CacheWrite12hPrice: float64Ptr(2e-6)}},
+	}
+	require.True(t, pricingNeedsFallback(card))
+	pricing := synthesizePricingFromLiteLLM(&LiteLLMModelPricing{InputCostPerToken: 1e-6}, card)
+	require.Equal(t, float64Ptr(1e-6), pricing.InputPrice)
+	require.Equal(t, float64Ptr(0), pricing.CacheWrite12hPrice)
+	require.Equal(t, float64Ptr(3), pricing.UltrafastMultiplier)
+	require.Equal(t, card.Intervals, pricing.Intervals)
+
+	card.BillingMode = BillingModePerRequest
+	validationError := validatePricingBillingMode([]ChannelModelPricing{*card})
+	require.ErrorContains(t, validationError, "per-request price")
+	card.Intervals[0].PerRequestPrice = float64Ptr(0)
+	require.NoError(t, validatePricingBillingMode([]ChannelModelPricing{*card}))
 }

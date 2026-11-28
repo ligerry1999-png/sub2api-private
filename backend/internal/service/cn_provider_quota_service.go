@@ -269,6 +269,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		result.PlanLevel = strings.TrimSpace(gjson.GetBytes(bodyBytes, "current_subscribe_title").String())
 	}
 	result.Tiers = tiers
+	result.CredentialValid = true
 	// 2xx 但一个可用窗口都解析不出来，通常意味着上游报文改版/字段改名，而不是
 	// 「额度无限」。必须按失败处理：保留旧快照、不写成功时间；否则下面的缺席
 	// 清理会把 5h/weekly/monthly 全写 nil，调度层看到「没有窗口」就会解除预停调，
@@ -282,13 +283,19 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return result, nil
 	}
 	result.Success = true
-	result.CredentialValid = true
 
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
+	if provider == PlatformKimi {
+		setKimiMonthlyQuotaWindows(bodyBytes, updates)
+	}
 	// 只对 5h/weekly/monthly 三档通吃的供应商清理缺席窗口；Command Code 与
 	// Cline 走各自的取舍（抓取失败时保留月度），不在这里处理。
 	if provider == PlatformKimi || provider == PlatformZhipu || provider == PlatformMiniMax || provider == PlatformOpenCodeGo {
-		clearAbsentCNQuotaWindows(provider, tiers, updates)
+		var reportedWindows gjson.Result
+		if provider == PlatformOpenCodeGo {
+			reportedWindows = gjson.GetBytes(bodyBytes, "usage")
+		}
+		clearAbsentCNQuotaWindows(provider, tiers, updates, reportedWindows)
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, account.ID, updates); err != nil {
 		slog.Warn("cn_quota_persist_failed", "account_id", account.ID, "provider", provider, "error", err)
@@ -459,10 +466,8 @@ func parseKimiUsageTiers(body []byte) []CNQuotaTier {
 		}
 	}
 
-	// 月度限额（新套餐）：total 与 code 是两个**独立**的限流窗口，任一耗尽都会限流。
-	// 用量取两者较大值；重置时间取**较晚**者——取较早会在另一个窗口仍耗尽时提前
-	// 解除预停调（例如 total 到 11-26 才恢复、code 到 11-20 恢复）。宁可晚回池，
-	// 不可提前撞 429。
+	// The legacy API exposes one monthly summary. The scheduler separately
+	// evaluates each real window and its corresponding reset.
 	total, hasTotal := kimiUsedRatioTier(body, "limit_month_total", "monthly")
 	code, hasCode := kimiUsedRatioTier(body, "limit_month_code", "monthly")
 	if hasTotal || hasCode {
@@ -508,6 +513,29 @@ func kimiUsedRatioTier(body []byte, key, window string) (CNQuotaTier, bool) {
 		UsedPercent: ratio * 100,
 		ResetAt:     cnNormalizeResetTime(node.Get("reset_time").Value()),
 	}, true
+}
+
+// Keep the independent Kimi windows for scheduling. Existing clients still use
+// the aggregate monthly field, and existing snapshots remain readable.
+func setKimiMonthlyQuotaWindows(body []byte, updates map[string]any) {
+	for _, window := range []struct{ upstream, saved string }{
+		{"limit_month_total", "monthly_total"},
+		{"limit_month_code", "monthly_code"},
+	} {
+		usedKey := cnExtraKey(PlatformKimi, window.saved+"_used_percent")
+		resetKey := cnExtraKey(PlatformKimi, window.saved+"_reset_at")
+		tier, ok := kimiUsedRatioTier(body, window.upstream, "monthly")
+		if ok {
+			updates[usedKey] = tier.UsedPercent
+			updates[resetKey] = nil
+			if tier.ResetAt != "" {
+				updates[resetKey] = tier.ResetAt
+			}
+		} else if !gjson.GetBytes(body, "usages."+window.upstream).Exists() {
+			updates[usedKey] = nil
+			updates[resetKey] = nil
+		}
+	}
 }
 
 // parseMiniMaxUsageTiers 解析 MiniMax Token Plan / Coding Plan remains 响应。
@@ -758,18 +786,23 @@ func cnQuotaExtraUpdates(provider string, tiers []CNQuotaTier, now time.Time) ma
 //
 // 仅供 5h/weekly/monthly 三档通吃的供应商调用；Command Code / Cline 有自己的
 // 取舍（周期端点抓取失败时保留月度值），不在此列。
-func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, updates map[string]any) {
+func clearAbsentCNQuotaWindows(provider string, tiers []CNQuotaTier, updates map[string]any, reportedWindows gjson.Result) {
 	present := make(map[string]CNQuotaTier, len(tiers))
 	for _, tier := range tiers {
 		present[tier.Window] = tier
 	}
-	for _, window := range []struct{ name, used, reset string }{
-		{"5h", cnExtraSuffix5hUsed, cnExtraSuffix5hReset},
-		{"weekly", cnExtraSuffixWeeklyUsed, cnExtraSuffixWeeklyReset},
-		{"monthly", cnExtraSuffixMonthlyUsed, cnExtraSuffixMonthlyReset},
+	for _, window := range []struct{ name, used, reset, upstreamKey string }{
+		{"5h", cnExtraSuffix5hUsed, cnExtraSuffix5hReset, "rolling"},
+		{"weekly", cnExtraSuffixWeeklyUsed, cnExtraSuffixWeeklyReset, "weekly"},
+		{"monthly", cnExtraSuffixMonthlyUsed, cnExtraSuffixMonthlyReset, "monthly"},
 	} {
 		tier, ok := present[window.name]
 		if !ok {
+			// A reported OpenCode window with an invalid percentage still
+			// exists. Keep its last good snapshot until a valid probe.
+			if reportedWindows.Get(window.upstreamKey).Exists() {
+				continue
+			}
 			updates[cnExtraKey(provider, window.used)] = nil
 			updates[cnExtraKey(provider, window.reset)] = nil
 			continue

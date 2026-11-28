@@ -23,7 +23,8 @@ func isBareAntigravity429(statusCode int, body []byte) bool {
 	if statusCode != http.StatusTooManyRequests {
 		return false
 	}
-	if gjson.GetBytes(body, "error.details").Exists() {
+	details := gjson.GetBytes(body, "error.details")
+	if details.Exists() && details.Type != gjson.Null && (!details.IsArray() || len(details.Array()) > 0) {
 		return false
 	}
 	return ParseGeminiRateLimitResetTime(body) == nil

@@ -399,6 +399,32 @@ func TestUsageBillingLane_BatchErrorFallsBackToSingleApply(t *testing.T) {
 	}
 }
 
+func TestUsageBillingLane_UnknownBatchCommitIsReportedWithoutReapplying(t *testing.T) {
+	repo := newLaneTestRepo()
+	repo.balances[7] = 10
+	repo.batchErr = fmt.Errorf("%w: connection lost", ErrUsageBillingBatchCommitUnknown)
+	c := newLaneTestCombiner(repo, 8)
+	out := make(chan laneTestResult, 8)
+
+	release := repo.block("first")
+	applyAsync(c, laneTestCommand(7, "first", 1), out)
+	waitStarted(t, repo, "first")
+	applyAsync(c, laneTestCommand(7, "q0", 2), out)
+	waitPending(t, c, 7, 1)
+	applyAsync(c, laneTestCommand(7, "q1", 3), out)
+	waitPending(t, c, 7, 2)
+	close(release)
+
+	results := collectResults(t, out, 3)
+	require.NoError(t, results["first"].err)
+	for _, id := range []string{"q0", "q1"} {
+		require.ErrorIs(t, results[id].err, ErrUsageBillingBatchCommitUnknown)
+		require.Nil(t, results[id].res)
+	}
+	require.Equal(t, []string{"first"}, repo.applyCalls)
+	require.Zero(t, c.Stats().BatchFallbacks)
+}
+
 func TestUsageBillingLane_PerCommandOutcomeErrorReachesItsCaller(t *testing.T) {
 	repo := newLaneTestRepo()
 	repo.outcomeErrs["q1"] = ErrUsageBillingRequestConflict
@@ -569,7 +595,7 @@ func TestUsageBillingLane_QueuedRequestTimeoutStartsWhenSettlementStarts(t *test
 	require.Greater(t, time.Until(repo.deadlines["queued"]), postUsageBillingTimeout-5*time.Second)
 }
 
-func TestUsageBillingLane_FallbackSharesOneDeadline(t *testing.T) {
+func TestUsageBillingLane_FallbackGivesEachRequestItsOwnDeadline(t *testing.T) {
 	repo := newLaneTestRepo()
 	repo.batchErr = errors.New("batch failed")
 	c := newLaneTestCombiner(repo, 8)
@@ -588,8 +614,8 @@ func TestUsageBillingLane_FallbackSharesOneDeadline(t *testing.T) {
 	for id, r := range results {
 		require.NoError(t, r.err, id)
 	}
-	require.Equal(t, repo.deadlines["q0"], repo.deadlines["q1"])
-	require.Equal(t, repo.deadlines["q0"], repo.deadlines["q2"])
+	require.True(t, repo.deadlines["q1"].After(repo.deadlines["q0"]))
+	require.True(t, repo.deadlines["q2"].After(repo.deadlines["q1"]))
 }
 
 func TestUsageBillingLane_FallbackPanicOnlyFailsThatRequest(t *testing.T) {

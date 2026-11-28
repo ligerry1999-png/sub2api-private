@@ -2037,6 +2037,7 @@
             </div>
 
             <HeaderOverrideEditor
+              v-model:variables-enabled="headerOverrideVariablesEnabled"
               :rows="headerOverrideRows"
               @update:rows="headerOverrideRows = $event"
             />
@@ -4713,6 +4714,7 @@ const customErrorCodesEnabled = ref(false)
 const selectedErrorCodes = ref<number[]>([])
 const customErrorCodeInput = ref<number | null>(null)
 const headerOverrideEnabled = ref(false)
+const headerOverrideVariablesEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 
 // Grok OAuth：自定义上游地址（base_url 仅改写转发端点，OAuth 授权/刷新不受影响）
@@ -5282,6 +5284,7 @@ watch(
     // 请求头覆写为平台相关配置（常用头集合不同），切换平台时清空，
     // 避免上一平台的配置行被提交到新平台账号
     headerOverrideEnabled.value = false
+    headerOverrideVariablesEnabled.value = false
     headerOverrideRows.value = []
     openAIImagesUrlToB64JsonEnabled.value = false
     openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
@@ -5720,6 +5723,7 @@ const resetForm = () => {
   selectedErrorCodes.value = []
   customErrorCodeInput.value = null
   headerOverrideEnabled.value = false
+  headerOverrideVariablesEnabled.value = false
   headerOverrideRows.value = []
   openAIImagesUrlToB64JsonEnabled.value = false
   openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
@@ -6268,13 +6272,17 @@ const handleSubmit = async () => {
   // Add header override if enabled for this API-key platform
   if (isHeaderOverrideCapable(form.platform, 'apikey')) {
     if (headerOverrideEnabled.value) {
-      const headerError = validateHeaderOverrideRows(headerOverrideRows.value)
+      const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
+        variablesEnabled: headerOverrideVariablesEnabled.value
+      })
       if (headerError) {
         appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
         return
       }
     }
-    applyHeaderOverride(credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create')
+    applyHeaderOverride(
+      credentials, headerOverrideEnabled.value, headerOverrideRows.value, 'create', headerOverrideVariablesEnabled.value
+    )
   }
 
   applyInterceptWarmup(credentials, interceptWarmupRequests.value, 'create')

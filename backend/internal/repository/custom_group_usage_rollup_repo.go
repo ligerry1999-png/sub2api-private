@@ -396,7 +396,7 @@ func beginGroupUsageRollupBuild(ctx context.Context, q sqlExecutor, todayStart t
 			return nil, fmt.Errorf("读取最早用量记录: %w", err)
 		}
 		retainedFrom = todayStart
-		if earliest.Valid {
+		if earliest.Valid && earliest.Time.Before(todayStart) {
 			retainedFrom = earliest.Time.UTC()
 		}
 		retainedDate = service.GroupUsageDate(retainedFrom)

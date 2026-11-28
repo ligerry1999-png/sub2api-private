@@ -15,8 +15,9 @@ import (
 // 管理员在账号上配置一组 header name -> value，转发到上游前用配置值覆盖同名请求头
 // （匹配不区分大小写）；value 为空的条目视为"未填写"，不参与覆盖。
 const (
-	credKeyHeaderOverrideEnabled = "header_override_enabled"
-	credKeyHeaderOverrides       = "header_overrides"
+	credKeyHeaderOverrideEnabled          = "header_override_enabled"
+	credKeyHeaderOverrides                = "header_overrides"
+	credKeyHeaderOverrideVariablesEnabled = "header_override_variables_enabled"
 
 	maxHeaderOverrideEntries     = 64
 	maxHeaderOverrideNameLength  = 200
@@ -168,7 +169,7 @@ func resolveHeaderOverrides(raw map[string]string) map[string]string {
 // 含变量的覆写值在此视为未覆写：它的最终值逐请求变化，不能当静态值参与 body 净化。
 func (a *Account) HeaderOverrideValue(lowerName string) (string, bool) {
 	value, ok := a.GetHeaderOverrides()[lowerName]
-	if !ok || headerOverrideHasVariable(value) {
+	if !ok || (headerOverrideVariablesEnabled(a.Credentials) && headerOverrideHasVariable(value)) {
 		return "", false
 	}
 	return value, true
@@ -179,7 +180,7 @@ func (a *Account) HeaderOverrideValue(lowerName string) (string, bool) {
 // 可能存在非 canonical key），再按已知 wire casing 写入，避免产生重复头。
 // 账号未启用或不符合条件时为 no-op，可安全地在 OAuth/api_key 共用的构建器中调用。
 //
-// 覆写值含变量（{{user_id}} 等）时用 ctx 中的入站请求身份替换；规则见
+// 开启覆写变量后才用 ctx 中的入站请求身份替换；规则见
 // account_header_override_vars.go：非 api_key 账号、或变量取不到值时，该请求头
 // 整条不发送（既有同名头照样删除，客户端无法伪造上报头）。
 func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) {
@@ -193,13 +194,14 @@ func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) {
 	// 覆写名两两不同（大小写不敏感）且各自只操作同名键，应用顺序不影响结果。
 	// 全量 EqualFold 扫描兜底删除任意 casing 的既有键：透传链路可能保留客户端
 	// 原始 casing，非 canonical/wire casing 的键 deleteHeaderAllForms 覆盖不到。
+	variablesEnabled := headerOverrideVariablesEnabled(a.Credentials)
 	for name, value := range overrides {
 		for existing := range h {
 			if strings.EqualFold(existing, name) {
 				delete(h, existing)
 			}
 		}
-		if headerOverrideHasVariable(value) {
+		if variablesEnabled && headerOverrideHasVariable(value) {
 			if !a.supportsHeaderOverrideVariables() {
 				continue
 			}
@@ -225,6 +227,12 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 		if _, isBool := raw.(bool); !isBool {
 			return infraerrors.New(http.StatusBadRequest, "INVALID_HEADER_OVERRIDE",
 				"header_override_enabled must be a boolean")
+		}
+	}
+	if raw, ok := credentials[credKeyHeaderOverrideVariablesEnabled]; ok && raw != nil {
+		if _, isBool := raw.(bool); !isBool {
+			return infraerrors.New(http.StatusBadRequest, "INVALID_HEADER_OVERRIDE",
+				"header_override_variables_enabled must be a boolean")
 		}
 	}
 	raw, ok := credentials[credKeyHeaderOverrides]
@@ -265,10 +273,11 @@ func NormalizeHeaderOverrideCredentials(credentials map[string]any) error {
 		if lowerName == "" {
 			continue // 丢弃完全为空的占位行
 		}
-		// 变量语法只在保存路径校验：应用路径必须保留模板不合法的存量条目，
-		// 由 ApplyHeaderOverrides 按"解析失败"处理（删除同名头且不发送）。
-		if err := validateHeaderOverrideTemplate(lowerName, value); err != nil {
-			return err
+		// 老配置默认使用字面值，显式开启变量后才检查模板语法。
+		if headerOverrideVariablesEnabled(credentials) {
+			if err := validateHeaderOverrideTemplate(lowerName, value); err != nil {
+				return err
+			}
 		}
 		if _, dup := normalized[lowerName]; dup {
 			return infraerrors.Newf(http.StatusBadRequest, "INVALID_HEADER_OVERRIDE",

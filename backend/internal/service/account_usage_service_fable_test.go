@@ -19,7 +19,8 @@ func TestClaudeUsageResponse_FableWindowDecoding(t *testing.T) {
 }`
 		var resp ClaudeUsageResponse
 		require.NoError(t, json.Unmarshal([]byte(raw), &resp))
-		require.Equal(t, 56.0, resp.SevenDayOverageIncluded.Utilization)
+		require.NotNil(t, resp.SevenDayOverageIncluded.Utilization)
+		require.Equal(t, 56.0, *resp.SevenDayOverageIncluded.Utilization)
 		require.Equal(t, "2026-07-08T03:00:00Z", resp.SevenDayOverageIncluded.ResetsAt)
 	})
 
@@ -27,7 +28,7 @@ func TestClaudeUsageResponse_FableWindowDecoding(t *testing.T) {
 		raw := `{"five_hour": {"utilization": 12.0, "resets_at": "2026-07-03T10:00:00Z"}}`
 		var resp ClaudeUsageResponse
 		require.NoError(t, json.Unmarshal([]byte(raw), &resp))
-		require.Zero(t, resp.SevenDayOverageIncluded.Utilization)
+		require.Nil(t, resp.SevenDayOverageIncluded.Utilization)
 		require.Empty(t, resp.SevenDayOverageIncluded.ResetsAt)
 	})
 }
@@ -37,10 +38,11 @@ func TestBuildUsageInfo_SevenDayFable(t *testing.T) {
 	now := time.Now()
 
 	resetAt := now.Add(72 * time.Hour).UTC().Truncate(time.Second)
+	utilization := 88.0
 	var resp ClaudeUsageResponse
 	resp.FiveHour.Utilization = 10
 	resp.SevenDayOverageIncluded = ClaudeUsageWindow{
-		Utilization: 88,
+		Utilization: &utilization,
 		ResetsAt:    resetAt.Format(time.RFC3339),
 	}
 
@@ -56,6 +58,28 @@ func TestBuildUsageInfo_SevenDayFable(t *testing.T) {
 	empty.FiveHour.Utilization = 10
 	info = svc.buildUsageInfo(&empty, &now)
 	require.Nil(t, info.SevenDayFable)
+
+	for _, payload := range []string{
+		`{"seven_day_overage_included":{"resets_at":"2026-07-08T03:00:00Z"}}`,
+		`{"seven_day_overage_included":{"utilization":null,"resets_at":"2026-07-08T03:00:00Z"}}`,
+	} {
+		var partial ClaudeUsageResponse
+		require.NoError(t, json.Unmarshal([]byte(payload), &partial))
+		require.Nil(t, svc.buildUsageInfo(&partial, &now).SevenDayFable)
+	}
+}
+
+func TestCachedFableUsageDoesNotOverwritePassiveState(t *testing.T) {
+	repo := &accountUsageCodexProbeRepo{updateExtraCh: make(chan map[string]any, 1)}
+	svc := &AccountUsageService{accountRepo: repo, cache: NewUsageCache()}
+	account := &Account{ID: 1, Platform: PlatformAnthropic, Type: AccountTypeOAuth, Status: StatusActive}
+	var old ClaudeUsageResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"seven_day_overage_included":{"utilization":10,"resets_at":"2026-07-08T03:00:00Z"}}`), &old))
+	svc.cache.apiCache.Store(account.ID, &apiUsageCache{response: &old, timestamp: time.Now()})
+	usage, err := svc.getUsageForAccount(t.Context(), account, false)
+	require.NoError(t, err)
+	require.NotNil(t, usage.SevenDayFable)
+	require.Empty(t, repo.updateExtraCh)
 }
 
 func TestBuildUsageInfo_ScopedFableLimits(t *testing.T) {
@@ -74,6 +98,7 @@ func TestBuildUsageInfo_ScopedFableLimits(t *testing.T) {
 		{name: "zero percent", limits: strings.Replace(entry, `"percent":5.25`, `"percent":0`, 1), wantWindow: true},
 		{name: "over quota percent", limits: strings.Replace(entry, `"percent":5.25`, `"percent":105.25`, 1), wantWindow: true, wantUsage: 105.25},
 		{name: "legacy takes precedence", limits: entry, legacy: fmt.Sprintf(`{"utilization":56,"resets_at":%q}`, resetAt.Format(time.RFC3339Nano)), wantWindow: true, wantUsage: 56},
+		{name: "invalid legacy reset uses scoped window", limits: entry, legacy: `{"utilization":56,"resets_at":"not-a-time"}`, wantWindow: true, wantUsage: 5.25},
 		{name: "null legacy", limits: entry, legacy: "null", wantWindow: true, wantUsage: 5.25},
 		{name: "other model", limits: strings.Replace(entry, `"Fable"`, `"Sonnet"`, 1)},
 		{name: "unscoped weekly", limits: strings.Replace(entry, `"weekly_scoped"`, `"weekly"`, 1)},

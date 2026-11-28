@@ -727,6 +727,7 @@ var (
 	sseMessageFieldBytes     = []byte(`"message"`)
 	sseModelFieldBytes       = []byte(`"model"`)
 	sseMessageStopValueBytes = []byte(`"message_stop"`)
+	sseJSONEscapeBytes       = []byte(`\u`)
 )
 
 // sseEventNeedsJSONParse reports whether an Anthropic SSE data line must be
@@ -735,7 +736,7 @@ var (
 // pressure on the hot path.
 func sseEventNeedsJSONParse(eventName string, data []byte, useNoopDeltaKeepalive, needModelReplace bool) bool {
 	eventName = strings.ToLower(strings.TrimSpace(eventName))
-	if eventName == "" || eventName == "message_start" || eventName == "message_delta" {
+	if eventName == "" || eventName == "message" || eventName == "message_start" || eventName == "message_delta" {
 		return true
 	}
 	if useNoopDeltaKeepalive {
@@ -747,7 +748,14 @@ func sseEventNeedsJSONParse(eventName string, data []byte, useNoopDeltaKeepalive
 	if needModelReplace && bytes.Contains(data, sseMessageFieldBytes) {
 		return true
 	}
-	return bytes.Contains(data, sseUsageFieldBytes)
+	if bytes.Contains(data, sseUsageFieldBytes) {
+		return true
+	}
+	if bytes.Contains(data, sseJSONEscapeBytes) {
+		view := openAIWSPayloadStringView(data)
+		return gjson.Get(view, "usage").Exists() || gjson.Get(view, "message.usage").Exists()
+	}
+	return false
 }
 
 func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string, mimicClaudeCode bool) (*streamingResult, error) {

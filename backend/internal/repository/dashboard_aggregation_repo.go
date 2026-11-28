@@ -593,6 +593,14 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Cont
 		`, nil, &expiredBefore); err != nil {
 			return fmt.Errorf("读取分组用量汇总保留下界: %w", err)
 		}
+		// Acquire the locks DROP requires before taking the SELECT snapshot.
+		// This covers inserts through the parent and direct inserts.
+		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		if _, err := q.ExecContext(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", pq.QuoteIdentifier(name))); err != nil {
+			return err
+		}
 		var earliestRetained sql.NullTime
 		if err := scanSingleRow(ctx, q,
 			fmt.Sprintf("SELECT MIN(created_at) FROM %s WHERE created_at >= $1", pq.QuoteIdentifier(name)),

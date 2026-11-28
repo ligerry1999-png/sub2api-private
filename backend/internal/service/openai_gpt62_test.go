@@ -188,6 +188,12 @@ func TestGPT62OfflineCodexCatalogAndAccountTiers(t *testing.T) {
 			if kind == AccountTypeAPIKey {
 				require.Contains(t, string(caps["service_tiers"]), "ultrafast")
 				require.Contains(t, string(caps["service_tiers"]), fmt.Sprintf("%gx", openAIUltrafastMultiplier(tc.model, time.Now())))
+				account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+					tc.model: {ID: tc.model, CodexToolCapabilities: map[string]json.RawMessage{"service_tiers": json.RawMessage(`[{"id":"priority","name":"Provider Fast","description":"Existing tier"}]`)}},
+				}})
+				tiers := string(accountCodexToolCapabilities(account, tc.model)["service_tiers"])
+				require.Contains(t, tiers, "Provider Fast")
+				require.Contains(t, tiers, "ultrafast")
 			} else {
 				require.NotContains(t, string(caps["service_tiers"]), "ultrafast")
 				group := &Group{ID: 1, Status: StatusActive, Hydrated: true, Platform: PlatformOpenAI, ForceOpenAIUltrafast: true}

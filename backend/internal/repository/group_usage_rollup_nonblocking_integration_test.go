@@ -370,6 +370,36 @@ func TestGroupUsageRollupSyncRecoversFromInterruptedBuild(t *testing.T) {
 	requireGroupUsageRollupsMatchUsageLogs(t, ctx, db, "Asia/Shanghai", state.retainedFrom, todayStart)
 }
 
+func TestGroupUsageRollupBuildRegistersAtMostToday(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	useGroupUsageRepositoryTestTimezone(t, "Asia/Shanghai")
+	schema := createGroupUsageRollupTriggerTestSchema(t, ctx, false)
+	db := openGroupUsageRollupSchemaDB(t, schema, "Asia/Shanghai")
+	todayStart := time.Date(2026, 8, 13, 16, 0, 0, 0, time.UTC)
+
+	execGroupUsageRollupSQL(t, ctx, db, `
+		INSERT INTO groups (id) VALUES (10);
+		INSERT INTO users (id) VALUES (1);
+		INSERT INTO usage_logs (id, user_id, group_id, actual_cost, created_at)
+		VALUES (1, 1, 10, 1, TIMESTAMPTZ '2026-08-15 09:00:00+08');
+	`)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	plan, err := beginGroupUsageRollupBuild(ctx, tx, todayStart)
+	require.NoError(t, err)
+	require.Equal(t, plan.targetDate, plan.startDate)
+	require.NoError(t, tx.Commit())
+
+	// Re-enter sync as if the process had stopped after registering the build.
+	repo := newDashboardAggregationRepositoryWithSQL(db)
+	require.NoError(t, repo.SyncGroupUsageRollups(ctx, todayStart))
+	state := readGroupUsageRollupTestState(t, ctx, db)
+	require.Equal(t, "2026-08-14", state.closedBefore)
+	require.False(t, state.buildingUntil.Valid)
+}
+
 type groupUsageRollupTestState struct {
 	closedBefore   string
 	retainedFrom   time.Time

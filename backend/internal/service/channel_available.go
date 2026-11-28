@@ -139,13 +139,13 @@ func pricingNeedsFallback(p *ChannelModelPricing) bool {
 		return true
 	}
 	if p.InputPrice != nil || p.OutputPrice != nil ||
-		p.CacheWritePrice != nil || p.CacheWrite1hPrice != nil || p.CacheWrite12hPrice != nil || p.CacheReadPrice != nil ||
+		p.CacheWritePrice != nil || p.CacheWrite1hPrice != nil || p.CacheReadPrice != nil ||
 		p.ImageOutputPrice != nil || p.PerRequestPrice != nil {
 		return false
 	}
 	for _, iv := range p.Intervals {
 		if iv.InputPrice != nil || iv.OutputPrice != nil ||
-			iv.CacheWritePrice != nil || iv.CacheWrite1hPrice != nil || iv.CacheWrite12hPrice != nil || iv.CacheReadPrice != nil ||
+			iv.CacheWritePrice != nil || iv.CacheWrite1hPrice != nil || iv.CacheReadPrice != nil ||
 			iv.PerRequestPrice != nil {
 			return false
 		}
@@ -176,26 +176,29 @@ func synthesizePricingFromLiteLLM(lp *LiteLLMModelPricing, existing *ChannelMode
 		mode = BillingModeImage
 	}
 
-	if mode == BillingModeImage || mode == BillingModePerRequest {
-		return &ChannelModelPricing{
-			BillingMode:                mode,
-			PerRequestPrice:            nonZeroPtr(lp.OutputCostPerImage),
-			ImageOutputPrice:           nonZeroPtr(lp.OutputCostPerImageToken),
-			InputPrice:                 nonZeroPtr(lp.InputCostPerToken),
-			OutputPrice:                nonZeroPtr(lp.OutputCostPerToken),
-			ReasoningEffortMultipliers: reasoningEffortMultipliersFromPricing(existing),
-		}
-	}
-	return &ChannelModelPricing{
+	result := &ChannelModelPricing{
 		BillingMode:                mode,
 		InputPrice:                 nonZeroPtr(lp.InputCostPerToken),
 		OutputPrice:                nonZeroPtr(lp.OutputCostPerToken),
-		CacheWritePrice:            nonZeroPtr(lp.CacheCreationInputTokenCost),
-		CacheWrite1hPrice:          nonZeroPtr(lp.CacheCreationInputTokenCostAbove1hr),
-		CacheReadPrice:             nonZeroPtr(lp.CacheReadInputTokenCost),
 		ImageOutputPrice:           nonZeroPtr(lp.OutputCostPerImageToken),
 		ReasoningEffortMultipliers: reasoningEffortMultipliersFromPricing(existing),
 	}
+	if mode == BillingModeImage || mode == BillingModePerRequest {
+		result.PerRequestPrice = nonZeroPtr(lp.OutputCostPerImage)
+		return result
+	}
+	result.CacheWritePrice = nonZeroPtr(lp.CacheCreationInputTokenCost)
+	result.CacheWrite1hPrice = nonZeroPtr(lp.CacheCreationInputTokenCostAbove1hr)
+	result.CacheReadPrice = nonZeroPtr(lp.CacheReadInputTokenCost)
+	if existing != nil {
+		config := existing.Clone()
+		result.CacheWrite12hPrice = config.CacheWrite12hPrice
+		result.Intervals = config.Intervals
+		result.FastMultiplier = config.FastMultiplier
+		result.FlexMultiplier = config.FlexMultiplier
+		result.UltrafastMultiplier = config.UltrafastMultiplier
+	}
+	return result
 }
 
 func reasoningEffortMultipliersFromPricing(pricing *ChannelModelPricing) map[string]float64 {

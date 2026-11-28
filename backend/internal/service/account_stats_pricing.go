@@ -231,12 +231,16 @@ func calculateTokenStatsCost(pricing *ChannelModelPricing, tokens UsageTokens) *
 	if len(pricing.Intervals) > 0 {
 		totalTokens := tokens.InputTokens + tokens.OutputTokens + tokens.CacheCreationTokens + tokens.CacheReadTokens
 		if iv := FindMatchingInterval(pricing.Intervals, totalTokens); iv != nil {
+			cacheWrite12hPrice := iv.CacheWrite12hPrice
+			if cacheWrite12hPrice == nil {
+				cacheWrite12hPrice = pricing.CacheWrite12hPrice
+			}
 			p = &ChannelModelPricing{
 				InputPrice:         iv.InputPrice,
 				OutputPrice:        iv.OutputPrice,
 				CacheWritePrice:    iv.CacheWritePrice,
 				CacheWrite1hPrice:  iv.CacheWrite1hPrice,
-				CacheWrite12hPrice: iv.CacheWrite12hPrice,
+				CacheWrite12hPrice: cacheWrite12hPrice,
 				CacheReadPrice:     iv.CacheReadPrice,
 				PerRequestPrice:    iv.PerRequestPrice,
 			}

@@ -70,6 +70,19 @@ func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64
 	return c.rdb.Del(ctx, key).Err()
 }
 
+var compareAndDeleteStickySessionScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64) (bool, error) {
+	key := buildSessionKey(groupID, sessionHash)
+	deleted, err := compareAndDeleteStickySessionScript.Run(ctx, c.rdb, []string{key}, strconv.FormatInt(accountID, 10)).Int()
+	return deleted == 1, err
+}
+
 // compareAndBindStickySessionScript writes the served account unless another
 // request rebound the key during the forward. ARGV[1] is the account, ARGV[2]
 // the TTL in milliseconds and ARGV[3..] the accounts this request failed over
@@ -99,7 +112,7 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 	if c == nil || c.rdb == nil {
 		return false, errors.New("gateway cache unavailable")
 	}
-	if strings.TrimSpace(sessionHash) == "" || ttl <= 0 {
+	if strings.TrimSpace(sessionHash) == "" || ttl < time.Millisecond {
 		return false, errors.New("invalid sticky session bind")
 	}
 	// The bound values are stored as decimal strings (see SetSessionAccountID).

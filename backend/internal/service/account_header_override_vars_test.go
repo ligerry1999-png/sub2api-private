@@ -18,8 +18,9 @@ import (
 
 func headerOverrideVarsAccount(platform, accountType string, overrides map[string]any) *Account {
 	acc := headerOverrideTestAccount(platform, accountType, map[string]any{
-		credKeyHeaderOverrideEnabled: true,
-		credKeyHeaderOverrides:       overrides,
+		credKeyHeaderOverrideEnabled:          true,
+		credKeyHeaderOverrideVariablesEnabled: true,
+		credKeyHeaderOverrides:                overrides,
 	})
 	acc.ID = 42
 	return acc
@@ -56,6 +57,26 @@ func TestApplyHeaderOverridesExpandsVariables(t *testing.T) {
 		"x-trace":    "…user_id=7…api_key_id=31…group_id=9…request_id=req-abc",
 	}, headerOverrideReportedHeaders(ctx, acc.ID))
 	require.Nil(t, headerOverrideReportedHeaders(ctx, acc.ID+1))
+}
+
+func TestApplyHeaderOverridesPreservesLegacyLiterals(t *testing.T) {
+	creds := map[string]any{
+		credKeyHeaderOverrideEnabled: true,
+		credKeyHeaderOverrides: map[string]any{
+			"x-relay": "prefix-{{literal}}", "x-end-user": "{{user_id}}",
+		},
+	}
+	require.NoError(t, NormalizeHeaderOverrideCredentials(creds))
+	acc := headerOverrideTestAccount(PlatformOpenAI, AccountTypeAPIKey, creds)
+	ctx := headerOverrideUserContext()
+	h := http.Header{}
+	acc.ApplyHeaderOverrides(ctx, h)
+	require.Equal(t, []string{"prefix-{{literal}}"}, h["x-relay"])
+	require.Equal(t, []string{"{{user_id}}"}, h["x-end-user"])
+	value, ok := acc.HeaderOverrideValue("x-end-user")
+	require.True(t, ok)
+	require.Equal(t, "{{user_id}}", value)
+	require.Empty(t, headerOverrideReportedHeaders(ctx, acc.ID))
 }
 
 func TestApplyHeaderOverridesNeverExpandsForOAuth(t *testing.T) {
@@ -199,7 +220,7 @@ func TestHeaderOverrideRequestIDIsClientControlledAndSanitized(t *testing.T) {
 }
 
 func TestNormalizeHeaderOverrideCredentialsValidatesVariables(t *testing.T) {
-	valid := map[string]any{credKeyHeaderOverrides: map[string]any{
+	valid := map[string]any{credKeyHeaderOverrideVariablesEnabled: true, credKeyHeaderOverrides: map[string]any{
 		"X-End-User": " {{ user_id }} ",
 		"x-meta":     `{"u":"{{user_id}}","k":"{{api_key_id}}"}`,
 	}}
@@ -220,7 +241,8 @@ func TestNormalizeHeaderOverrideCredentialsValidatesVariables(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := NormalizeHeaderOverrideCredentials(map[string]any{
-				credKeyHeaderOverrides: map[string]any{"x-end-user": value},
+				credKeyHeaderOverrideVariablesEnabled: true,
+				credKeyHeaderOverrides:                map[string]any{"x-end-user": value},
 			})
 			require.Error(t, err)
 		})
@@ -228,7 +250,7 @@ func TestNormalizeHeaderOverrideCredentialsValidatesVariables(t *testing.T) {
 }
 
 func TestValidateHeaderOverrideVariableUsage(t *testing.T) {
-	withVars := map[string]any{credKeyHeaderOverrides: map[string]any{"x-end-user": "{{user_id}}"}}
+	withVars := map[string]any{credKeyHeaderOverrideVariablesEnabled: true, credKeyHeaderOverrides: map[string]any{"x-end-user": "{{user_id}}"}}
 	static := map[string]any{credKeyHeaderOverrides: map[string]any{"x-relay": "token"}}
 
 	require.NoError(t, ValidateHeaderOverrideVariableUsage(AccountTypeAPIKey, withVars))
@@ -350,9 +372,10 @@ func TestAdminUpdateAccountRejectsVariablesOnNonAPIKeyAccounts(t *testing.T) {
 				Type:     accountType,
 				Status:   StatusActive,
 				Credentials: map[string]any{
-					"api_key":                    "xai-key",
-					credKeyHeaderOverrideEnabled: true,
-					credKeyHeaderOverrides:       map[string]any{"x-end-user": "{{user_id}}"},
+					"api_key":                             "xai-key",
+					credKeyHeaderOverrideEnabled:          true,
+					credKeyHeaderOverrideVariablesEnabled: true,
+					credKeyHeaderOverrides:                map[string]any{"x-end-user": "{{user_id}}"},
 				},
 			},
 		}}
@@ -366,8 +389,9 @@ func TestAdminUpdateAccountRejectsVariablesOnNonAPIKeyAccounts(t *testing.T) {
 	// OAuth 账号提交带变量的覆写
 	_, err = (&adminServiceImpl{accountRepo: newRepo(AccountTypeOAuth)}).UpdateAccount(
 		context.Background(), 301, &UpdateAccountInput{Credentials: map[string]any{
-			credKeyHeaderOverrideEnabled: true,
-			credKeyHeaderOverrides:       map[string]any{"x-end-user": "{{user_id}}"},
+			credKeyHeaderOverrideEnabled:          true,
+			credKeyHeaderOverrideVariablesEnabled: true,
+			credKeyHeaderOverrides:                map[string]any{"x-end-user": "{{user_id}}"},
 		}})
 	require.Error(t, err)
 

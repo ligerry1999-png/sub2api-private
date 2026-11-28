@@ -100,12 +100,18 @@
       <span class="text-sm font-medium text-gray-800 dark:text-gray-100">
         {{ t('admin.accounts.headerOverride.variablesTitle') }}
       </span>
+      <Toggle
+        v-model="variablesEnabled"
+        class="ml-auto"
+        :aria-label="t('admin.accounts.headerOverride.variablesTitle')"
+        data-testid="header-override-variables-toggle"
+      />
     </div>
-    <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+    <p v-if="variablesEnabled" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
       {{ t('admin.accounts.headerOverride.variablesHint') }}
     </p>
 
-    <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+    <div v-if="variablesEnabled" class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
       <button
         v-for="variable in HEADER_OVERRIDE_VARIABLES"
         :key="variable"
@@ -132,7 +138,7 @@
       </button>
     </div>
 
-    <ul class="mt-2.5 space-y-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
+    <ul v-if="variablesEnabled" class="mt-2.5 space-y-1 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
       <li v-for="note in VARIABLE_NOTES" :key="note" class="flex gap-1.5">
         <span class="mt-1.5 h-1 w-1 flex-shrink-0 rounded-full bg-gray-400 dark:bg-dark-300"></span>
         <span>{{ t(`admin.accounts.headerOverride.variableNotes.${note}`) }}</span>
@@ -163,6 +169,7 @@
 import { computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
+import Toggle from '@/components/common/Toggle.vue'
 import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import {
   HEADER_OVERRIDE_VARIABLES,
@@ -188,6 +195,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:rows', rows: HeaderOverrideRow[]): void
 }>()
+const variablesEnabled = defineModel<boolean>('variablesEnabled', { default: false })
 
 const { t } = useI18n()
 
@@ -211,7 +219,10 @@ const getHeaderOverrideRowKey = createStableObjectKeyResolver<HeaderOverrideRow>
 // 行内只提示已填写名称的行：先填值后填名是正常的输入顺序，不该中途报错
 // （保存时的整体校验仍会拦截"有值无名"）。
 const rowErrors = computed(() =>
-  getHeaderOverrideRowErrors(props.rows, { allowVariables: props.allowVariables }).map(
+  getHeaderOverrideRowErrors(props.rows, {
+    allowVariables: props.allowVariables,
+    variablesEnabled: variablesEnabled.value
+  }).map(
     (error, index) => (props.rows[index].name.trim() ? error : null)
   )
 )
@@ -227,7 +238,8 @@ const isNameError = (error: HeaderOverrideRowError | null): boolean =>
 const isValueError = (error: HeaderOverrideRowError | null): boolean =>
   error !== null && !NAME_ERRORS.has(error)
 
-const hasVariable = (row: HeaderOverrideRow): boolean => headerOverrideHasVariable(row.value)
+const hasVariable = (row: HeaderOverrideRow): boolean =>
+  variablesEnabled.value && headerOverrideHasVariable(row.value)
 
 interface PreviewPart {
   text: string
@@ -238,7 +250,7 @@ interface PreviewPart {
 const rowPreviews = computed<Array<PreviewPart[] | null>>(() =>
   props.rows.map((row) => {
     const value = row.value.trim()
-    if (!row.name.trim() || !headerOverrideHasVariable(value)) return null
+    if (!row.name.trim() || !hasVariable(row)) return null
     const parts = parseHeaderOverrideTemplate(value)
     if (!parts) return null
     const preview: PreviewPart[] = [{ text: ' ' }]

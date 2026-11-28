@@ -738,6 +738,7 @@
             </p>
 
             <HeaderOverrideEditor
+              v-model:variables-enabled="headerOverrideVariablesEnabled"
               :rows="headerOverrideRows"
               :allow-variables="headerOverrideAllowVariables"
               @update:rows="headerOverrideRows = $event"
@@ -1588,6 +1589,7 @@ import {
   validateHeaderOverrideRows,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
   HEADER_OVERRIDES_CREDENTIAL_KEY,
+  HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY,
   type HeaderOverrideRow
 } from '@/components/account/credentialsBuilder'
 import GrokBaseUrlPresets from '@/components/account/GrokBaseUrlPresets.vue'
@@ -1783,6 +1785,7 @@ const selectedErrorCodes = ref<number[]>([])
 const customErrorCodeInput = ref<number | null>(null)
 const interceptWarmupRequests = ref(false)
 const headerOverrideEnabled = ref(false)
+const headerOverrideVariablesEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
@@ -2160,6 +2163,8 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   if (enableHeaderOverride.value) {
     // 后端使用 JSONB || merge 语义：关闭时显式写入 false + 空对象以清除旧配置
     credentials[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY] = headerOverrideEnabled.value
+    credentials[HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY] =
+      headerOverrideEnabled.value && headerOverrideAllowVariables.value && headerOverrideVariablesEnabled.value
     credentials[HEADER_OVERRIDES_CREDENTIAL_KEY] = headerOverrideEnabled.value
       ? buildHeaderOverridesObject(headerOverrideRows.value)
       : {}
@@ -2367,7 +2372,8 @@ const handleSubmit = async () => {
       return
     }
     const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
-      allowVariables: headerOverrideAllowVariables.value
+      allowVariables: headerOverrideAllowVariables.value,
+      variablesEnabled: headerOverrideAllowVariables.value && headerOverrideVariablesEnabled.value
     })
     if (headerError) {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
@@ -2515,6 +2521,7 @@ watch(
       customErrorCodeInput.value = null
       interceptWarmupRequests.value = false
       headerOverrideEnabled.value = false
+      headerOverrideVariablesEnabled.value = false
       headerOverrideRows.value = []
       proxyId.value = null
       concurrency.value = 1

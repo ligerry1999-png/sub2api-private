@@ -553,7 +553,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	if !session.hasMeaningfulData() && !session.writer.Disconnected() {
 		if session.preContentKeepaliveSent {
 			writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
-			return session.collectResult(false), fmt.Errorf("stream read error: %w", err)
+			return session.collectResult(false), &antigravityCompatCommittedNoContentError{
+				msg: fmt.Sprintf("stream read error: %v", err), cause: err,
+			}
 		}
 		return nil, antigravityCompatEmptyStreamError()
 	}

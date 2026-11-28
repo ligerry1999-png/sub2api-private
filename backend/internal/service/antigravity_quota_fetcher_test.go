@@ -677,6 +677,9 @@ func TestFetchQuota_QueriesForwardEndpoint(t *testing.T) {
 			require.Len(t, res.UsageInfo.AntigravityQuotaGroups, 1)
 			require.InDelta(t, tt.wantGroupUtil, res.UsageInfo.AntigravityQuotaGroups[0].Windows[0].Utilization, 0.001)
 
+			// Wait for the handlers to finish before reading their request histories.
+			prodServer.Close()
+			dailyServer.Close()
 			if tt.wantDaily {
 				require.Contains(t, dailyHits, "/v1internal:fetchAvailableModels")
 				require.Contains(t, dailyHits, "/v1internal:retrieveUserQuotaSummary")

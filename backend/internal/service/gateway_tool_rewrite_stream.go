@@ -31,12 +31,6 @@ var toolNameStreamDeltaFields = map[string]string{
 	"input_json_delta": "partial_json",
 }
 
-// 事件 type 值的廉价预筛：不含这两个子串的事件不进 gjson。
-var (
-	sseContentBlockDeltaBytes = []byte("content_block_delta")
-	sseContentBlockStopBytes  = []byte("content_block_stop")
-)
-
 type toolNameStreamCarry struct {
 	deltaType, field, text string
 }
@@ -73,14 +67,14 @@ func (r *toolNameStreamRestorer) addPending(fake string) int {
 // 不改动事件时 out[0] 就是 data 本身，不复制也不分配；改写的分支才新建字节。
 // 调用方在 r 为 nil 时跳过本方法，走与无还原器时相同的代码。
 func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
-	if !bytes.Contains(data, sseContentBlockDeltaBytes) && !bytes.Contains(data, sseContentBlockStopBytes) {
+	view := openAIWSPayloadStringView(data)
+	eventType := gjson.Get(view, "type").String()
+	if eventType != "content_block_delta" && eventType != "content_block_stop" {
 		out[0] = data
 		return 1
 	}
-	view := openAIWSPayloadStringView(data)
-	eventType := gjson.Get(view, "type").String()
 	idxRes := gjson.Get(view, "index")
-	if !idxRes.Exists() || (eventType != "content_block_delta" && eventType != "content_block_stop") {
+	if !idxRes.Exists() {
 		out[0] = data
 		return 1
 	}
@@ -229,11 +223,30 @@ func (r *toolNameStreamRestorer) heldSuffixLen(s []byte) int {
 		}
 		for _, fake := range r.pending {
 			if len(fake) > l && bytes.HasPrefix(fake, s[start:]) {
-				return l
+				// A complete mapping starting before this suffix takes
+				// precedence over an overlapping partial mapping.
+				if !r.splitsCompleteName(s, start) {
+					return l
+				}
+				break
 			}
 		}
 	}
 	return 0
+}
+
+func (r *toolNameStreamRestorer) splitsCompleteName(s []byte, start int) bool {
+	for _, fake := range r.pending {
+		if len(fake) < 2 {
+			continue
+		}
+		lo := max(0, start-len(fake)+1)
+		hi := min(len(s), start+len(fake)-1)
+		if bytes.Contains(s[lo:hi], fake) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *toolNameStreamRestorer) carryEvent(idx int, carry toolNameStreamCarry) []byte {

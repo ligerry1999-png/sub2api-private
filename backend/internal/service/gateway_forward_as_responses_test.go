@@ -354,6 +354,20 @@ func TestHandleResponsesStreamingResponse_NormalizesTerminalUsage(t *testing.T) 
 			wantCached: 800,
 		},
 		{
+			name:       "explicit zero in final cache hit bucket",
+			startUsage: `"input_tokens":100,"prompt_tokens":100,"cache_read_input_tokens":30`,
+			deltaUsage: `"output_tokens":7,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":100`,
+			wantInput:  100,
+			wantOutput: 7,
+		},
+		{
+			name:       "standalone cache hit bucket retains legacy full-hit interpretation",
+			startUsage: `"input_tokens":800`,
+			deltaUsage: `"output_tokens":7,"prompt_cache_hit_tokens":800`,
+			wantOutput: 7,
+			wantCached: 800,
+		},
+		{
 			name:       "OpenAI prompt total with cached details",
 			startUsage: `"input_tokens":0`,
 			deltaUsage: `"prompt_tokens":1200,"output_tokens":30,"prompt_tokens_details":{"cached_tokens":800}`,

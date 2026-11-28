@@ -470,21 +470,12 @@ func filterSonnet55ToolsetBeta(header string, body []byte, modelID string) strin
 	if !claude.IsSonnet55(modelID) && !claude.IsHaiku55(modelID) {
 		return header
 	}
-	tools := gjson.GetBytes(body, "tools")
-	if tools.IsArray() {
-		matched := false
-		tools.ForEach(func(_, tool gjson.Result) bool {
-			switch tool.Get("type").String() {
-			case "computer_toolset_20260801", "browser_toolset_20260801":
-				matched = true
-				return false
-			}
-			return true
-		})
-		if matched {
-			if !containsBetaToken(header, claude.BetaFineGrainedToolStreaming) {
-				return header
-			}
+	if !containsBetaToken(header, claude.BetaFineGrainedToolStreaming) {
+		return header
+	}
+	for _, tool := range gjson.GetBytes(body, "tools").Array() {
+		switch tool.Get("type").String() {
+		case "computer_toolset_20260801", "browser_toolset_20260801":
 			return stripBetaTokensWithSet(header, map[string]struct{}{claude.BetaFineGrainedToolStreaming: {}})
 		}
 	}

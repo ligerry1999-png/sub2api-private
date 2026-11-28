@@ -14,7 +14,7 @@ import (
 
 // runCompatStreamToEnd drives the compat stream handler with an upstream that
 // sends nothing and closes after closeAfter.
-func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter time.Duration) error {
+func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter time.Duration, closeErr error) error {
 	t.Helper()
 	svc := newAntigravityCompatService(config.GatewayConfig{
 		MaxLineSize: defaultMaxLineSize, StreamDataIntervalTimeout: 30, StreamKeepaliveInterval: 0,
@@ -32,7 +32,7 @@ func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter t
 		done <- err
 	}()
 	time.Sleep(closeAfter)
-	_ = pipeWriter.Close()
+	_ = pipeWriter.CloseWithError(closeErr)
 	select {
 	case err := <-done:
 		return err
@@ -43,23 +43,37 @@ func runCompatStreamToEnd(t *testing.T, keepaliveInterval, maxWait, closeAfter t
 }
 
 func TestAntigravityCompatEmptyStreamAfterKeepaliveIsCommittedNoContent(t *testing.T) {
-	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond)
+	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond, nil)
 	require.Error(t, err)
 	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
 }
 
 func TestAntigravityCompatPreContentTimeoutAfterKeepaliveIsCommittedNoContent(t *testing.T) {
-	err := runCompatStreamToEnd(t, 10*time.Millisecond, 40*time.Millisecond, 200*time.Millisecond)
+	err := runCompatStreamToEnd(t, 10*time.Millisecond, 40*time.Millisecond, 200*time.Millisecond, nil)
 	require.Error(t, err)
 	require.ErrorContains(t, err, "pre-content stream timeout")
 	require.True(t, IsAntigravityCompatCommittedNoContent(err), "got %v", err)
 }
 
 func TestAntigravityCompatEmptyStreamBeforeKeepaliveStaysFailover(t *testing.T) {
-	err := runCompatStreamToEnd(t, time.Second, 2*time.Second, 10*time.Millisecond)
+	err := runCompatStreamToEnd(t, time.Second, 2*time.Second, 10*time.Millisecond, nil)
 	var failoverErr *UpstreamFailoverError
 	require.True(t, errors.As(err, &failoverErr), "got %v", err)
 	require.False(t, IsAntigravityCompatCommittedNoContent(err))
+}
+
+func TestAntigravityCompatReadFailureAfterKeepaliveIsCommittedNoContent(t *testing.T) {
+	err := runCompatStreamToEnd(t, 10*time.Millisecond, time.Second, 50*time.Millisecond, io.ErrUnexpectedEOF)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.True(t, IsAntigravityCompatCommittedNoContent(err))
+}
+
+func (c *stubGatewayCache) CompareAndDeleteSessionAccountID(_ context.Context, _ int64, sessionHash string, accountID int64) (bool, error) {
+	if c.sessionBindings[sessionHash] != accountID {
+		return false, nil
+	}
+	delete(c.sessionBindings, sessionHash)
+	return true, nil
 }
 
 func TestReleaseStickySessionAfterCommittedNoContent(t *testing.T) {

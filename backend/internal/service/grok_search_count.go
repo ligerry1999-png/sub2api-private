@@ -264,7 +264,7 @@ func countGrokNativeSearchCallsInOutputArray(output gjson.Result) int {
 }
 
 func isGrokNativeSearchOutputItem(item gjson.Result) bool {
-	if !item.Exists() {
+	if !item.Exists() || strings.EqualFold(strings.TrimSpace(item.Get("status").String()), "failed") {
 		return false
 	}
 	itemType := strings.ToLower(strings.TrimSpace(item.Get("type").String()))

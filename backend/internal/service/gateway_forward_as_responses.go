@@ -342,8 +342,15 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 			dst.InputTokens = src.InputTokens
 		}
 	}
-	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0) {
+	explicitZeroHit := src.PromptCacheHitTokens != nil && *src.PromptCacheHitTokens == 0
+	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0 || explicitZeroHit) {
 		dst.CacheReadInputTokens = cacheReadTokens
+	}
+	if !dst.promptTotalPresent && src.PromptTokens <= 0 && src.PromptCacheMissTokens == nil &&
+		src.PromptCacheHitTokens != nil && *src.PromptCacheHitTokens > 0 {
+		// A provider-native hit bucket without a total or miss bucket has
+		// historically represented a fully cached prompt on this bridge.
+		dst.InputTokens = 0
 	}
 	normalizeAnthropicPromptTotal(dst, src.PromptTokens, src.PromptCacheMissTokens)
 	if src.OutputTokens > 0 {

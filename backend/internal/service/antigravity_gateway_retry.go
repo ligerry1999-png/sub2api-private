@@ -289,9 +289,12 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			// rather than another in-place retry, but is still authoritative.
 			// Capacity exhaustion retains its separate fixed retry/cooldown policy.
 			if !isModelCapacityExhausted && lastRetryBody != nil {
-				newShouldRetry, newShouldRateLimit, newWaitDuration, newModelName, newIsCapacity := shouldTriggerAntigravitySmartRetry(p.account, lastRetryBody)
-				if !newIsCapacity && (newShouldRetry || newShouldRateLimit) && newModelName == modelName && newWaitDuration > 0 {
-					waitDuration = newWaitDuration
+				info := parseAntigravitySmartRetryInfo(lastRetryBody)
+				if info != nil && info.HasRetryDelay && !info.IsModelCapacityExhausted && info.ModelName == modelName {
+					waitDuration = info.RetryDelay
+					if waitDuration < antigravitySmartRetryMinWait {
+						waitDuration = antigravitySmartRetryMinWait
+					}
 				}
 			}
 		}
@@ -968,6 +971,7 @@ func antigravityFallbackCooldownSeconds() (time.Duration, bool) {
 // antigravitySmartRetryInfo 智能重试所需的信息
 type antigravitySmartRetryInfo struct {
 	RetryDelay               time.Duration // 重试延迟时间
+	HasRetryDelay            bool          // Whether the upstream supplied a positive delay.
 	ModelName                string        // 限流的模型名称（如 "claude-sonnet-4-5"）
 	IsModelCapacityExhausted bool          // 是否为模型容量不足（MODEL_CAPACITY_EXHAUSTED）
 }
@@ -1079,12 +1083,14 @@ func parseAntigravitySmartRetryInfo(body []byte) *antigravitySmartRetryInfo {
 	}
 
 	// 如果上游未提供 retryDelay，使用默认限流时间
-	if retryDelay <= 0 {
+	hasRetryDelay := retryDelay > 0
+	if !hasRetryDelay {
 		retryDelay = antigravityDefaultRateLimitDuration
 	}
 
 	return &antigravitySmartRetryInfo{
 		RetryDelay:               retryDelay,
+		HasRetryDelay:            hasRetryDelay,
 		ModelName:                modelName,
 		IsModelCapacityExhausted: hasModelCapacityExhausted,
 	}

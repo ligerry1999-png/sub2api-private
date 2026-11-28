@@ -318,7 +318,7 @@ func TestCNQuotaExtraUpdatesClearsAbsentWindows(t *testing.T) {
 		{Window: "monthly", UsedPercent: 65.64, ResetAt: "2026-11-26T00:00:00Z"},
 	}
 	updates := cnQuotaExtraUpdates(PlatformKimi, tiers, now)
-	clearAbsentCNQuotaWindows(PlatformKimi, tiers, updates)
+	clearAbsentCNQuotaWindows(PlatformKimi, tiers, updates, gjson.Result{})
 
 	value, present := updates["kimi_weekly_used_percent"]
 	require.True(t, present, "缺席的 weekly 必须显式出现在更新里")
@@ -434,6 +434,44 @@ func TestParseOpenCodeGoUsageTiers(t *testing.T) {
 	require.Equal(t, "2026-10-01T00:00:00Z", updates["opencode_go_monthly_reset_at"])
 
 	require.Empty(t, parseOpenCodeGoUsageTiers([]byte(`{"ok":true}`)))
+}
+
+func TestOpenCodeGoQuotaKeepsMalformedReportedWindow(t *testing.T) {
+	body := []byte(`{"usage":{"rolling":{"percent":20},"weekly":{"percent":"unknown"}}}`)
+	tiers := parseOpenCodeGoUsageTiers(body)
+	require.Len(t, tiers, 1)
+	updates := cnQuotaExtraUpdates(PlatformOpenCodeGo, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformOpenCodeGo, tiers, updates, gjson.GetBytes(body, "usage"))
+	require.Equal(t, 20.0, updates["opencode_go_5h_used_percent"])
+	require.NotContains(t, updates, "opencode_go_weekly_used_percent")
+	require.NotContains(t, updates, "opencode_go_weekly_reset_at")
+	require.Contains(t, updates, "opencode_go_monthly_used_percent")
+	require.Nil(t, updates["opencode_go_monthly_used_percent"])
+}
+
+func TestKimiSchedulingUsesIndependentMonthlyResets(t *testing.T) {
+	body := []byte(`{"usages":{
+		"limit_month_total":{"used_ratio":0.4,"reset_time":"2026-11-26T00:00:00Z"},
+		"limit_month_code":{"used_ratio":1,"reset_time":"2026-11-20T00:00:00Z"}
+	}}`)
+	now := time.Date(2026, time.November, 19, 0, 0, 0, 0, time.UTC)
+	updates := cnQuotaExtraUpdates(PlatformKimi, parseKimiUsageTiers(body), now)
+	account := &Account{Extra: updates}
+	wantEarlier := now.AddDate(0, 0, 1)
+	wantLater := now.AddDate(0, 0, 7)
+	legacy := pickLatestResetSchedulingCandidate(cnProviderThresholdCandidates(account, PlatformKimi), 90, now)
+	require.NotNil(t, legacy)
+	require.Equal(t, wantLater, *legacy.until, "previous snapshots still work")
+
+	setKimiMonthlyQuotaWindows(body, updates)
+	candidates := cnProviderThresholdCandidates(account, PlatformKimi)
+	highThreshold := pickLatestResetSchedulingCandidate(candidates, 90, now)
+	require.NotNil(t, highThreshold)
+	require.Equal(t, wantEarlier, *highThreshold.until)
+	require.Nil(t, pickLatestResetSchedulingCandidate(candidates, 90, wantEarlier))
+	lowThreshold := pickLatestResetSchedulingCandidate(candidates, 30, now)
+	require.NotNil(t, lowThreshold)
+	require.Equal(t, wantLater, *lowThreshold.until)
 }
 
 // TestCNProviderResponseIndicatesInsufficientBalance 覆盖中英文余额不足文案与否定用例。

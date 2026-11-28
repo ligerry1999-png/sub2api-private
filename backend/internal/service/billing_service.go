@@ -1578,7 +1578,7 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 			price5m := litellmPricing.CacheCreationInputTokenCost
 			price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
 			enableBreakdown := price1h > 0 && price1h > price5m
-			return s.applyModelSpecificPricingPolicyEx(model, &ModelPricing{
+			pricing := &ModelPricing{
 				priceOverrides:                     litellmPricing.priceOverrides,
 				InputPricePerToken:                 litellmPricing.InputCostPerToken,
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
@@ -1600,7 +1600,9 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 				ImageInputPricePerToken:       litellmPricing.InputCostPerImageToken,
 				ImageCacheReadPricePerToken:   litellmPricing.CacheReadInputImageTokenCost,
 				ImageOutputPricePerToken:      litellmPricing.OutputCostPerImageToken,
-			}, true, pricingAt), nil
+			}
+			pricing = s.geminiCarbonPricingAt(model, pricing, pricingAt)
+			return s.applyModelSpecificPricingPolicyEx(model, pricing, true, pricingAt), nil
 		}
 	}
 
@@ -1612,10 +1614,46 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 		if _, seen := s.fallbackWarnSeen.LoadOrStore(model, struct{}{}); !seen {
 			log.Printf("[Billing] Using fallback pricing for model: %s", model)
 		}
-		return s.applyModelSpecificPricingPolicyEx(model, fallback, true, pricingAt), nil
+		pricing := s.geminiCarbonPricingAt(model, fallback, pricingAt)
+		return s.applyModelSpecificPricingPolicyEx(model, pricing, true, pricingAt), nil
 	}
 
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
+}
+
+// geminiCarbonPricingAt expires the introductory catalog rates at midnight
+// Pacific on December 1. A newer catalog or explicit override remains authoritative.
+func (s *BillingService) geminiCarbonPricingAt(model string, pricing *ModelPricing, at time.Time) *ModelPricing {
+	if normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(model))) != "gemini-4-carbon" {
+		return pricing
+	}
+	if at.IsZero() {
+		at = timezone.Now()
+	}
+	intro := s.fallbackPrices["gemini-4-carbon"]
+	if intro == nil || at.Before(time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)) {
+		return pricing
+	}
+	updated := *pricing
+	if !pricing.priceOverrides.input && pricing.InputPricePerToken == intro.InputPricePerToken {
+		updated.InputPricePerToken *= 2
+		if pricing.InputPricePerTokenPriority == intro.InputPricePerTokenPriority {
+			updated.InputPricePerTokenPriority *= 2
+		}
+	}
+	if !pricing.priceOverrides.output && pricing.OutputPricePerToken == intro.OutputPricePerToken {
+		updated.OutputPricePerToken *= 2
+		if pricing.OutputPricePerTokenPriority == intro.OutputPricePerTokenPriority {
+			updated.OutputPricePerTokenPriority *= 2
+		}
+	}
+	if !pricing.priceOverrides.cacheRead && pricing.CacheReadPricePerToken == intro.CacheReadPricePerToken {
+		updated.CacheReadPricePerToken *= 2
+		if pricing.CacheReadPricePerTokenPriority == intro.CacheReadPricePerTokenPriority {
+			updated.CacheReadPricePerTokenPriority *= 2
+		}
+	}
+	return &updated
 }
 
 // GetModelPricingWithChannel 获取模型定价，渠道配置的价格覆盖默认值。
@@ -1738,9 +1776,10 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 	resolved := input.Resolved
 	if resolved == nil {
 		resolved = input.Resolver.Resolve(input.Ctx, PricingInput{
-			Model:   input.Model,
-			GroupID: input.GroupID,
-			Group:   input.Group,
+			Model:     input.Model,
+			GroupID:   input.GroupID,
+			Group:     input.Group,
+			PricingAt: input.PricingAt,
 		})
 	}
 

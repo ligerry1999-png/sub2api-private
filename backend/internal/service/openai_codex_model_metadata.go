@@ -132,8 +132,8 @@ func accountCodexToolCapabilities(account *Account, modelID string) map[string]j
 	planIncludesUltra := gpt62PlanIncludesUltrafast(account, base)
 	apiUltra := account.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(baseURL) && (base != "" || isOpenAIGPT6AstraModel(modelID))
 	tiers := capabilities["service_tiers"]
-	if (apiUltra && len(tiers) == 0) || (planIncludesUltra && !gjson.GetBytes(tiers, `#(id=="ultrafast")`).Exists()) {
-		if len(tiers) == 0 {
+	if (apiUltra || planIncludesUltra) && !gjson.GetBytes(tiers, `#(id=="ultrafast")`).Exists() {
+		if !gjson.ParseBytes(tiers).IsArray() {
 			tiers, err = json.Marshal(configuredCodexServiceTiersForModel(modelID))
 			if err != nil {
 				panic(err)

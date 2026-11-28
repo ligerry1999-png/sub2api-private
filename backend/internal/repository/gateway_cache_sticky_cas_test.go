@@ -11,6 +11,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestGatewayCacheCompareAndDeleteSessionAccountID(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := NewGatewayCache(client).(*gatewayCache)
+	ctx := t.Context()
+	const groupID, oldAccount, newAccount int64 = 7, 9401, 9499
+	const session = "rebound-session"
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, newAccount, time.Minute))
+	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, oldAccount)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	account, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, newAccount, account)
+	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = cache.GetSessionAccountID(ctx, groupID, session)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 	const (
 		groupID    = int64(7)

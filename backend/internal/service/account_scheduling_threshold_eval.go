@@ -369,6 +369,13 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 		cnThresholdCandidate(account.Extra, provider, "5h"),
 		cnThresholdCandidate(account.Extra, provider, "weekly"),
 	}
+	if provider == PlatformKimi {
+		total := cnThresholdCandidate(account.Extra, provider, "monthly_total")
+		code := cnThresholdCandidate(account.Extra, provider, "monthly_code")
+		if total != nil || code != nil {
+			return append(candidates, total, code)
+		}
+	}
 	if cnQuotaHasMonthlyWindow(provider) {
 		candidates = append(candidates, cnThresholdCandidate(account.Extra, provider, "monthly"))
 	}
@@ -398,11 +405,15 @@ func cnThresholdCandidate(extra map[string]any, provider, window string) *accoun
 	case "monthly":
 		usedKey = cnExtraKey(provider, cnExtraSuffixMonthlyUsed)
 		resetKey = cnExtraKey(provider, cnExtraSuffixMonthlyReset)
+	case "monthly_total", "monthly_code":
+		usedKey = cnExtraKey(provider, window+"_used_percent")
+		resetKey = cnExtraKey(provider, window+"_reset_at")
+		window = "monthly"
 	default:
 		return nil
 	}
 	usedPercent, ok := extra[usedKey]
-	if !ok {
+	if !ok || usedPercent == nil {
 		return nil
 	}
 	return &accountSchedulingThresholdCandidate{

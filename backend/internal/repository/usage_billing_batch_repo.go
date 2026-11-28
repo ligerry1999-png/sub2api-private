@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -33,8 +34,8 @@ type usageBillingRequestKey struct {
 // 每条命令的去重认领、各项累加与返回结果都与按 cmds 顺序逐条调用 Apply 一致：
 //   - 认领用一条多行 INSERT，未认领的命令按已有指纹判定为重复（Applied=false）或指纹冲突；
 //     认领后在归档表命中的命令同样判定，并删除本事务插入的认领行。
-//   - 同一行的多次累加合并为一条语句，累加值取各命令金额之和。同一事务内 NOW() 不变，
-//     窗口重置类表达式的合并结果与逐条执行相同。
+//   - 同一行的余额和配额累加尽量合并为一条语句。API Key 限速仍按命令顺序执行，
+//     以保留时区变换时的窗口重置行为。
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
@@ -91,7 +92,7 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	}
 
 	if err := tx.Commit(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", service.ErrUsageBillingBatchCommitUnknown, err)
 	}
 	tx = nil
 	return outcomes, nil
@@ -391,9 +392,14 @@ func applyUsageBillingBatchAPIKeys(ctx context.Context, tx *sql.Tx, cmds []*serv
 			}
 		}
 		if group := rateGroups[id]; group != nil {
-			err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, id, group.sum.InexactFloat64())
-			if err != nil && !errors.Is(err, service.ErrAPIKeyNotFound) {
-				return err
+			for _, index := range group.indexes {
+				err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, id, cmds[index].APIKeyRateLimitCost)
+				if errors.Is(err, service.ErrAPIKeyNotFound) {
+					break
+				}
+				if err != nil {
+					return err
+				}
 			}
 		}
 	}

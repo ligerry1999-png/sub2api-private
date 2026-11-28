@@ -12,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/google/uuid"
 )
 
@@ -374,7 +375,9 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 	hourlyCutoff := now.AddDate(0, 0, -s.cfg.Retention.HourlyDays)
 	dailyCutoff := now.AddDate(0, 0, -s.cfg.Retention.DailyDays)
 	// usage_logs 按服务端配置时区整日保留，与分组日桶的日界对齐。
-	usageCutoff := GroupUsageTodayStart(now.AddDate(0, 0, -usageDays))
+	year, month, day := now.In(timezone.Location()).Date()
+	cutoffDate := time.Date(year, month, day-usageDays, 0, 0, 0, 0, time.UTC)
+	usageCutoff := groupUsageDayStart(cutoffDate.Date()).UTC()
 	dedupDays := s.cfg.Retention.UsageBillingDedupDays
 	if dedupDays <= 0 {
 		dedupDays = 365

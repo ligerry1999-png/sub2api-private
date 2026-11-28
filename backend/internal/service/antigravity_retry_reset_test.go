@@ -16,14 +16,18 @@ import (
 )
 
 func TestHandleSmartRetry_LastRetryInfoControlsCooldown(t *testing.T) {
-	for _, delay := range []time.Duration{5 * time.Second, 60 * time.Second} {
+	for _, delay := range []time.Duration{time.Second, 5 * time.Second, 60 * time.Second} {
 		t.Run(delay.String(), func(t *testing.T) {
 			makeBody := func(d string) string {
 				return fmt.Sprintf(`{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED","metadata":{"model":"gemini-3-flash"}},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":%q}]}}`, d)
 			}
 			first := []byte(makeBody("1s"))
+			last := makeBody(delay.String())
+			if delay == time.Second {
+				last = `{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED","metadata":{"model":"gemini-3-flash"}}]}}`
+			}
 			upstream := &mockSmartRetryUpstream{
-				responses: []*http.Response{{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(makeBody(delay.String())))}},
+				responses: []*http.Response{{StatusCode: http.StatusTooManyRequests, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(last))}},
 				errors:    []error{nil},
 			}
 			repo := &stubAntigravityAccountRepo{}
@@ -42,8 +46,8 @@ func TestHandleSmartRetry_LastRetryInfoControlsCooldown(t *testing.T) {
 			require.Len(t, upstream.calls, 1, "the final reset must not cause another retry")
 			require.Len(t, repo.modelRateLimitCalls, 2)
 			for _, call := range repo.modelRateLimitCalls {
-				require.False(t, call.resetAt.Before(start.Add(delay)), "cooldown must honor the final response")
-				require.False(t, call.resetAt.After(end.Add(delay)), "cooldown must not exceed the final delay")
+				require.False(t, call.resetAt.Before(start.Add(delay)), "cooldown must honor the last explicit delay")
+				require.False(t, call.resetAt.After(end.Add(delay)), "cooldown must not exceed the last explicit delay")
 			}
 		})
 	}

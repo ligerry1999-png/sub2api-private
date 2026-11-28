@@ -2401,7 +2401,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				}
 
 				// If we receive streamed tool args in pieces, keep a single tool block open and emit deltas.
-				argsJSONText := geminiToolCallArgsJSON(fc["args"])
+				argsJSONText := toolBoundary.argumentsJSON(seenToolJSON.seen.String(), fc["args"])
 				if openToolIndex >= 0 && toolBoundary.startsNewBlock(openToolName, seenToolJSON.seen.String(), argsJSONText, fc) {
 					writeSSE(c.Writer, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
@@ -2623,7 +2623,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 							lastWithParts = parsed
 							// Collect text from each part for aggregation
 							for _, part := range parts {
-								if text, ok := part["text"].(string); ok && text != "" {
+								if text, ok := part["text"].(string); ok && text != "" && !isGeminiThoughtPart(part) {
 									collectedTextParts = append(collectedTextParts, text)
 								}
 							}
@@ -2707,7 +2707,10 @@ func mergeCollectedTextParts(response map[string]any, textParts []string) map[st
 			newParts = append(newParts, p)
 			continue
 		}
-		if _, hasText := pm["text"]; hasText && !textUpdated {
+		if _, hasText := pm["text"]; hasText && !isGeminiThoughtPart(pm) {
+			if textUpdated {
+				continue // The joined answer already contains this text.
+			}
 			// Replace with merged text
 			newPart := make(map[string]any)
 			for k, v := range pm {

@@ -288,8 +288,8 @@ type UsageInfo struct {
 
 // ClaudeUsageWindow Anthropic /api/oauth/usage 返回的单个用量窗口
 type ClaudeUsageWindow struct {
-	Utilization float64 `json:"utilization"`
-	ResetsAt    string  `json:"resets_at"`
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    string   `json:"resets_at"`
 }
 
 // ClaudeUsageResponse Anthropic API返回的usage结构
@@ -497,10 +497,12 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 					})
 					return nil, fetchErr
 				}
-				// 缓存成功响应
+				// 只有上游刚返回的观测可回写被动数据和解除限流。
+				observedAt := time.Now()
+				s.syncActiveToPassive(ctx, account, s.buildUsageInfo(resp, &observedAt))
 				s.cache.apiCache.Store(accountID, &apiUsageCache{
 					response:  resp,
-					timestamp: time.Now(),
+					timestamp: observedAt,
 				})
 				return resp, nil
 			})
@@ -517,11 +519,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 		// 4. 添加窗口统计（有独立缓存，1 分钟）
 		s.addWindowStats(ctx, account, usage)
 
-		// 5. 将主动查询结果同步到被动缓存，下次 passive 加载即为最新值；
-		// 其中还会在上游明确给出已回落的 7d_oi 用量时撤销窗口耗尽写入的模型级限流。
-		s.syncActiveToPassive(ctx, account, usage)
-
-		// 6. 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
+		// 上游 usage API 目前不一定下发 Fable 7d 窗口；缺失时回填被动采样
 		// （7d_oi 响应头）的数据，避免主动查询后 7d F 进度条丢失。
 		if usage.SevenDayFable == nil {
 			usage.SevenDayFable = buildPassiveUsageWindow(account.Extra, "passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset")
@@ -819,7 +817,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 					if hasOpenAIQuotaObservation(updates) {
 						mergeAccountExtra(account, updates)
 						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
-						applyExtraToUsage(usage, account.Extra, now)
+						applyExtraToUsage(usage, updates, now)
 						usage.Source = "active"
 					}
 				}
@@ -837,7 +835,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 						if account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil {
 							notifyOpenAIAutoReset(*account.ParentAccountID)
 						}
-						applyExtraToUsage(usage, account.Extra, now)
+						applyExtraToUsage(usage, updates, now)
 						usage.Source = "active"
 					}
 				}
@@ -845,7 +843,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 		} else {
 			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && hasOpenAIQuotaObservation(updates) {
 				mergeAccountExtra(account, updates)
-				applyExtraToUsage(usage, account.Extra, now)
+				applyExtraToUsage(usage, updates, now)
 				usage.Source = "active"
 			}
 		}
@@ -1069,9 +1067,7 @@ func mergeAccountExtra(account *Account, updates map[string]any) {
 	}
 }
 
-// applyExtraToUsage rebuilds the codex 5h/7d windows in usage from the
-// account's Extra map.  Called after mergeAccountExtra to make the in-memory
-// UsageInfo consistent with the just-persisted Extra values.
+// applyExtraToUsage builds the codex windows from one observation.
 func applyExtraToUsage(usage *UsageInfo, extra map[string]any, now time.Time) {
 	if usage == nil {
 		return
@@ -1084,12 +1080,8 @@ func applyExtraToUsage(usage *UsageInfo, extra map[string]any, now time.Time) {
 			usage.UpdatedAt = &observedAt
 		}
 	}
-	if progress := buildCodexUsageProgressFromExtra(extra, "5h", now); progress != nil {
-		usage.FiveHour = progress
-	}
-	if progress := buildCodexUsageProgressFromExtra(extra, "7d", now); progress != nil {
-		usage.SevenDay = progress
-	}
+	usage.FiveHour = buildCodexUsageProgressFromExtra(extra, "5h", now)
+	usage.SevenDay = buildCodexUsageProgressFromExtra(extra, "7d", now)
 }
 
 // errorCodeQuotaRefreshFailed 标记 OpenAI OAuth 额度主动刷新失败：返回值仍是上次
@@ -1193,7 +1185,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 	}
 
 	// 2. singleflight 防止并发击穿
-	flightKey := fmt.Sprintf("ag-usage:%d", account.ID)
+	flightKey := fmt.Sprintf("ag-usage:%d:%t", account.ID, force)
 	result, flightErr, _ := s.cache.antigravityFlight.Do(flightKey, func() (any, error) {
 		// 再次检查缓存（等待期间可能已被填充）
 		if usage, ok := s.cachedAntigravityUsage(account.ID, force); ok {
@@ -1934,7 +1926,8 @@ func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedA
 
 	// 7天Fable窗口（响应头 7d_oi 对应的窗口）
 	fable := resp.SevenDayOverageIncluded
-	if fable.ResetsAt == "" {
+	_, legacyResetErr := parseTime(fable.ResetsAt)
+	if legacyResetErr != nil || fable.Utilization == nil || *fable.Utilization < 0 {
 		// 新版 usage 将模型周窗口放在 limits[]。仅投影无 surface 限定的
 		// Fable 周额度；percent 已是百分比，显式 0 也必须覆盖旧被动采样。
 		for _, limit := range resp.Limits {
@@ -1948,21 +1941,21 @@ func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedA
 			if _, err := parseTime(limit.ResetsAt); err != nil {
 				continue
 			}
-			fable = ClaudeUsageWindow{Utilization: *limit.Percent, ResetsAt: limit.ResetsAt}
+			fable = ClaudeUsageWindow{Utilization: limit.Percent, ResetsAt: limit.ResetsAt}
 			break
 		}
 	}
-	if fable.ResetsAt != "" {
+	if fable.ResetsAt != "" && fable.Utilization != nil && *fable.Utilization >= 0 {
 		if fableReset, err := parseTime(fable.ResetsAt); err == nil {
 			info.SevenDayFable = &UsageProgress{
-				Utilization:      fable.Utilization,
+				Utilization:      *fable.Utilization,
 				ResetsAt:         &fableReset,
 				RemainingSeconds: int(time.Until(fableReset).Seconds()),
 			}
 		} else {
 			log.Printf("Failed to parse SevenDayFable.ResetsAt: %s, error: %v", fable.ResetsAt, err)
 			info.SevenDayFable = &UsageProgress{
-				Utilization: fable.Utilization,
+				Utilization: *fable.Utilization,
 			}
 		}
 	}

@@ -748,7 +748,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 								if closeOpenBlock() {
 									return streamResult(), nil
 								}
-								argsJSONText := geminiToolCallArgsJSON(fc["args"])
+								argsJSONText := toolBoundary.argumentsJSON(seenToolJSON.seen.String(), fc["args"])
 								if openToolIndex >= 0 && toolBoundary.startsNewBlock(openToolName, seenToolJSON.seen.String(), argsJSONText, fc) {
 									if closeOpenTool() {
 										return streamResult(), nil

@@ -882,6 +882,7 @@
           </div>
 
           <HeaderOverrideEditor
+            v-model:variables-enabled="headerOverrideVariablesEnabled"
             :rows="headerOverrideRows"
             :allow-variables="headerOverrideAllowVariables"
             @update:rows="headerOverrideRows = $event"
@@ -3487,6 +3488,7 @@ import {
   isCNProviderPlatform,
   HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY,
   HEADER_OVERRIDES_CREDENTIAL_KEY,
+  HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY,
   type CnAccountMode,
   type CnApiProtocol,
   type CnNativeApiProtocol,
@@ -3905,6 +3907,7 @@ const customErrorCodesEnabled = ref(false)
 const selectedErrorCodes = ref<number[]>([])
 const customErrorCodeInput = ref<number | null>(null)
 const headerOverrideEnabled = ref(false)
+const headerOverrideVariablesEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 
 // 身份上报变量仅 api_key 账号可用：OAuth 订阅上游不能收到网关用户身份
@@ -4876,10 +4879,13 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load header override state for eligible account platforms/types
   headerOverrideEnabled.value = false
+  headerOverrideVariablesEnabled.value = false
   headerOverrideRows.value = []
   if (newAccount.credentials && isHeaderOverrideCapable(newAccount.platform, newAccount.type)) {
     const overrideCreds = newAccount.credentials as Record<string, unknown>
     headerOverrideEnabled.value = overrideCreds[HEADER_OVERRIDE_ENABLED_CREDENTIAL_KEY] === true
+    headerOverrideVariablesEnabled.value =
+      headerOverrideAllowVariables.value && overrideCreds[HEADER_OVERRIDE_VARIABLES_ENABLED_CREDENTIAL_KEY] === true
     headerOverrideRows.value = splitHeaderOverridesObject(
       overrideCreds[HEADER_OVERRIDES_CREDENTIAL_KEY]
     )
@@ -5849,14 +5855,17 @@ const handleSubmit = async () => {
       if (isHeaderOverrideCapable(props.account.platform, 'apikey')) {
         if (headerOverrideEnabled.value) {
           const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
-            allowVariables: headerOverrideAllowVariables.value
+            allowVariables: headerOverrideAllowVariables.value,
+            variablesEnabled: headerOverrideVariablesEnabled.value
           })
           if (headerError) {
             appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
             return
           }
         }
-        applyHeaderOverride(newCredentials, headerOverrideEnabled.value, headerOverrideRows.value, 'edit')
+        applyHeaderOverride(
+          newCredentials, headerOverrideEnabled.value, headerOverrideRows.value, 'edit', headerOverrideVariablesEnabled.value
+        )
       }
 
       // Add intercept warmup requests setting

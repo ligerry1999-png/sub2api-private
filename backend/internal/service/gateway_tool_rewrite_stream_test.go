@@ -134,6 +134,32 @@ func TestHandleStreamingResponse_RestoresToolNameSplitAcrossInputJSONDeltas(t *t
 	require.NotContains(t, rec.Body.String(), "analyze_")
 }
 
+func TestToolNameStreamRestorer_DecodesEventType(t *testing.T) {
+	_, _, rewrite := newToolNameSplitContext(t)
+	restorer := newToolNameStreamRestorer(rewrite)
+	var out [2][]byte
+	first := []byte(`{"type":"content_block_\u0064elta","index":0,"delta":{"type":"text_delta","text":"analyze_r"}}`)
+	second := []byte(`{"type":"content_block_\u0064elta","index":0,"delta":{"type":"text_delta","text":"ea01"}}`)
+	require.Zero(t, restorer.restoreInto(first, &out))
+	require.Equal(t, 1, restorer.restoreInto(second, &out))
+	require.Equal(t, "read", gjson.GetBytes(out[0], "delta.text").String())
+}
+
+func TestToolNameStreamRestorer_PrefersCompleteStaticName(t *testing.T) {
+	rewrite := buildToolNameRewriteFromBody([]byte(`{"tools":[{"name":"sessions_cc"},{"name":"sessions_x"}]}`))
+	require.NotNil(t, rewrite)
+	restorer := newToolNameStreamRestorer(rewrite)
+	var out [2][]byte
+	for _, delta := range []struct{ input, want string }{
+		{"cc_sess_cc", "sessions_cc"},
+		{"_sess_x", "_sess_x"},
+	} {
+		data := []byte(tnSSEDelta(t, 0, "text_delta", "text", delta.input))
+		require.Equal(t, 1, restorer.restoreInto(data, &out))
+		require.Equal(t, delta.want, gjson.GetBytes(out[0], "delta.text").String())
+	}
+}
+
 func TestHandleCCStreamingFromAnthropic_RestoresToolNameSplitAcrossTextDeltas(t *testing.T) {
 	c, rec, _ := newToolNameSplitContext(t)
 	stream := strings.Join([]string{

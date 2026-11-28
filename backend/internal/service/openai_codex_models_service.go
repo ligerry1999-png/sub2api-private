@@ -2305,9 +2305,10 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 			synced, _ := account.GetUpstreamModelMetadata(capabilityModel)
 			modalities = synced.InputModalities
 		}
+		modalities = normalizeCodexInputModalities(modalities)
 		modelMetadata[id] = codexModelMetadataOverride{
-			UpstreamModelMetadata: UpstreamModelMetadata{CodexToolCapabilities: capabilities},
-			audioInput:            accountCodexModelSupportsAudioInput(account, capabilityModel, normalizeCodexInputModalities(modalities)),
+			UpstreamModelMetadata: UpstreamModelMetadata{CodexToolCapabilities: capabilities, InputModalities: modalities},
+			audioInput:            accountCodexModelSupportsAudioInput(account, capabilityModel, modalities),
 		}
 	}
 	if len(modelIDs) == 0 {
@@ -2315,7 +2316,7 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	}
 	imageInputModels := make(map[string]bool, len(modelIDs))
 	for _, modelID := range modelIDs {
-		if accountCodexModelSupportsImageInput(account, modelID) {
+		if model := modelMetadata[modelID]; stringSliceContains(model.InputModalities, "image") || accountCodexModelSupportsImageInput(account, metadataModels[modelID]) {
 			imageInputModels[modelID] = true
 		}
 	}
@@ -2447,7 +2448,9 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 			}
 			current, currentExists := model[field]
 			current = bytes.TrimSpace(current)
-			if !overwriteLocalDefaults && currentExists && len(current) > 0 && !bytes.Equal(current, []byte("null")) {
+			// Converted lists already resolved live modalities, synced fallback,
+			// and protocol support. A stale snapshot cannot replace that result.
+			if (!overwriteLocalDefaults || field == "input_modalities") && currentExists && len(current) > 0 && !bytes.Equal(current, []byte("null")) {
 				continue
 			}
 			if bytes.Equal(current, bytes.TrimSpace(value)) {
@@ -2533,10 +2536,14 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 
 		descriptor := newConfiguredCodexModelDescriptor(slug)
+		capabilityModel := slug
+		if account != nil {
+			capabilityModel = account.GetMappedModel(slug)
+		}
 		// A subscription descriptor alone cannot establish audio support for an API key.
 		descriptor.InputModalities = codexAudioInputModalities(descriptor.InputModalities, false)
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
-		if accountCodexModelSupportsImageInput(account, slug) {
+		if accountCodexModelSupportsImageInput(account, capabilityModel) {
 			descriptor.InputModalities = []string{"text", "image"}
 		}
 		if forceOfficialImage {
@@ -2552,10 +2559,6 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			return nil, fmt.Errorf("decode default model %q: %w", slug, err)
 		}
 
-		capabilityModel := slug
-		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
-		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
 		if completeDescriptor {

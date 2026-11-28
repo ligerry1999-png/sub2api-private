@@ -572,6 +572,8 @@ func TestBufferedCompat_PartialReasoningParts(t *testing.T) {
 		{"summary, second empty", summaryDeltas, "[" + summary("first ") + "," + summary("") + "]", "[]", "first second"},
 		{"summary, both empty", summaryDeltas, "[" + summary("") + "," + summary("") + "]", "[]", "first second"},
 		{"summary, both with text, the done item wins", summaryDeltas, "[" + summary("one ") + "," + summary("two") + "]", "[]", "one two"},
+		{"summary present, both kinds streamed", []string{rawDeltas[0], summaryDeltas[1]}, "[" + summary("second") + "]", "[]", "first second"},
+		{"summary present, only raw streamed", []string{rawDeltas[0]}, "[" + summary("second") + "]", "[]", "first second"},
 		{"reasoning_text, first empty", rawDeltas, "[]", "[" + raw("") + "," + raw("second") + "]", "first second"},
 		{"reasoning_text, second empty", rawDeltas, "[]", "[" + raw("first ") + "," + raw("") + "]", "first second"},
 		{"reasoning_text, both empty", rawDeltas, "[]", "[" + raw("") + "," + raw("") + "]", "first second"},

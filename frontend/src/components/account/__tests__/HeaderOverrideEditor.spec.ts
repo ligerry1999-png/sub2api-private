@@ -8,13 +8,18 @@ import type { HeaderOverrideRow } from '../credentialsBuilder'
 
 const i18n = createI18n({ legacy: false, locale: 'en', missingWarn: false, fallbackWarn: false, messages: { en: {} } })
 
-function mountEditor(initial: HeaderOverrideRow[], allowVariables = true) {
+function mountEditor(initial: HeaderOverrideRow[], allowVariables = true, enableVariables = true) {
   const rows = ref<HeaderOverrideRow[]>(initial)
+  const variablesEnabled = ref(enableVariables)
   const Host = defineComponent({
     setup: () => () =>
       h(HeaderOverrideEditor, {
         rows: rows.value,
         allowVariables,
+        variablesEnabled: variablesEnabled.value,
+        'onUpdate:variablesEnabled': (next: boolean) => {
+          variablesEnabled.value = next
+        },
         'onUpdate:rows': (next: HeaderOverrideRow[]) => {
           rows.value = next
         }
@@ -25,6 +30,16 @@ function mountEditor(initial: HeaderOverrideRow[], allowVariables = true) {
 }
 
 describe('HeaderOverrideEditor', () => {
+  it('preserves literal braces until the administrator enables variables', async () => {
+    const { wrapper } = mountEditor([{ name: 'x-relay', value: 'prefix-{{literal}}' }], true, false)
+    expect(wrapper.find('[data-testid="header-override-variable-user_id"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="header-override-row-error"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="header-override-variables-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="header-override-variable-user_id"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="header-override-row-error"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('adds a suggested row when no value input is being edited', async () => {
     const { wrapper, rows } = mountEditor([])
     await wrapper.get('[data-testid="header-override-variable-user_id"]').trigger('click')

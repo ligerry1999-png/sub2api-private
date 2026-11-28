@@ -621,7 +621,7 @@ describe('header override variables', () => {
         { name: 'authorization', value: 'x' },
         { name: '', value: '' },
         { name: '', value: 'orphan' }
-      ])
+      ], { variablesEnabled: true })
     ).toEqual([null, 'invalidVariable', 'duplicateName', 'blockedName', null, 'invalidName'])
   })
 
@@ -631,8 +631,20 @@ describe('header override variables', () => {
       { name: 'x-user', value: '{{user_id}}' }
     ]
     expect(validateHeaderOverrideRows(rows)).toBeNull()
-    expect(validateHeaderOverrideRows(rows, { allowVariables: true })).toBeNull()
-    expect(validateHeaderOverrideRows(rows, { allowVariables: false })).toBe('variableNotAllowed')
-    expect(validateHeaderOverrideRows([{ name: 'x-user', value: '{{nope}}' }])).toBe('invalidVariable')
+    expect(validateHeaderOverrideRows(rows, { allowVariables: true, variablesEnabled: true })).toBeNull()
+    expect(validateHeaderOverrideRows(rows, { allowVariables: false, variablesEnabled: true })).toBe('variableNotAllowed')
+    expect(validateHeaderOverrideRows([{ name: 'x-user', value: '{{nope}}' }], { variablesEnabled: true })).toBe('invalidVariable')
+  })
+
+  it('stores the variables switch only when explicitly enabled', () => {
+    const credentials: Record<string, unknown> = {}
+    const rows = [{ name: 'x-user', value: '{{user_id}}' }]
+    applyHeaderOverride(credentials, true, rows, 'create')
+    expect(credentials.header_override_variables_enabled).toBeUndefined()
+    applyHeaderOverride(credentials, true, rows, 'edit', true)
+    expect(credentials.header_override_variables_enabled).toBe(true)
+    applyHeaderOverride(credentials, true, rows, 'edit')
+    expect(credentials.header_override_variables_enabled).toBeUndefined()
+    expect(credentials.header_overrides).toEqual({ 'x-user': '{{user_id}}' })
   })
 })

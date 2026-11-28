@@ -24,8 +24,8 @@ var errUsageBillingLaneBatchOutcomeMismatch = errors.New("usage billing batch ou
 //
 // 每个用户一条通道：通道空闲时命令立即按单条 Apply 结算；结算进行中到达的命令排队，
 // 上一轮结束后整批（至多 maxBatch 条）交给 ApplyBatch 在一个事务内结算。每个调用方阻塞等待
-// 并拿到自己那条命令的结果。ApplyBatch 返回 error 时整批逐条 Apply。
-// 每次结算（单条、整批、整批回退后的逐条）的超时从开始结算时计算，排队时间不计入。
+// 并拿到自己那条命令的结果。提交前失败的批次回退到逐条 Apply。
+// Each batch and each individual settlement gets its own timeout when it starts.
 //
 // 批量生图的冻结/结算/释放直接调用底层仓储。
 // 通道只在本进程内合并同一用户的计费；结算的原子性与幂等性由底层仓储的事务提供。
@@ -215,7 +215,7 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 
 	if len(batch) == 1 {
 		c.singleApplies.Add(1)
-		c.applyOne(batch[0], time.Now().Add(postUsageBillingTimeout))
+		c.applyOne(batch[0])
 		return
 	}
 
@@ -235,18 +235,24 @@ func (c *UsageBillingLaneCombiner) execute(batch []*usageBillingLaneRequest) {
 		return
 	}
 
+	if errors.Is(err, ErrUsageBillingBatchCommitUnknown) {
+		for _, req := range batch {
+			deliverUsageBillingLaneResult(req, nil, err)
+		}
+		return
+	}
+
 	c.logBatchFallback(batch[0].cmd.UserID, len(batch), err)
-	// 整批逐条结算共用一个截止时间，数据库不可用时整批在一个超时内结束。
-	deadline := time.Now().Add(postUsageBillingTimeout)
+	// A blocked account from the failed transaction must not exhaust the
+	// time available for the other accounts' individual settlements.
 	for _, req := range batch {
-		c.applyOne(req, deadline)
+		c.applyOne(req)
 	}
 }
 
-// applyOne 以单条 Apply 结算一个请求并交付结果。上下文保留请求上下文中的值，截止时间为 deadline；
-// panic 视同该请求返回 error。
-func (c *UsageBillingLaneCombiner) applyOne(req *usageBillingLaneRequest, deadline time.Time) {
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(req.ctx), deadline)
+// applyOne uses an independent transaction budget and preserves context values.
+func (c *UsageBillingLaneCombiner) applyOne(req *usageBillingLaneRequest) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.ctx), postUsageBillingTimeout)
 	defer cancel()
 	res, err := func() (res *UsageBillingApplyResult, err error) {
 		defer func() {

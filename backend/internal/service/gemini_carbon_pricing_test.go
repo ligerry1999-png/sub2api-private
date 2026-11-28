@@ -1,10 +1,12 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -31,20 +33,51 @@ func TestGeminiCarbonPricingAliases(t *testing.T) {
 func TestGeminiCarbonFallbackBilling(t *testing.T) {
 	svc := NewBillingService(&config.Config{}, nil)
 	tokens := UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000}
+	pricingAt := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
 	for _, model := range []string{"gemini-4-carbon", "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high", "models/gemini-4-carbon", "projects/p/locations/global/publishers/google/models/gemini-4-carbon"} {
 		t.Run(model, func(t *testing.T) {
-			cost, err := svc.CalculateCost(model, tokens, 1)
+			input := CostInput{Model: model, Tokens: tokens, RateMultiplier: 1, PricingAt: pricingAt}
+			cost, err := svc.CalculateCostUnified(input)
 			require.NoError(t, err)
 			require.InDelta(t, 2, cost.InputCost, 1e-12)
 			require.InDelta(t, 10, cost.OutputCost, 1e-12)
 			require.InDelta(t, 0.1, cost.CacheReadCost, 1e-12)
 			require.InDelta(t, 12.1, cost.TotalCost, 1e-12)
-			priority, err := svc.CalculateCostWithServiceTier(model, tokens, 1, "priority")
+			input.ServiceTier = "priority"
+			priority, err := svc.CalculateCostUnified(input)
 			require.NoError(t, err)
 			require.InDelta(t, 12.1*1.8, priority.TotalCost, 1e-12)
 			require.Zero(t, svc.CacheStoragePricePerTokenHour(model))
 		})
 	}
+}
+
+func TestGeminiCarbonBillingAfterIntroductoryPeriod(t *testing.T) {
+	cutoff := time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)
+	billing := NewBillingService(&config.Config{}, nil)
+	input := CostInput{
+		Ctx: context.Background(), Model: "gemini-4-carbon-high", RateMultiplier: 1,
+		Tokens: UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+	}
+	for _, resolver := range []*ModelPricingResolver{nil, NewModelPricingResolver(nil, billing)} {
+		input.Resolver = resolver
+		input.PricingAt = cutoff.Add(-time.Second)
+		cost, err := billing.CalculateCostUnified(input)
+		require.NoError(t, err)
+		require.InDelta(t, 12.1, cost.TotalCost, 1e-12)
+
+		input.PricingAt = cutoff
+		cost, err = billing.CalculateCostUnified(input)
+		require.NoError(t, err)
+		require.InDelta(t, 24.2, cost.TotalCost, 1e-12)
+	}
+	input.Group = &Group{ModelPricing: []ChannelModelPricing{
+		{Models: []string{input.Model}, InputPrice: float64Ptr(2e-6)},
+	}}
+	cost, err := billing.CalculateCostUnified(input)
+	require.NoError(t, err)
+	require.InDelta(t, 2, cost.InputCost, 1e-12, "explicit group rate")
+	require.InDelta(t, 20, cost.OutputCost, 1e-12, "unconfigured rate follows the catalog")
 }
 
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {

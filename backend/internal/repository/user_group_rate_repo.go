@@ -20,11 +20,21 @@ func NewUserGroupRateRepository(sqlDB *sql.DB) service.UserGroupRateRepository {
 	return &userGroupRateRepository{sql: sqlDB, db: sqlDB}
 }
 
-func (r *userGroupRateRepository) beginTx(ctx context.Context) (*sql.Tx, error) {
+func (r *userGroupRateRepository) beginGroupSync(ctx context.Context, groupID int64) (*sql.Tx, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("user group rate repository: database handle is not configured")
 	}
-	return r.db.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Serialize complete replacements for a group before taking entry locks.
+	// This also allows normal foreign-key checks to take their key-share locks.
+	if _, err := tx.ExecContext(ctx, `SELECT id FROM groups WHERE id = $1 FOR NO KEY UPDATE`, groupID); err != nil {
+		_ = tx.Rollback()
+		return nil, fmt.Errorf("lock group %d for rate synchronization: %w", groupID, err)
+	}
+	return tx, nil
 }
 
 // dedupeGroupRateMultiplierEntries 按 user_id 去重，保留最后一次出现的值。
@@ -296,7 +306,7 @@ func (r *userGroupRateRepository) SyncGroupRateMultipliers(ctx context.Context, 
 		keepUserIDs = append(keepUserIDs, e.UserID)
 	}
 
-	tx, err := r.beginTx(ctx)
+	tx, err := r.beginGroupSync(ctx, groupID)
 	if err != nil {
 		return err
 	}
@@ -372,7 +382,7 @@ func (r *userGroupRateRepository) SyncGroupRPMOverrides(ctx context.Context, gro
 		}
 	}
 
-	tx, err := r.beginTx(ctx)
+	tx, err := r.beginGroupSync(ctx, groupID)
 	if err != nil {
 		return err
 	}
@@ -434,18 +444,7 @@ func (r *userGroupRateRepository) SyncGroupRPMOverrides(ctx context.Context, gro
 
 // ClearGroupRPMOverrides 清空指定分组所有行的 rpm_override。
 func (r *userGroupRateRepository) ClearGroupRPMOverrides(ctx context.Context, groupID int64) error {
-	if _, err := r.sql.ExecContext(ctx, `
-		UPDATE user_group_rate_multipliers
-		SET rpm_override = NULL, updated_at = NOW()
-		WHERE group_id = $1
-	`, groupID); err != nil {
-		return err
-	}
-	_, err := r.sql.ExecContext(ctx, `
-		DELETE FROM user_group_rate_multipliers
-		WHERE group_id = $1 AND rate_multiplier IS NULL AND rpm_override IS NULL
-	`, groupID)
-	return err
+	return r.SyncGroupRPMOverrides(ctx, groupID, nil)
 }
 
 // DeleteByGroupID 删除指定分组的所有用户专属条目
