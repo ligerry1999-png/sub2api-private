@@ -1071,14 +1071,25 @@ func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, accou
 			continue
 		}
 		resetKey := window.key + "_reset_at"
+		resetAfterKey := window.key + "_reset_after_seconds"
 		if _, reported := updates[resetKey]; reported {
 			continue
 		}
-		if raw, reported := updates[window.key+"_reset_after_seconds"]; reported {
+		if raw, reported := updates[resetAfterKey]; reported {
 			updates[resetKey] = nil
 			if seconds := parseExtraInt(raw); seconds > 0 {
 				updates[resetKey] = observedAt.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339)
 			}
+			continue
+		}
+		if window.progress != nil && window.progress.ResetsAt != nil && observedAt.Before(*window.progress.ResetsAt) {
+			// Keep the known end of the current window. Pin a legacy relative
+			// reset so advancing the shared observation time cannot move it.
+			updates[resetKey] = window.progress.ResetsAt.Format(time.RFC3339)
+		} else {
+			// New utilization cannot inherit the end of an expired window.
+			updates[resetKey] = nil
+			updates[resetAfterKey] = nil
 		}
 	}
 	// Keep the shared timestamp until every previously known window is

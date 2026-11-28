@@ -281,6 +281,47 @@ func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) 
 	}
 }
 
+func TestAccountUsageService_QuotaPercentWithoutResetKeepsOnlyACurrentWindowEnd(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	for _, tc := range []struct {
+		name       string
+		previousAt time.Time
+		expired    bool
+	}{
+		{name: "expired absolute and relative reset", previousAt: now.Add(-6 * time.Hour), expired: true},
+		{name: "current legacy relative reset", previousAt: now.Add(-time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			priorEnd := tc.previousAt.Add(5 * time.Hour)
+			account := &Account{Extra: map[string]any{
+				"codex_usage_updated_at":       tc.previousAt.Format(time.RFC3339),
+				"codex_5h_used_percent":        95.0,
+				"codex_5h_reset_after_seconds": int((5 * time.Hour).Seconds()),
+			}}
+			if tc.expired {
+				account.Extra["codex_5h_reset_at"] = priorEnd.Format(time.RFC3339)
+			}
+			usage := &UsageInfo{Source: "passive"}
+			applyExtraToUsage(usage, account.Extra, now)
+			updates := map[string]any{
+				"codex_usage_updated_at": now.Format(time.RFC3339),
+				"codex_5h_used_percent":  12.0,
+			}
+			(&AccountUsageService{}).applyOpenAIQuotaRefresh(t.Context(), account, usage, updates, now)
+			if usage.FiveHour == nil || usage.FiveHour.Utilization != 12 || usage.Source != "active" {
+				t.Fatalf("fresh utilization must be displayed, got %+v", usage)
+			}
+			if tc.expired {
+				if usage.FiveHour.ResetsAt != nil || updates["codex_5h_reset_at"] != nil || updates["codex_5h_reset_after_seconds"] != nil {
+					t.Fatalf("expired reset must not govern the fresh observation: %+v %v", usage.FiveHour, updates)
+				}
+			} else if usage.FiveHour.ResetsAt == nil || !usage.FiveHour.ResetsAt.Equal(priorEnd) {
+				t.Fatalf("current legacy reset must keep its original end, got %+v", usage.FiveHour)
+			}
+		})
+	}
+}
+
 func TestAccountUsageService_GetOpenAIUsage_RefreshFailureKeepsCachedDataAndReportsError(t *testing.T) {
 	t.Parallel()
 	observedAt := time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second)
