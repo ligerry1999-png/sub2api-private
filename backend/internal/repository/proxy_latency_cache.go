@@ -98,6 +98,17 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 }
 
 func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) service.ProxyLatencyInfo {
+	if existing.ProxyConnectionDigest != merged.ProxyConnectionDigest {
+		if merged.ProxyConnectionDigest == "" || existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
+			return existing
+		}
+		if existing.ProxyConnectionDigest != "" || existing.UpdatedAt.Before(merged.ProxyConfigUpdatedAt) {
+			return merged
+		}
+	}
+	if existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
+		merged.ProxyConfigUpdatedAt = existing.ProxyConfigUpdatedAt
+	}
 	if existing.UpdatedAt.After(merged.UpdatedAt) {
 		merged.Success = existing.Success
 		merged.LatencyMs = existing.LatencyMs

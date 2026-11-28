@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -222,7 +223,7 @@ func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestR
 	checkedAt := time.Now()
 	exitInfo, latencyMs, err := s.proxyProber.ProbeProxy(ctx, proxyURL)
 	if err != nil {
-		s.saveProxyLatency(ctx, id, &ProxyLatencyInfo{
+		s.saveProxyLatency(ctx, proxy, &ProxyLatencyInfo{
 			Success:   false,
 			Message:   err.Error(),
 			UpdatedAt: checkedAt,
@@ -235,7 +236,7 @@ func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestR
 	}
 
 	latency := latencyMs
-	s.saveProxyLatency(ctx, id, &ProxyLatencyInfo{
+	s.saveProxyLatency(ctx, proxy, &ProxyLatencyInfo{
 		Success:     true,
 		LatencyMs:   &latency,
 		Message:     "Proxy is accessible",
@@ -284,7 +285,7 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 		})
 		result.FailedCount++
 		finalizeProxyQualityResult(result)
-		s.saveProxyQualitySnapshot(ctx, id, result, nil)
+		s.saveProxyQualitySnapshot(ctx, proxy, result, nil)
 		return result, nil
 	}
 
@@ -298,7 +299,7 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 		})
 		result.FailedCount++
 		finalizeProxyQualityResult(result)
-		s.saveProxyQualitySnapshot(ctx, id, result, nil)
+		s.saveProxyQualitySnapshot(ctx, proxy, result, nil)
 		return result, nil
 	}
 
@@ -329,7 +330,7 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 		})
 		result.FailedCount++
 		finalizeProxyQualityResult(result)
-		s.saveProxyQualitySnapshot(ctx, id, result, exitInfo)
+		s.saveProxyQualitySnapshot(ctx, proxy, result, exitInfo)
 		return result, nil
 	}
 
@@ -349,7 +350,7 @@ func (s *adminServiceImpl) CheckProxyQuality(ctx context.Context, id int64) (*Pr
 	}
 
 	finalizeProxyQualityResult(result)
-	s.saveProxyQualitySnapshot(ctx, id, result, exitInfo)
+	s.saveProxyQualitySnapshot(ctx, proxy, result, exitInfo)
 	return result, nil
 }
 
@@ -497,7 +498,7 @@ func proxyQualityBaseConnectivityPass(result *ProxyQualityCheckResult) bool {
 	return false
 }
 
-func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxyID int64, result *ProxyQualityCheckResult, exitInfo *ProxyExitInfo) {
+func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxy *Proxy, result *ProxyQualityCheckResult, exitInfo *ProxyExitInfo) {
 	if result == nil {
 		return
 	}
@@ -529,7 +530,7 @@ func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxyID
 		info.Region = exitInfo.Region
 		info.City = exitInfo.City
 	}
-	s.saveProxyLatency(ctx, proxyID, info)
+	s.saveProxyLatency(ctx, proxy, info)
 }
 
 func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) {
@@ -539,7 +540,7 @@ func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) 
 	checkedAt := time.Now()
 	exitInfo, latencyMs, err := s.proxyProber.ProbeProxy(ctx, proxy.URL())
 	if err != nil {
-		s.saveProxyLatency(ctx, proxy.ID, &ProxyLatencyInfo{
+		s.saveProxyLatency(ctx, proxy, &ProxyLatencyInfo{
 			Success:   false,
 			Message:   err.Error(),
 			UpdatedAt: checkedAt,
@@ -548,7 +549,7 @@ func (s *adminServiceImpl) probeProxyLatency(ctx context.Context, proxy *Proxy) 
 	}
 
 	latency := latencyMs
-	s.saveProxyLatency(ctx, proxy.ID, &ProxyLatencyInfo{
+	s.saveProxyLatency(ctx, proxy, &ProxyLatencyInfo{
 		Success:     true,
 		LatencyMs:   &latency,
 		Message:     "Proxy is accessible",
@@ -578,8 +579,18 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 	}
 
 	for i := range proxies {
-		info := latencies[proxies[i].ID]
+		proxy := &proxies[i].Proxy
+		info := latencies[proxy.ID]
 		if info == nil {
+			continue
+		}
+		if info.ProxyConnectionDigest == "" {
+			// Legacy snapshots have no connection identity. They remain visible
+			// only if the check began after the current configuration was saved.
+			if info.UpdatedAt.Before(proxy.UpdatedAt) {
+				continue
+			}
+		} else if info.ProxyConnectionDigest != proxyConnectionDigest(proxy) {
 			continue
 		}
 		if info.Success {
@@ -606,12 +617,17 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 	}
 }
 
-func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxyID int64, info *ProxyLatencyInfo) {
+func proxyConnectionDigest(proxy *Proxy) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(proxy.URL())))
+}
+
+func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxy *Proxy, info *ProxyLatencyInfo) {
 	if s.proxyLatencyCache == nil || info == nil {
 		return
 	}
-
-	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxyID, info); err != nil {
+	info.ProxyConnectionDigest = proxyConnectionDigest(proxy)
+	info.ProxyConfigUpdatedAt = proxy.UpdatedAt
+	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxy.ID, info); err != nil {
 		logger.LegacyPrintf("service.admin", "Warning: store proxy latency cache failed: %v", err)
 	}
 }
