@@ -264,6 +264,37 @@ func TestStream_ImplicitZeroReceivesLateIdentifierAfterCompleteArguments(t *test
 	require.Equal(t, map[string]string{"call_a": `{"key":1}`, "call_b": `{}`}, arguments)
 }
 
+func TestStream_CompleteToolDoesNotClaimAmbiguousFragmentsForAnotherSlot(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{"implicit zero after explicit one", []string{
+			`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{"name":"read","arguments":"{}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"key\":"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_b","function":{"name":"read","arguments":"2}"}}]}}]}`,
+		}},
+		{"explicit one after implicit zero", []string{
+			`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read","arguments":"{\"key\":2}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b"}]}}]}`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewChatCompletionsToResponsesStreamState("some-model")
+			events := feedChatChunks(t, state, tc.chunks)
+			require.NoError(t, state.ValidateToolCallArguments())
+			calls := doneFunctionCalls(append(events, FinalizeChatCompletionsResponsesStream(state)...))
+			require.Len(t, calls, 2)
+			arguments := make(map[string]string, len(calls))
+			for _, call := range calls {
+				arguments[call.CallID] = call.Arguments
+			}
+			require.Equal(t, map[string]string{"call_a": `{}`, "call_b": `{"key":2}`}, arguments)
+		})
+	}
+}
+
 func TestStream_NewIndexedCallKeepsPreviouslyUnindexedToolSeparate(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{

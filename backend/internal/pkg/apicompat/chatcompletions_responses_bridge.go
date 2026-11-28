@@ -1768,6 +1768,7 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 			}
 		}
 	}
+	incomingArguments := toolCall.Function.Arguments
 	if toolCall.Index != nil && state.hasUnindexedToolCall {
 		// An upstream can add the index only on a later fragment. A sparse
 		// index may point at a different local slot, so try the last unindexed
@@ -1779,6 +1780,9 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				continue
 			}
 			if name := toolCall.Function.Name; name != "" && prior.Function.Name != "" && name != prior.Function.Name {
+				continue
+			}
+			if !canExtendChatToolArguments(prior.Function.Arguments, incomingArguments) {
 				continue
 			}
 			state.toolCallSlotsByIndex[*toolCall.Index] = slot
@@ -1795,7 +1799,7 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				zero := state.ToolCalls[slot]
 				name := toolCall.Function.Name
 				zeroName := zero.Function.Name
-				identityOnly := strings.TrimSpace(toolCall.Function.Arguments) == ""
+				identityOnly := strings.TrimSpace(incomingArguments) == ""
 				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
 					identityOnly || !json.Valid([]byte(zero.Function.Arguments)))
 				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) {
@@ -1803,7 +1807,7 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				}
 			}
 		}
-		if previous := state.ToolCalls[last]; previous != nil {
+		if previous := state.ToolCalls[last]; previous != nil && canExtendChatToolArguments(previous.Function.Arguments, incomingArguments) {
 			continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
 			sameName := previous.Function.Name == toolCall.Function.Name
 			if toolCall.ID == "" && (continueName || sameName) ||
@@ -1817,6 +1821,13 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		state.toolCallSlotsByIndex[*toolCall.Index] = slot
 	}
 	return slot
+}
+
+// An ambiguous fragment can extend an unfinished call but cannot concatenate
+// a second JSON value onto already complete arguments.
+func canExtendChatToolArguments(existing, fragment string) bool {
+	return strings.TrimSpace(fragment) == "" || !json.Valid([]byte(existing)) ||
+		json.Valid([]byte(existing+fragment))
 }
 
 func (state *ChatCompletionsToResponsesStreamState) allocOutputIndex() int {

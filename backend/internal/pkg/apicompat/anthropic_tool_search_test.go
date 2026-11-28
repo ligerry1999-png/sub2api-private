@@ -232,6 +232,20 @@ func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
 	require.Equal(t, "toolsearch_1", events[0].ContentBlock.ID)
 }
 
+func TestToolSearchWaitsWhenDoneOmitsArguments(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	item := ResponsesOutput{Type: "tool_search_call", CallID: "call_search", Status: "completed", Execution: "client"}
+	done := &ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}
+	require.Empty(t, ResponsesEventToAnthropicEvents(done, state))
+	item.Arguments = `{"query":"docs","max_results":5}`
+	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{item}}}
+	events := ResponsesEventToAnthropicEvents(terminal, state)
+	require.NotNil(t, events[0].ContentBlock)
+	require.Equal(t, "call_search", events[0].ContentBlock.ID)
+	require.JSONEq(t, item.Arguments, events[1].Delta.PartialJSON)
+}
+
 func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
 	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture", Namespace: "tools"}

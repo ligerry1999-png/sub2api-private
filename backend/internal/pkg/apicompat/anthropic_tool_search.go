@@ -310,9 +310,9 @@ func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, termin
 	if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
 		return nil
 	}
-	if !terminal && item.CallID == "" {
-		// Item IDs cannot identify the next turn's tool result. Wait for the
-		// terminal item, which can still provide the canonical call ID.
+	if !terminal && (item.CallID == "" || strings.TrimSpace(item.Arguments) == "") {
+		// The terminal item can supply the canonical call ID or arguments
+		// missing from the earlier snapshot.
 		if state.toolSearchPending == nil {
 			state.toolSearchPending = make(map[int]ResponsesOutput)
 		}
