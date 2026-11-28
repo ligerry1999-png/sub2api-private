@@ -39,9 +39,11 @@ func IsLiveRequestRoute(routePath string) bool {
 	return liveRequestRoutes[strings.TrimSpace(routePath)]
 }
 
-func usesMultipartImageEditBody(routePath string) bool {
-	switch routePath {
-	case "/v1/images/edits", "/images/edits", "/v1/image-jobs/images/edits", "/image-jobs/images/edits":
+func usesMultipartImageBody(routePath string) bool {
+	switch strings.TrimPrefix(routePath, "/v1") {
+	case "/images/generations", "/images/edits",
+		"/images/generations/async", "/images/edits/async",
+		"/image-jobs/images/generations", "/image-jobs/images/edits":
 		return true
 	default:
 		return false
@@ -56,7 +58,7 @@ func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 	models, sessions, hasParts := multipartModelCandidates(contentType, body)
 	doc := TrimUTF8BOM(body)
 	if hasParts && LooksLikeJSON(doc) {
-		if usesMultipartImageEditBody(routePath) {
+		if usesMultipartImageBody(routePath) {
 			doc = nil
 		} else {
 			// Only valid leading JSON can supply an additional interpretation

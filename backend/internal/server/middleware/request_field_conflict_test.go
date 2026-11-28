@@ -35,7 +35,9 @@ func newRequestFieldConflictTestRouter(apiKey *service.APIKey) (*gin.Engine, *[]
 		c.Status(http.StatusOK)
 	}
 	for _, path := range []string{
-		"/v1/messages", "/v1/responses", "/v1/responses/*subpath", "/v1/chat/completions", "/v1/images/edits", "/v1/live",
+		"/v1/messages", "/v1/responses", "/v1/responses/*subpath", "/v1/chat/completions", "/v1/live",
+		"/v1/images/edits", "/v1/images/generations", "/v1/images/edits/async", "/v1/images/generations/async",
+		"/v1/image-jobs/images/edits", "/v1/image-jobs/images/generations",
 		"/v1beta/models/*modelAction",
 	} {
 		router.POST(path, handler)
@@ -162,21 +164,28 @@ func TestRejectConflictingRequestFieldsMultipart(t *testing.T) {
 	}
 }
 
-func TestImageEditMultipartModelComesFromForm(t *testing.T) {
-	apiKey := allowlistAPIKey(true, "gpt-image-2")
-	apiKey.Group.Platform = service.PlatformOpenAI
-	router, bodies := newRequestFieldConflictTestRouter(apiKey)
-	body := bytes.NewBufferString(`{"model":"preamble-only"}` + "\r\n")
-	writer := multipart.NewWriter(body)
-	require.NoError(t, writer.WriteField("model", "gpt-image-2"))
-	require.NoError(t, writer.WriteField("prompt", "A blue circle"))
-	require.NoError(t, writer.Close())
-	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body.Bytes()))
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, req)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.Equal(t, []string{body.String()}, *bodies)
+func TestImageMultipartModelComesFromForm(t *testing.T) {
+	for _, path := range []string{
+		"/v1/images/edits", "/v1/images/generations", "/v1/images/edits/async", "/v1/images/generations/async",
+		"/v1/image-jobs/images/edits", "/v1/image-jobs/images/generations",
+	} {
+		t.Run(path, func(t *testing.T) {
+			apiKey := allowlistAPIKey(true, "gpt-image-2")
+			apiKey.Group.Platform = service.PlatformOpenAI
+			router, bodies := newRequestFieldConflictTestRouter(apiKey)
+			body := bytes.NewBufferString(`{"model":"preamble-only"}` + "\r\n")
+			writer := multipart.NewWriter(body)
+			require.NoError(t, writer.WriteField("model", "gpt-image-2"))
+			require.NoError(t, writer.WriteField("prompt", "A blue circle"))
+			require.NoError(t, writer.Close())
+			req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			require.Equal(t, []string{body.String()}, *bodies)
+		})
+	}
 }
 
 func TestRejectConflictingRequestFieldsLiveSessionModel(t *testing.T) {

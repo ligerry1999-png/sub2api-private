@@ -69,9 +69,9 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 	return conflictingField(contentType, body, true, false)
 }
 
-// ConflictingFieldForRoute follows the multipart parser used by image edits.
+// ConflictingFieldForRoute follows the multipart parser used by image requests.
 func ConflictingFieldForRoute(routePath, contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, true, usesMultipartImageEditBody(routePath))
+	return conflictingField(contentType, body, true, usesMultipartImageBody(routePath))
 }
 
 // ConflictingOpenAIField keeps metadata keys case-sensitive on native OpenAI
@@ -80,7 +80,7 @@ func ConflictingOpenAIField(contentType string, body []byte) (string, bool) {
 	return conflictingField(contentType, body, false, false)
 }
 
-func conflictingField(contentType string, body []byte, foldMetadataUserID, multipartImageEdit bool) (string, bool) {
+func conflictingField(contentType string, body []byte, foldMetadataUserID, multipartImage bool) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
@@ -94,7 +94,7 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID, multi
 	}
 
 	field, conflict, parts := multipartConflictingField(contentType, body, foldMetadataUserID)
-	if !looksJSON || (multipartImageEdit && parts > 0) {
+	if !looksJSON || (multipartImage && parts > 0) {
 		return field, conflict
 	}
 	if parts > 0 {

@@ -169,7 +169,7 @@ func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
 // extractCustomToolCallInput gives the text back; an empty custom input is {} as
 // it is in the streamed tool_use.
 func anthropicToolUseInput(itemType, name, raw string) json.RawMessage {
-	if trimmed := strings.TrimSpace(raw); strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed)) {
+	if trimmed := strings.TrimLeft(raw, " \t\r\n"); strings.HasPrefix(trimmed, "{") && json.Valid([]byte(raw)) {
 		return sanitizeAnthropicToolUseInput(name, raw)
 	}
 	if itemType == "custom_tool_call" && raw != "" {

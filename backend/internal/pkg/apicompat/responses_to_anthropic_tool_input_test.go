@@ -16,6 +16,7 @@ func TestAnthropicToolUseInput(t *testing.T) {
 	}{
 		{"object kept", "function_call", "{\"a\":1}", "{\"a\":1}"},
 		{"object with padding kept", "function_call", " {\"a\": 1}\n", " {\"a\": 1}\n"},
+		{"non-JSON padding is invalid", "function_call", "\u00a0{\"a\":1}", "{}"},
 		{"truncated function arguments", "function_call", "{\"a\":1", "{}"},
 		{"empty function arguments", "function_call", "", "{}"},
 		{"non-object function arguments", "function_call", "[1]", "{}"},

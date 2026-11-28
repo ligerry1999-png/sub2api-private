@@ -152,7 +152,7 @@ func TestApplyNativeToolSearch_TrimmedRevealKeepsDeferredFunction(t *testing.T) 
 
 func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
-	call := ResponsesOutput{Type: "tool_search_call", ID: "toolsearch_1", CallID: "call_search", Arguments: `{"query":"read"}`}
+	call := ResponsesOutput{Type: "tool_search_call", ID: "toolsearch_1", CallID: "call_search", Status: "completed", Arguments: `{"query":"read"}`}
 	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", OutputIndex: 1, Item: &call})
 	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{
 		{Type: "message", Role: "assistant", Content: []ResponsesContentPart{{Type: "output_text", Text: "Looking for a tool."}}},
@@ -163,6 +163,8 @@ func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
 	require.Equal(t, call, resp.Output[1])
 
 	resp.Output[1].Arguments = ""
+	resp.Output[1].Status = ""
+	resp.Status = "incomplete"
 	acc.SupplementResponseOutput(resp)
 	require.Len(t, resp.Output, 2)
 	require.Equal(t, call, resp.Output[1])
@@ -199,6 +201,14 @@ func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
 	require.Equal(t, "call_search", resp.Output[0].CallID)
 	require.Equal(t, "toolsearch_1", resp.Output[0].ID)
 	require.Len(t, ResponsesToAnthropic(resp, "test").Content, 1)
+
+	acc = NewBufferedResponseAccumulator()
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &terminalItem})
+	resp.Output = []ResponsesOutput{doneItem}
+	acc.SupplementResponseOutput(resp)
+	require.Len(t, resp.Output, 1)
+	require.Equal(t, "call_search", resp.Output[0].CallID)
+	require.Equal(t, "toolsearch_1", resp.Output[0].ID)
 }
 
 func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
