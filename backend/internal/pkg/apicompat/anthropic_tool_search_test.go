@@ -480,11 +480,13 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 	for _, tc := range []struct {
 		name, execution string
 		sendDone        bool
+		pendingClient   bool
 		expectedCalls   int
 	}{
 		{name: "terminal only", execution: "client", expectedCalls: 1},
 		{name: "already emitted", execution: "client", sendDone: true, expectedCalls: 1},
 		{name: "already executed on server", execution: "server", sendDone: true},
+		{name: "server terminal supersedes pending client hint", execution: "server", sendDone: true, pendingClient: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := NewResponsesEventToAnthropicState()
@@ -493,8 +495,13 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 			call := ResponsesOutput{Type: "tool_search_call", ID: "search_1",
 				CallID: "call_search", Execution: tc.execution, Arguments: `{"query":"read"}`}
 			if tc.sendDone {
+				done := call
+				if tc.pendingClient {
+					done.Execution = "client"
+					done.CallID = ""
+				}
 				events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
-					Type: "response.output_item.done", Item: &call,
+					Type: "response.output_item.done", Item: &done,
 				}, state)...)
 			}
 			responses.Output = []ResponsesOutput{call}

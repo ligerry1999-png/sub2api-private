@@ -282,10 +282,14 @@ func jsonObjectOrEmpty(raw string) json.RawMessage {
 	return json.RawMessage(raw)
 }
 
-func sameToolSearchOutput(a, b ResponsesOutput) bool {
+func compatibleToolSearchIDs(a, b ResponsesOutput) bool {
 	return a.Type == "tool_search_call" && b.Type == "tool_search_call" &&
 		(a.CallID == "" || b.CallID == "" || a.CallID == b.CallID) &&
-		(a.ID == "" || b.ID == "" || a.ID == b.ID) &&
+		(a.ID == "" || b.ID == "" || a.ID == b.ID)
+}
+
+func sameToolSearchOutput(a, b ResponsesOutput) bool {
+	return compatibleToolSearchIDs(a, b) &&
 		(a.Execution == "" || b.Execution == "" || a.Execution == b.Execution) &&
 		sameOptionalJSON(a.Arguments, b.Arguments)
 }
@@ -300,12 +304,18 @@ func sameOptionalJSON(a, b string) bool {
 }
 
 func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if pending, ok := state.toolSearchPending[outputIndex]; ok && sameToolSearchOutput(pending, item) {
-		item.ID = nonEmpty(item.ID, pending.ID)
-		item.CallID = nonEmpty(item.CallID, pending.CallID)
-		item.Arguments = nonEmpty(item.Arguments, pending.Arguments)
-		item.Execution = nonEmpty(item.Execution, pending.Execution)
-		delete(state.toolSearchPending, outputIndex)
+	if pending, ok := state.toolSearchPending[outputIndex]; ok {
+		// The completed snapshot may supply a different execution mode for
+		// a known call. Its stable identity takes precedence over the hint.
+		confirmedIdentity := terminal && compatibleToolSearchIDs(pending, item) &&
+			(item.ID != "" && item.ID == pending.ID || item.CallID != "" && item.CallID == pending.CallID)
+		if confirmedIdentity || sameToolSearchOutput(pending, item) {
+			item.ID = nonEmpty(item.ID, pending.ID)
+			item.CallID = nonEmpty(item.CallID, pending.CallID)
+			item.Arguments = nonEmpty(item.Arguments, pending.Arguments)
+			item.Execution = nonEmpty(item.Execution, pending.Execution)
+			delete(state.toolSearchPending, outputIndex)
+		}
 	}
 	if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
 		return nil
