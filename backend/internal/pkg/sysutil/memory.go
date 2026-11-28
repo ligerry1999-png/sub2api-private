@@ -33,9 +33,8 @@ func MemoryLimitBytes() uint64 {
 // checked, for both the v2 unified hierarchy and the v1 memory controller.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	var limit uint64
-	memoryMount := filepath.Join(root, "memory")
+	mountRoots, memoryMount := cgroupMountRoots(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), filepath.Join(root, "memory"))
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
-		mountRoots := cgroupMountRoots(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"))
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
 			fields := strings.SplitN(strings.TrimSpace(line), ":", 3)
@@ -56,24 +55,36 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 }
 
 // Mountinfo gives the hierarchy root exposed at each cgroup mount point.
-func cgroupMountRoots(mountInfoFile string) map[string]string {
+func cgroupMountRoots(mountInfoFile, defaultMemoryMount string) (map[string]string, string) {
 	raw, err := os.ReadFile(mountInfoFile)
 	if err != nil {
-		return nil
+		return nil, defaultMemoryMount
 	}
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	roots := make(map[string]string)
+	memoryMount := ""
 	for _, line := range strings.Split(string(raw), "\n") {
 		mount, fs, ok := strings.Cut(line, " - ")
 		if !ok || (!strings.HasPrefix(fs, "cgroup ") && !strings.HasPrefix(fs, "cgroup2 ")) {
 			continue
 		}
 		fields := strings.Fields(mount)
-		if len(fields) >= 5 {
-			roots[unescape.Replace(fields[4])] = unescape.Replace(fields[3])
+		if len(fields) < 5 {
+			continue
+		}
+		mountPoint := unescape.Replace(fields[4])
+		roots[mountPoint] = unescape.Replace(fields[3])
+		fsFields := strings.Fields(fs)
+		if len(fsFields) >= 3 && fsFields[0] == "cgroup" &&
+			slices.Contains(strings.Split(fsFields[2], ","), "memory") &&
+			(memoryMount == "" || mountPoint == defaultMemoryMount) {
+			memoryMount = mountPoint
 		}
 	}
-	return roots
+	if memoryMount == "" {
+		memoryMount = defaultMemoryMount
+	}
+	return roots, memoryMount
 }
 
 func cgroupPathAtMount(cgroupPath, mountRoot string) string {

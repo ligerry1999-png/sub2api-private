@@ -81,6 +81,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(3<<30), cgroupMemoryLimit(root, self))
 	})
 
+	t.Run("v1 combined controller mount", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		memoryMount := filepath.Join(root, "memory,cpuset")
+		writeFile(t, self, "5:memory,cpuset:/tenant/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+memoryMount+" rw - cgroup cgroup rw,memory,cpuset\n")
+		writeFile(t, filepath.Join(memoryMount, "relay", "memory.limit_in_bytes"), "2147483648\n")
+		require.Equal(t, uint64(2<<30), cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("host path not visible in container mount falls back to root", func(t *testing.T) {
 		root := t.TempDir()
 		self := filepath.Join(t.TempDir(), "cgroup")

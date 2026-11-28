@@ -376,4 +376,7 @@ func TestConflictingFieldMultipartPreambleAndMalformedParts(t *testing.T) {
 	contentType, body = rawMultipart("", textPart("model", "gpt-image-2"), "Content-Disposition: form-data; name=\"image\"; filename=\"a.png\"; filename*=UTF-8''%E5%9B%BE.png\r\nContent-Type: image/png\r\n\r\nPNG")
 	_, conflict = ConflictingField(contentType, body)
 	require.False(t, conflict, "filename* must not be treated as an extended field name")
+	contentType, body = rawMultipart("", textPart("model", "gpt-image-2"), "Content-Disposition: form-data; name=\"image\"; filename=\"report; name*.png\"\r\nContent-Type: image/png\r\n\r\nPNG")
+	_, conflict = ConflictingField(contentType, body)
+	require.False(t, conflict, "quoted semicolons stay inside the filename")
 }
