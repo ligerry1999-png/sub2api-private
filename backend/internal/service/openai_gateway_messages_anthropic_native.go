@@ -596,10 +596,13 @@ func claudeUsageToOpenAIUsage(u *ClaudeUsage) OpenAIUsage {
 	if u == nil {
 		return OpenAIUsage{}
 	}
+	// Match Anthropic settlement when an upstream reports cache writes
+	// only in the TTL breakdown, so none are deducted from uncached input.
+	creationTokens := u.billingUsageTokens().CacheCreationTokens
 	return OpenAIUsage{
-		InputTokens:                     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
+		InputTokens:                     u.InputTokens + creationTokens + u.CacheReadInputTokens,
 		OutputTokens:                    u.OutputTokens,
-		CacheCreationInputTokens:        u.CacheCreationInputTokens,
+		CacheCreationInputTokens:        creationTokens,
 		CacheCreation5mTokens:           u.CacheCreation5mTokens,
 		CacheCreation1hTokens:           u.CacheCreation1hTokens,
 		CacheReadInputTokens:            u.CacheReadInputTokens,

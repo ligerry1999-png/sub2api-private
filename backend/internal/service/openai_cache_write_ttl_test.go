@@ -170,6 +170,21 @@ func TestCacheWriteTTLProjectionAndPricingCoexist(t *testing.T) {
 	}
 }
 
+func TestClaudeUsageConversionKeepsUncachedInputWithTTLOnlyCacheWrites(t *testing.T) {
+	for _, aggregatePresent := range []bool{false, true} {
+		usage := ClaudeUsage{
+			InputTokens:                     100,
+			CacheReadInputTokens:            10,
+			CacheCreation5mTokens:           20,
+			cacheCreationInputTokensPresent: aggregatePresent,
+		}
+		converted := claudeUsageToOpenAIUsage(&usage)
+		require.Equal(t, aggregatePresent, converted.cacheCreationInputTokensPresent)
+		require.Equal(t, 130, converted.InputTokens)
+		require.Equal(t, usage.billingUsageTokens(), converted.billingUsageTokens())
+	}
+}
+
 func TestOpenAICacheWriteTTLInvalidDetailsKeepAggregate(t *testing.T) {
 	for _, details := range []string{
 		`null`, `{}`, `{"ttl_12h_tokens":10}`,
