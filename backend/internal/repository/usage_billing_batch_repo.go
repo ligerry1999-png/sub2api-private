@@ -34,10 +34,10 @@ type usageBillingRequestKey struct {
 // 每条命令的去重认领、各项累加与返回结果都与按 cmds 顺序逐条调用 Apply 一致：
 //   - 认领用一条多行 INSERT，未认领的命令按已有指纹判定为重复（Applied=false）或指纹冲突；
 //     认领后在归档表命中的命令同样判定，并删除本事务插入的认领行。
-//   - 同一行的余额和配额累加尽量合并为一条语句。API Key 限速仍按命令顺序执行，
-//     每笔使用该语句开始的时间，使长事务中途过期的窗口也能重置。
-//   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
-//     由合并语句返回的累加后值按命令顺序推算。
+//   - 同一行的余额、订阅和 API Key 总配额尽量合并为一条语句。API Key 限速和账号配额
+//     按命令顺序执行，每笔使用该语句开始的时间，使长事务中途过期的窗口也能重置。
+//   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽，
+//     由合并语句返回的累加后值按命令顺序推算。账号额度状态使用该条语句返回的值。
 //
 // 行锁按 user_subscriptions → users → api_keys → accounts 的顺序获取，表内按主键升序，
 // 与 Apply 的加锁顺序一致。
@@ -433,54 +433,42 @@ func applyUsageBillingBatchAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID
 	return nil
 }
 
+// Reuse the direct settlement expressions for rolling and fixed periods.
+// Only batch statements need a clock that advances within the transaction.
+var batchAccountQuotaIncrementSQL = strings.ReplaceAll(
+	accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true)], "NOW()", "statement_timestamp()",
+)
+
 func applyUsageBillingBatchAccountQuotas(ctx context.Context, tx *sql.Tx, cmds []*service.UsageBillingCommand, applied []bool, outcomes []service.UsageBillingBatchOutcome) error {
 	groups, ids := groupUsageBillingAmounts(cmds, applied, func(cmd *service.UsageBillingCommand) (int64, float64, bool) {
 		return cmd.AccountID, cmd.AccountQuotaCost, service.AccountTypeSupportsQuota(cmd.AccountType)
 	})
-	query := accountQuotaIncrementSQLs[accountQuotaIncrementSQLIndex(true, true)]
 	for _, id := range ids {
-		group := groups[id]
-		state, err := queryAccountQuotaIncrementDecimal(ctx, tx, query, id, group.sum)
-		if err != nil {
-			return err
+		crossedQuota := false
+		for _, i := range groups[id].indexes {
+			cost := usageBillingAmount(cmds[i].AccountQuotaCost)
+			state, err := queryAccountQuotaIncrementDecimal(ctx, tx, batchAccountQuotaIncrementSQL, id, cost)
+			if err != nil {
+				return err
+			}
+			if state == nil {
+				continue
+			}
+			crossedQuota = crossedQuota || state.crossed(cost)
+			outcomes[i].Result.QuotaState = &service.AccountQuotaState{
+				TotalUsed:   state.totalUsed.InexactFloat64(),
+				TotalLimit:  state.totalLimit.InexactFloat64(),
+				DailyUsed:   state.dailyUsed.InexactFloat64(),
+				DailyLimit:  state.dailyLimit.InexactFloat64(),
+				WeeklyUsed:  state.weeklyUsed.InexactFloat64(),
+				WeeklyLimit: state.weeklyLimit.InexactFloat64(),
+			}
 		}
-		if state == nil {
-			continue
-		}
-		if state.crossed(group.sum) {
+		if crossedQuota {
 			accountID := id
 			if err := enqueueSchedulerOutbox(ctx, tx, service.SchedulerOutboxEventAccountChanged, &accountID, nil, nil); err != nil {
 				logger.LegacyPrintf("repository.usage_billing", "[SchedulerOutbox] enqueue quota exceeded failed: account=%d err=%v", accountID, err)
 				return err
-			}
-		}
-
-		// 日/周维度只在库中设置了对应上限时累加，未累加的维度各条命令看到的都是语句返回值。
-		total := state.totalUsed.Sub(group.sum)
-		daily := state.dailyUsed
-		if state.dailyLimit.IsPositive() {
-			daily = daily.Sub(group.sum)
-		}
-		weekly := state.weeklyUsed
-		if state.weeklyLimit.IsPositive() {
-			weekly = weekly.Sub(group.sum)
-		}
-		for _, i := range group.indexes {
-			cost := usageBillingAmount(cmds[i].AccountQuotaCost)
-			total = total.Add(cost)
-			if state.dailyLimit.IsPositive() {
-				daily = daily.Add(cost)
-			}
-			if state.weeklyLimit.IsPositive() {
-				weekly = weekly.Add(cost)
-			}
-			outcomes[i].Result.QuotaState = &service.AccountQuotaState{
-				TotalUsed:   total.InexactFloat64(),
-				TotalLimit:  state.totalLimit.InexactFloat64(),
-				DailyUsed:   daily.InexactFloat64(),
-				DailyLimit:  state.dailyLimit.InexactFloat64(),
-				WeeklyUsed:  weekly.InexactFloat64(),
-				WeeklyLimit: state.weeklyLimit.InexactFloat64(),
 			}
 		}
 	}

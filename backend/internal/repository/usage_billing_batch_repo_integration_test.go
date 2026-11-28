@@ -227,6 +227,70 @@ func TestUsageBillingBatchRateWindowExpiresInsideTransaction(t *testing.T) {
 	require.Equal(t, 4+cost, directWindow)
 }
 
+func TestUsageBillingBatchAccountQuotaWindowsExpireInsideTransaction(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	fixture := newBatchBillingFixture(t, testEntClient(t), 10)
+	cmds := fixture.commands("account-window", []batchBillingStep{
+		{account: 'P', accountQuota: 1.25},
+		{account: 'P', accountQuota: 2.5},
+	})
+	outcomes := []service.UsageBillingBatchOutcome{
+		{Result: &service.UsageBillingApplyResult{Applied: true}},
+		{Result: &service.UsageBillingApplyResult{Applied: true}},
+	}
+	batch, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = batch.Rollback() }()
+	var pid int
+	require.NoError(t, batch.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid))
+
+	lock, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = lock.Rollback() }()
+	var resetAt time.Time
+	require.NoError(t, lock.QueryRowContext(ctx, `
+		WITH boundary AS (SELECT clock_timestamp() + INTERVAL '2 seconds' AS reset_at)
+		UPDATE accounts SET extra = extra || jsonb_build_object(
+			'quota_daily_used', 3, 'quota_weekly_used', 3, 'quota_weekly_limit', 4,
+			'quota_daily_start', reset_at - INTERVAL '24 hours',
+			'quota_weekly_start', reset_at - INTERVAL '168 hours'
+		)
+		FROM boundary WHERE id = $1 RETURNING reset_at
+	`, fixture.accountP).Scan(&resetAt))
+	finished := make(chan error, 1)
+	go func() {
+		finished <- applyUsageBillingBatchAccountQuotas(ctx, batch, cmds, []bool{true, true}, outcomes)
+	}()
+
+	// The first quota UPDATE must start before the reset and stay blocked
+	// until the second UPDATE would enter the new quota windows.
+	require.Eventually(t, func() bool {
+		var blockedBeforeReset bool
+		err := integrationDB.QueryRowContext(ctx, `
+			SELECT COALESCE(wait_event_type = 'Lock' AND query_start < $2, false)
+			FROM pg_stat_activity WHERE pid = $1
+		`, pid, resetAt).Scan(&blockedBeforeReset)
+		return err == nil && blockedBeforeReset
+	}, 2*time.Second, 10*time.Millisecond)
+	_, err = lock.ExecContext(ctx, `
+		SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM ($1::timestamptz - clock_timestamp()))) + 0.05)
+	`, resetAt)
+	require.NoError(t, err)
+	require.NoError(t, lock.Commit())
+	require.NoError(t, <-finished)
+	require.NoError(t, batch.Commit())
+
+	first, second := outcomes[0].Result.QuotaState, outcomes[1].Result.QuotaState
+	require.Equal(t, 1.25, first.TotalUsed)
+	require.Equal(t, 4.25, first.DailyUsed)
+	require.Equal(t, 4.25, first.WeeklyUsed)
+	require.Equal(t, 3.75, second.TotalUsed)
+	require.Equal(t, 2.5, second.DailyUsed)
+	require.Equal(t, 2.5, second.WeeklyUsed)
+	require.Equal(t, 1, readBatchBillingState(t, ctx, fixture).pOutbox)
+}
+
 func TestUsageBillingRepositoryApplyBatch_PreservesSubscriptionDecimalPrecision(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)
