@@ -104,7 +104,16 @@ func (s *stickyWritebackCache) DeleteSessionAccountID(context.Context, int64, st
 
 type stickyWritebackBody struct {
 	io.Reader
+	start  func()
 	finish func()
+}
+
+func (b *stickyWritebackBody) Read(p []byte) (int, error) {
+	if b.start != nil {
+		b.start()
+		b.start = nil
+	}
+	return b.Reader.Read(p)
 }
 
 func (b *stickyWritebackBody) Close() error {
@@ -244,9 +253,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			// failover makes account 9401 fail with a 500 and account 9499 serve,
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
-			// profitGate installs the group profit gate, which defers binding
-			// until a forward succeeds.
-			profitGate bool
+			// Profit-controlled streams publish a binding after acceptance.
+			profitGate      bool
+			boundBeforeRead int64
 			// readErr fails the binding lookup at request start.
 			readErr bool
 			during  func(*stickyWritebackCache)
@@ -269,7 +278,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			{name: "forward failed", cancel: true, fail: true},
 			{
 				name: "profit gate metered partial stream", partial: true, profitGate: true,
-				wantWrites: 1, checkFinal: true, wantFinal: 9401,
+				boundBeforeRead: 9401, wantWrites: 1, checkFinal: true, wantFinal: 9401,
 			},
 			{
 				name: "rebound during forward", bound: 9401, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
@@ -400,12 +409,23 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 						cancel()
 					}
 				}
+				firstReadBinding := make(chan int64, 1)
 				respond := func(status int, contentType, body string, bodyFinish func()) func() *http.Response {
 					return func() *http.Response {
 						return &http.Response{
 							StatusCode: status,
 							Header:     http.Header{"Content-Type": []string{contentType}},
-							Body:       &stickyWritebackBody{Reader: strings.NewReader(body), finish: bodyFinish},
+							Body: &stickyWritebackBody{
+								Reader: strings.NewReader(body), finish: bodyFinish,
+								start: func() {
+									if tt.boundBeforeRead != 0 {
+										select {
+										case firstReadBinding <- cache.accountID:
+										default:
+										}
+									}
+								},
+							},
 						}
 					}
 				}
@@ -451,6 +471,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 
 				h.Messages(c)
 
+				if tt.boundBeforeRead != 0 {
+					require.Len(t, firstReadBinding, 1)
+					require.Equal(t, tt.boundBeforeRead, <-firstReadBinding)
+				}
 				require.Equal(t, wantCalls, len(upstream.seen))
 				if tt.wantSeen != nil {
 					require.Equal(t, tt.wantSeen, upstream.seen)

@@ -135,6 +135,7 @@ func (s *GatewayService) forwardBedrock(
 	}
 
 	// Bedrock 分支绕过通用 Forward 成功路径，这里保持上游接受回调语义一致。
+	notifyGatewayStreamAccepted(ctx)
 	if parsed.OnUpstreamAccepted != nil {
 		parsed.OnUpstreamAccepted()
 	}

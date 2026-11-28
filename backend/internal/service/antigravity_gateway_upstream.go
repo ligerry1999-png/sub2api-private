@@ -110,6 +110,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	var clientDisconnect bool
 
 	if claudeReq.Stream {
+		notifyGatewayStreamAccepted(ctx)
 		// 流式响应：透传
 		c.Header("Content-Type", "text/event-stream")
 		c.Header("Cache-Control", "no-cache")

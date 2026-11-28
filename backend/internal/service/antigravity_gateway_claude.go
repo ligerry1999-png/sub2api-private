@@ -457,6 +457,7 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	var firstTokenMs *int
 	var clientDisconnect bool
 	if claudeReq.Stream {
+		notifyGatewayStreamAccepted(ctx)
 		// 客户端要求流式，直接透传转换
 		streamRes, err := s.handleClaudeStreamingResponse(c, resp, startTime, originalModel)
 		if err != nil {

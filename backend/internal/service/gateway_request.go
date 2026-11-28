@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -410,6 +411,20 @@ func DescribeInvalidJSON(body []byte) error {
 	// gjson rejected the body but encoding/json accepted it (divergent edge
 	// cases, e.g. certain malformed UTF-8 sequences); report the basics.
 	return fmt.Errorf("invalid json (len=%d)", len(body))
+}
+
+type gatewayStreamAcceptedKey struct{}
+
+// WithGatewayStreamAccepted adds a callback for successful upstream headers
+// on this forwarding attempt.
+func WithGatewayStreamAccepted(ctx context.Context, cb func()) context.Context {
+	return context.WithValue(ctx, gatewayStreamAcceptedKey{}, cb)
+}
+
+func notifyGatewayStreamAccepted(ctx context.Context) {
+	if accepted, ok := ctx.Value(gatewayStreamAcceptedKey{}).(func()); ok {
+		accepted()
+	}
 }
 
 // ParsedRequest 保存网关请求的预解析结果

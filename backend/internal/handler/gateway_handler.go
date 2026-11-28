@@ -920,6 +920,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 选号按客户端模型，转发按渠道映射后的模型：模型级账号状态按选号模型记录。
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
 			}
+			if reqStream && selection.ProfitGateActive() && sessionKey != "" {
+				bindCtx := requestCtx
+				requestCtx = service.WithGatewayStreamAccepted(requestCtx, func() {
+					if err := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID); err != nil {
+						reqLog.Warn("gateway.bind_accepted_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+					}
+				})
+			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
 			if account.Platform == service.PlatformAntigravity && account.Type != service.AccountTypeAPIKey {
