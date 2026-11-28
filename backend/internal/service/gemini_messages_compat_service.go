@@ -2577,6 +2577,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []any
+	var toolCallPositions map[string]int
 	var plainText strings.Builder
 	var retainedBytes int64
 	limit := resolveUpstreamResponseReadLimit(cfg)
@@ -2588,6 +2589,29 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 			collectedParts = append(collectedParts, map[string]any{"text": plainText.String()})
 			plainText.Reset()
 		}
+	}
+
+	appendPart := func(part map[string]any) {
+		call, _ := part["functionCall"].(map[string]any)
+		id, _ := call["id"].(string)
+		if index, found := toolCallPositions[id]; found {
+			previous, _ := collectedParts[index].(map[string]any)
+			signature, _ := part["thoughtSignature"].(string)
+			if signature == "" && previous["thoughtSignature"] != nil {
+				part["thoughtSignature"] = previous["thoughtSignature"]
+			}
+			// Treat repeated call IDs as snapshots of one tool call.
+			collectedParts[index] = part
+			return
+		}
+		flushText()
+		if id != "" {
+			if toolCallPositions == nil {
+				toolCallPositions = make(map[string]int)
+			}
+			toolCallPositions[id] = len(collectedParts)
+		}
+		collectedParts = append(collectedParts, part)
 	}
 	finish := func() map[string]any {
 		if lastWithParts != nil {
@@ -2650,8 +2674,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 								if text, ok := part["text"].(string); ok && len(part) == 1 && text != "" {
 									_, _ = plainText.WriteString(text)
 								} else {
-									flushText()
-									collectedParts = append(collectedParts, part)
+									appendPart(part)
 								}
 							}
 						}

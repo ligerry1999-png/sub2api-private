@@ -39,6 +39,19 @@ func TestCollectedGeminiAnswerKeepsTextBeforeThought(t *testing.T) {
 	require.Equal(t, "sig", parts[3]["thoughtSignature"])
 }
 
+func TestCollectedGeminiAnswerKeepsOnePartPerToolCallID(t *testing.T) {
+	reply := `data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"call_1","name":"search","args":{}},"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
+		`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"call_1","name":"search","args":{"q":"a"}}},{"functionCall":{"id":"call_2","name":"search","args":{"q":"a"}}}]},"finishReason":"STOP"}]}}` + "\n\n"
+	response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
+	require.NoError(t, err)
+	parts := extractGeminiParts(response)
+	require.Len(t, parts, 2)
+	require.Equal(t, "sig", parts[0]["thoughtSignature"])
+	require.Equal(t, "call_1", parts[0]["functionCall"].(map[string]any)["id"])
+	require.Equal(t, map[string]any{"q": "a"}, parts[0]["functionCall"].(map[string]any)["args"])
+	require.Equal(t, "call_2", parts[1]["functionCall"].(map[string]any)["id"])
+}
+
 func (s *geminiCompatHTTPUpstreamStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	s.calls++
 	s.lastReq = req

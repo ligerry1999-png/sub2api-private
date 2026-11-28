@@ -6,16 +6,15 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
-	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
-type toolNameStreamRestorer struct {
-	rw         *ToolNameRewrite
+type toolNameStreamJoiner struct {
 	maxFakeLen int
 	carry      map[int]toolNameStreamCarry
 	// pending 是本请求可能原样出现在流里的全部假名（动态 ReverseOrdered 的假名侧加静态
@@ -35,12 +34,15 @@ type toolNameStreamCarry struct {
 	deltaType, field, text string
 }
 
-func newToolNameStreamRestorer(rw *ToolNameRewrite) *toolNameStreamRestorer {
+// The joiner keeps split names together for the single rewrite at the output.
+func newToolNameStreamJoiner(rw *ToolNameRewrite) *toolNameStreamJoiner {
 	if rw == nil || len(rw.ReverseOrdered) == 0 {
 		return nil
 	}
 	// 静态假前缀不经映射也会被还原，同样要能留尾巴。
-	r := &toolNameStreamRestorer{rw: rw, carry: map[int]toolNameStreamCarry{}, pending: make([][]byte, 0, len(rw.ReverseOrdered)+len(staticToolNameRewrites))}
+	r := &toolNameStreamJoiner{
+		carry: map[int]toolNameStreamCarry{}, pending: make([][]byte, 0, len(rw.ReverseOrdered)+len(staticToolNameRewrites)),
+	}
 	for _, pair := range rw.ReverseOrdered {
 		r.maxFakeLen = max(r.maxFakeLen, r.addPending(pair[0]))
 	}
@@ -52,7 +54,7 @@ func newToolNameStreamRestorer(rw *ToolNameRewrite) *toolNameStreamRestorer {
 
 // addPending 把 fake 存进 pending 并登记首字节，返回其字节长度。
 // 假名在请求期内不可变（静态表是进程级常量），存只读视图即可，不复制。
-func (r *toolNameStreamRestorer) addPending(fake string) int {
+func (r *toolNameStreamJoiner) addPending(fake string) int {
 	b := unsafe.Slice(unsafe.StringData(fake), len(fake))
 	r.pending = append(r.pending, b)
 	if len(b) > 0 {
@@ -61,12 +63,12 @@ func (r *toolNameStreamRestorer) addPending(fake string) int {
 	return len(b)
 }
 
-// restoreInto 处理一个流事件 JSON，把要发出的事件写进 out 并返回条数：0 表示整段
+// joinInto 处理一个流事件 JSON，把要发出的事件写进 out 并返回条数：0 表示整段
 // 扣住；1 表示 out[0] 是原事件或它的改写；2 仅出现在 content_block_stop 上，
 // out[0] 是 stop 前补发的 carry 事件、out[1] 是 stop 本身。
 // 不改动事件时 out[0] 就是 data 本身，不复制也不分配；改写的分支才新建字节。
 // 调用方在 r 为 nil 时跳过本方法，走与无还原器时相同的代码。
-func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
+func (r *toolNameStreamJoiner) joinInto(data []byte, out *[2][]byte) int {
 	view := openAIWSPayloadStringView(data)
 	eventType := gjson.Get(view, "type").String()
 	if eventType != "content_block_delta" && eventType != "content_block_stop" {
@@ -123,12 +125,12 @@ func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
 	if keep == len(raw) {
 		return 0 // 整个载荷都是假名开头，等后续事件或结束路径补发
 	}
-	emit := restoreToolNamesInBytes(raw[:len(raw)-keep], r.rw)
-	if carry.text == "" && bytes.Equal(emit, raw) {
+	// Decode Unicode escape sequences before the output's byte-level rewrite.
+	if carry.text == "" && keep == 0 && !strings.Contains(payload.Raw, `\u`) {
 		out[0] = data
 		return 1
 	}
-	out[0] = setStreamDeltaField(data, payload, emit)
+	out[0] = setStreamDeltaField(data, payload, raw[:len(raw)-keep])
 	return 1
 }
 
@@ -142,7 +144,7 @@ func setStreamDeltaField(data []byte, payload gjson.Result, emit []byte) []byte 
 	return append(next, data[payload.Index+len(payload.Raw):]...)
 }
 
-// streamEventBytes 返回 s 的只读视图，不复制。事件 JSON 只被读取（restoreInto、
+// streamEventBytes 返回 s 的只读视图，不复制。事件 JSON 只被读取（joinInto、
 // gjson、json.Unmarshal），调用方不得写入；拼接时 append 因 cap 用尽会自己复制。
 func streamEventBytes(s string) []byte {
 	return unsafe.Slice(unsafe.StringData(s), len(s))
@@ -202,11 +204,11 @@ func needsJSONEscape(s string) bool {
 
 // flush 按 index 升序补发全部残留 carry，返回合成的 content_block_delta 事件。
 // 调用方负责 r 非 nil。
-func (r *toolNameStreamRestorer) flush() [][]byte {
+func (r *toolNameStreamJoiner) flush() [][]byte {
 	var out [][]byte
 	for _, i := range slices.Sorted(maps.Keys(r.carry)) {
 		carry := r.carry[i]
-		out = append(out, r.carryEvent(i, toolNameStreamCarry{carry.deltaType, carry.field, string(restoreToolNamesInBytes([]byte(carry.text), r.rw))}))
+		out = append(out, r.carryEvent(i, carry))
 	}
 	clear(r.carry)
 	return out
@@ -215,7 +217,7 @@ func (r *toolNameStreamRestorer) flush() [][]byte {
 // heldSuffixLen 返回 s 末尾要扣住的最长 l（1 ≤ l ≤ maxFakeLen-1）：后 l 字节是某个假名
 // 的真前缀、该假名比 l 长，且 s[len-l] 是 rune 起点。候选与首字节表在构造时备好，
 // 这里不对 map 做 range，不做 string↔[]byte 转换，不分配。
-func (r *toolNameStreamRestorer) heldSuffixLen(s []byte) int {
+func (r *toolNameStreamJoiner) heldSuffixLen(s []byte) int {
 	for l := min(r.maxFakeLen-1, len(s)); l >= 1; l-- {
 		start := len(s) - l
 		if !r.pendingFirst[s[start]] || !utf8.RuneStart(s[start]) {
@@ -235,7 +237,7 @@ func (r *toolNameStreamRestorer) heldSuffixLen(s []byte) int {
 	return 0
 }
 
-func (r *toolNameStreamRestorer) splitsCompleteName(s []byte, start int) bool {
+func (r *toolNameStreamJoiner) splitsCompleteName(s []byte, start int) bool {
 	for _, fake := range r.pending {
 		if len(fake) < 2 {
 			continue
@@ -249,7 +251,7 @@ func (r *toolNameStreamRestorer) splitsCompleteName(s []byte, start int) bool {
 	return false
 }
 
-func (r *toolNameStreamRestorer) carryEvent(idx int, carry toolNameStreamCarry) []byte {
+func (r *toolNameStreamJoiner) carryEvent(idx int, carry toolNameStreamCarry) []byte {
 	b := make([]byte, 0, 96+len(carry.text))
 	b = append(b, `{"type":"content_block_delta","index":`...)
 	b = strconv.AppendInt(b, int64(idx), 10)
@@ -262,7 +264,7 @@ func (r *toolNameStreamRestorer) carryEvent(idx int, carry toolNameStreamCarry) 
 	return append(b, '}', '}')
 }
 
-func flushToolNameCarry(c *gin.Context, wrote bool, r *toolNameStreamRestorer, handle func(*apicompat.AnthropicStreamEvent)) {
+func flushToolNameCarry(wrote bool, r *toolNameStreamJoiner, handle func(*apicompat.AnthropicStreamEvent)) {
 	if !wrote || r == nil {
 		return
 	}

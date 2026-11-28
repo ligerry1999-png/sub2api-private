@@ -89,6 +89,26 @@ func TestAntigravityRetryLoop_QuotaExhausted_SwitchesWithoutSameAccountRetries(t
 	require.Contains(t, events[0].Message, "exhausted your capacity")
 }
 
+func TestAntigravityQuotaExhaustedDoesNotDeleteSessionBinding(t *testing.T) {
+	cache := &stubSmartRetryCache{}
+	repo := &stubAntigravityAccountRepo{}
+	svc := &AntigravityGatewayService{cache: cache, accountRepo: repo}
+	account := bare429Account(13)
+	resp := &http.Response{StatusCode: http.StatusTooManyRequests}
+	result := svc.handleSmartRetry(antigravityRetryLoopParams{
+		ctx: t.Context(), c: newBare429TestContext(), account: account, accountRepo: repo,
+		groupID: 7, sessionHash: "rebound-session", isStickySession: true,
+		requestedModel: "gemini-4-argon-high", handleError: svc.handleUpstreamError,
+	}, resp, []byte(quotaExhaustedAntigravity429Body), "", 0, nil)
+	require.NotNil(t, result.switchError)
+	require.Equal(t, account.ID, result.switchError.OriginalAccountID)
+	require.Empty(t, cache.deleteCalls)
+	require.NotEmpty(t, repo.modelRateLimitCalls)
+	for _, call := range repo.modelRateLimitCalls {
+		require.Equal(t, account.ID, call.accountID)
+	}
+}
+
 // 只有 message 的 QUOTA_EXHAUSTED 同时是裸 429：立即切换，但仍遵守"一个请求最多冷却一个账号"。
 func TestAntigravityRetryLoop_MessageOnlyQuotaExhausted_KeepsBare429Scope(t *testing.T) {
 	setupBare429Test(t)

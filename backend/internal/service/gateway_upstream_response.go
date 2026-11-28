@@ -910,7 +910,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	needModelReplace := originalModel != mappedModel
 	clientModel := compositeClientModel(ctx, "")
 	clientDisconnected := false // 客户端断开标志，断开后继续读取上游以获取完整usage
-	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
+	toolNameJoiner := newToolNameStreamJoiner(toolNameRewriteFromContext(c))
 	sawTerminalEvent := false
 	useNoopDeltaKeepalive := c != nil && c.Request != nil && shouldUseClaudeCodeNoopDeltaKeepalive(c.GetHeader("User-Agent"))
 	noopDeltaKeepaliveBlockIndex := -1
@@ -1108,10 +1108,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	flushCarry := func() {
-		if clientDisconnected || !c.Writer.Written() || toolNameRestorer == nil {
+		if clientDisconnected || !c.Writer.Written() || toolNameJoiner == nil {
 			return
 		}
-		for _, rest := range toolNameRestorer.flush() {
+		for _, rest := range toolNameJoiner.flush() {
 			block := "event: content_block_delta\ndata: " + string(rest) + "\n\n"
 			_, _ = io.WriteString(w, reverseToolNamesIfPresentString(c, block))
 		}
@@ -1251,13 +1251,13 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 
-				if toolNameRestorer == nil {
+				if toolNameJoiner == nil {
 					for _, block := range outputBlocks {
 						writeRestoredBlock(block)
 					}
 				} else {
 					if sawTerminalEvent {
-						for _, tail := range toolNameRestorer.flush() {
+						for _, tail := range toolNameJoiner.flush() {
 							writeRestoredParts("event: content_block_delta\ndata: ", tail)
 						}
 					}
@@ -1277,7 +1277,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						}
 						payload := streamEventBytes(block[start:end])
 						var restored [2][]byte
-						n := toolNameRestorer.restoreInto(payload, &restored)
+						n := toolNameJoiner.joinInto(payload, &restored)
 						for i, ev := range restored[:n] {
 							if i == n-1 && bytes.Equal(ev, payload) {
 								writeRestoredBlock(block)
@@ -1519,7 +1519,7 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		usage.CacheCreationInputTokens = max(usage.CacheCreation5mTokens, 0) + max(usage.CacheCreation1hTokens, 0)
 		usage.cacheCreationInputTokensFromDetails = true
 	}
-	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens)
+	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens, patch.hasCacheReadInput)
 }
 
 func parseSSEUsageInt(value any) (int, bool) {

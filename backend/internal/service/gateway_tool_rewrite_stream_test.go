@@ -151,7 +151,7 @@ func TestHandleStreamingResponse_RestoresToolNameSplitAcrossInputJSONDeltas(t *t
 
 func TestToolNameStreamRestorer_DecodesEventType(t *testing.T) {
 	_, _, rewrite := newToolNameSplitContext(t)
-	restorer := newToolNameStreamRestorer(rewrite)
+	restorer := newTestToolNameRestorer(rewrite)
 	var out [2][]byte
 	first := []byte(`{"type":"content_block_\u0064elta","index":0,"delta":{"type":"text_delta","text":"analyze_r"}}`)
 	second := []byte(`{"type":"content_block_\u0064elta","index":0,"delta":{"type":"text_delta","text":"ea01"}}`)
@@ -163,7 +163,7 @@ func TestToolNameStreamRestorer_DecodesEventType(t *testing.T) {
 func TestToolNameStreamRestorer_PrefersCompleteStaticName(t *testing.T) {
 	rewrite := buildToolNameRewriteFromBody([]byte(`{"tools":[{"name":"sessions_cc"},{"name":"sessions_x"}]}`))
 	require.NotNil(t, rewrite)
-	restorer := newToolNameStreamRestorer(rewrite)
+	restorer := newTestToolNameRestorer(rewrite)
 	var out [2][]byte
 	for _, delta := range []struct{ input, want string }{
 		{"cc_sess_cc", "sessions_cc"},
@@ -215,6 +215,41 @@ func TestHandleResponsesStreamingResponse_RestoresToolNameSplitAcrossTextDeltas(
 	require.NotContains(t, rec.Body.String(), "analyze_")
 }
 
+func TestGatewayStreamsRestoreToolNameExactlyOnce(t *testing.T) {
+	const original = toolNameSplitFake + "_extended"
+	stream := strings.Join([]string{
+		tnSSEEvent(`{"type":"message_start","message":{"id":"msg_once","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4.5","usage":{"input_tokens":1}}}`),
+		tnSSEEvent(`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`),
+		tnSSEEvent(tnSSEDelta(t, 0, "text_delta", "text", "use "+toolNameSplitFake[:8])),
+		tnSSEEvent(tnSSEDelta(t, 0, "text_delta", "text", toolNameSplitFake[8:]+" now")),
+		tnSSEEvent(`{"type":"content_block_stop","index":0}`),
+		tnSSEEvent(`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}`),
+		tnSSEEvent(`{"type":"message_stop"}`),
+	}, "")
+	for _, endpoint := range []string{"messages", "chat", "responses"} {
+		t.Run(endpoint, func(t *testing.T) {
+			c, rec, _ := newToolNameSplitContext(t)
+			c.Set(toolNameRewriteKey, &ToolNameRewrite{ReverseOrdered: [][2]string{{toolNameSplitFake, original}}})
+			resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+			switch endpoint {
+			case "messages":
+				_, err := newToolNameSplitGatewayService().handleStreamingResponse(t.Context(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
+				require.NoError(t, err)
+				require.Equal(t, "use "+original+" now", tnClientJoined(rec.Body.String(), "delta.text"))
+			case "chat":
+				_, err := (&GatewayService{}).handleCCStreamingFromAnthropic(resp, c, "model", "model", nil, time.Now())
+				require.NoError(t, err)
+				require.Equal(t, "use "+original+" now", tnClientJoined(rec.Body.String(), "choices.0.delta.content"))
+			case "responses":
+				_, err := (&GatewayService{}).handleResponsesStreamingResponse(resp, c, "model", "model", nil, time.Now(), apicompat.ResponsesClientToolMapping{})
+				require.NoError(t, err)
+				require.Equal(t, "use "+original+" now", tnClientJoined(rec.Body.String(), "delta"))
+				require.NotContains(t, rec.Body.String(), original+"_extended")
+			}
+		})
+	}
+}
+
 // --- 还原器单测 ---
 
 const toolNameStaticToolsBody = `{"tools":[{"name":"sessions_x","input_schema":{}},{"name":"sessions_xy","input_schema":{}},{"name":"session_x","input_schema":{}},{"name":"session_xy","input_schema":{}}]}`
@@ -246,8 +281,37 @@ func tnPayloadOf(data []byte) string {
 	return ""
 }
 
+type testToolNameRestorer struct {
+	*toolNameStreamJoiner
+	rewrite *ToolNameRewrite
+}
+
+func newTestToolNameRestorer(rewrite *ToolNameRewrite) *testToolNameRestorer {
+	joiner := newToolNameStreamJoiner(rewrite)
+	if joiner == nil {
+		return nil
+	}
+	return &testToolNameRestorer{toolNameStreamJoiner: joiner, rewrite: rewrite}
+}
+
+func (r *testToolNameRestorer) restoreInto(data []byte, out *[2][]byte) int {
+	count := r.joinInto(data, out)
+	for i := range count {
+		out[i] = restoreToolNamesInBytes(out[i], r.rewrite)
+	}
+	return count
+}
+
+func (r *testToolNameRestorer) flush() [][]byte {
+	out := r.toolNameStreamJoiner.flush()
+	for i, event := range out {
+		out[i] = restoreToolNamesInBytes(event, r.rewrite)
+	}
+	return out
+}
+
 // tnRestore 按生产调用点的语义调用还原器：nil 还原器与 nil data 都在这里挡住。
-func tnRestore(r *toolNameStreamRestorer, data []byte) [][]byte {
+func tnRestore(r *testToolNameRestorer, data []byte) [][]byte {
 	if r == nil {
 		if data == nil {
 			return nil
@@ -262,7 +326,7 @@ func tnRestore(r *toolNameStreamRestorer, data []byte) [][]byte {
 }
 
 // tnRun 把上游事件喂给还原器，按顺序返回发出的全部事件 JSON。
-func tnRun(r *toolNameStreamRestorer, upstream []string) []string {
+func tnRun(r *testToolNameRestorer, upstream []string) []string {
 	var out []string
 	for _, data := range upstream {
 		for _, ev := range tnRestore(r, []byte(data)) {
@@ -274,7 +338,7 @@ func tnRun(r *toolNameStreamRestorer, upstream []string) []string {
 
 // tnCheckInvariant 断言客户端按 index 拼接的载荷，在每个 stop 到达时与全部原始载荷
 // 一次性还原的结果一致；返回拼接结果供调用方继续断言。
-func tnCheckInvariant(t *testing.T, r *toolNameStreamRestorer, rw *ToolNameRewrite, upstream []string, want map[int]string) map[int]string {
+func tnCheckInvariant(t *testing.T, r *testToolNameRestorer, rw *ToolNameRewrite, upstream []string, want map[int]string) map[int]string {
 	t.Helper()
 	got := map[int]string{}
 	for _, data := range upstream {
@@ -384,7 +448,7 @@ func TestToolNameStreamRestorer_SplitAtEveryFakeByte(t *testing.T) {
 				for _, kind := range tnKinds {
 					up := tnDeltas(t, 0, kind.deltaType, kind.field, full, []int{cut})
 					up = append(up, tnStopJSON(0))
-					r := newToolNameStreamRestorer(tc.rw)
+					r := newTestToolNameRestorer(tc.rw)
 					got := tnCheckInvariant(t, r, tc.rw, up, tnWant(tc.rw, map[int]string{0: full}))
 					require.Equal(t, "use "+tc.real+" now", got[0])
 					require.NotContains(t, got[0], "cc_ss")
@@ -416,7 +480,7 @@ func TestToolNameStreamRestorer_SplitAcrossManyDeltas(t *testing.T) {
 			for offset := 0; offset < 4; offset++ {
 				cuts := tnEvenCuts(len(full), parts, offset)
 				up := append(tnDeltas(t, 0, kind.deltaType, kind.field, full, cuts), tnStopJSON(0))
-				r := newToolNameStreamRestorer(rw)
+				r := newTestToolNameRestorer(rw)
 				got := tnCheckInvariant(t, r, rw, up, want)
 				require.Equal(t, want[0], got[0])
 				require.NotContains(t, got[0], "analyze_")
@@ -432,7 +496,7 @@ func TestToolNameStreamRestorer_MultipleFakesInOneDelta(t *testing.T) {
 	want := tnWant(rw, map[int]string{0: full})
 	for _, cut := range tnCutPositions(len(full)) {
 		up := append(tnDeltas(t, 0, "text_delta", "text", full, []int{cut}), tnStopJSON(0))
-		r := newToolNameStreamRestorer(rw)
+		r := newTestToolNameRestorer(rw)
 		got := tnCheckInvariant(t, r, rw, up, want)
 		require.Equal(t, want[0], got[0])
 	}
@@ -451,7 +515,7 @@ func TestToolNameStreamRestorer_InterleavedIndexes(t *testing.T) {
 		string(tnDeltaJSON(t, 1, "input_json_delta", "partial_json", args[12:])),
 		tnStopJSON(1),
 	}
-	r := newToolNameStreamRestorer(rw)
+	r := newTestToolNameRestorer(rw)
 	got := tnCheckInvariant(t, r, rw, up, tnWant(rw, map[int]string{0: text, 1: args}))
 	require.Equal(t, "zero read end", got[0])
 	require.Equal(t, `{"path":"write_file"}`, got[1])
@@ -466,7 +530,7 @@ func TestToolNameStreamRestorer_PrefixFollowedByOtherText(t *testing.T) {
 	for k := 1; k < len(toolNameSplitFake); k++ {
 		full := "see " + toolNameSplitFake[:k] + "zzz more"
 		up := append(tnDeltas(t, 0, "text_delta", "text", full, []int{4 + k}), tnStopJSON(0))
-		r := newToolNameStreamRestorer(rw)
+		r := newTestToolNameRestorer(rw)
 		got := tnCheckInvariant(t, r, rw, up, tnWant(rw, map[int]string{0: full}))
 		require.Equal(t, full, got[0])
 	}
@@ -479,7 +543,7 @@ func TestToolNameStreamRestorer_MultibyteAroundFake(t *testing.T) {
 	want := tnWant(rw, map[int]string{0: full})
 	for _, cut := range tnRuneCuts(full) {
 		up := append(tnDeltas(t, 0, "text_delta", "text", full, []int{cut}), tnStopJSON(0))
-		r := newToolNameStreamRestorer(rw)
+		r := newTestToolNameRestorer(rw)
 		got := tnCheckInvariant(t, r, rw, up, want)
 		require.Equal(t, want[0], got[0])
 	}
@@ -497,21 +561,22 @@ func tnRuneCuts(s string) []int {
 }
 
 // 块尾的假名真前缀整段扣住，只在 content_block_stop 之前以同 index、同类型补发；
-// 补发的是扣下的原字节（handler 会再走一次还原，这里断言还原器本身的行为）。
+// 补发的内容在发给客户端之前与其他事件一样还原一次。
 func TestToolNameStreamRestorer_CarryFlushedBeforeStop(t *testing.T) {
 	rw := tnStaticRewrite(t)
 	for k := 1; k < len("cc_sess_x"); k++ {
 		held := "cc_sess_x"[:k]
 		prefix := "tail " + held
 		up := []string{string(tnDeltaJSON(t, 3, "input_json_delta", "partial_json", prefix)), tnStopJSON(3)}
-		got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, map[int]string{3: prefix})
-		require.Equal(t, prefix, got[3])
+		want := tnWant(rw, map[int]string{3: prefix})
+		got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, want)
+		require.Equal(t, want[3], got[3])
 
-		emitted := tnRun(newToolNameStreamRestorer(rw), up)
+		emitted := tnRun(newTestToolNameRestorer(rw), up)
 		require.Len(t, emitted, 3, "扣住的尾巴不能跟着第一段走")
 		require.Equal(t, "tail ", tnPayloadOf([]byte(emitted[0])))
 		flushed := emitted[1]
-		require.Equal(t, held, tnPayloadOf([]byte(flushed)))
+		require.Equal(t, string(restoreToolNamesInBytes([]byte(held), rw)), tnPayloadOf([]byte(flushed)))
 		require.Equal(t, tnStopJSON(3), emitted[2], "carry must be flushed before the stop")
 		require.Equal(t, "content_block_delta", gjson.Get(flushed, "type").String())
 		require.Equal(t, "input_json_delta", gjson.Get(flushed, "delta.type").String())
@@ -523,7 +588,7 @@ func TestToolNameStreamRestorer_CarryFlushedBeforeStop(t *testing.T) {
 func TestToolNameStreamRestorer_FlushAscending(t *testing.T) {
 	rw := tnDynamicRewrite(t)
 	prefix := toolNameSplitFake[:4]
-	r := newToolNameStreamRestorer(rw)
+	r := newTestToolNameRestorer(rw)
 	for _, idx := range []int{2, 0, 1} {
 		tnRestore(r, tnDeltaJSON(t, idx, "text_delta", "text", "x "+prefix))
 	}
@@ -537,12 +602,12 @@ func TestToolNameStreamRestorer_FlushAscending(t *testing.T) {
 
 // 无映射：构造为 nil，tnRestore 逐字节原样返回。
 func TestToolNameStreamRestorer_NoMapping(t *testing.T) {
-	require.Nil(t, newToolNameStreamRestorer(nil))
-	require.Nil(t, newToolNameStreamRestorer(toolNameRewriteFromContext(toolRewriteCtxStub{})))
+	require.Nil(t, newToolNameStreamJoiner(nil))
+	require.Nil(t, newToolNameStreamJoiner(toolNameRewriteFromContext(toolRewriteCtxStub{})))
 	single := &ToolNameRewrite{ReverseOrdered: [][2]string{{"a", "b"}}}
-	require.NotNil(t, newToolNameStreamRestorer(single), "静态假前缀不经映射也会被还原，还原器照样要建")
+	require.NotNil(t, newToolNameStreamJoiner(single), "静态假前缀不经映射也会被还原，还原器照样要建")
 
-	var nilRestorer *toolNameStreamRestorer
+	var nilRestorer *testToolNameRestorer
 	events := []string{
 		string(tnDeltaJSON(t, 0, "text_delta", "text", "use analyze_r")),
 		string(tnDeltaJSON(t, 0, "text_delta", "text", "ea01 now")),
@@ -568,7 +633,7 @@ func TestToolNameStreamRestorer_SecondPassIsIdempotent(t *testing.T) {
 	want := map[int]string{0: once}
 	for _, cut := range tnCutPositions(len(once)) {
 		up := append(tnDeltas(t, 0, "text_delta", "text", once, []int{cut}), tnStopJSON(0))
-		got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, want)
+		got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, want)
 		require.Equal(t, once, got[0])
 	}
 }
@@ -576,7 +641,7 @@ func TestToolNameStreamRestorer_SecondPassIsIdempotent(t *testing.T) {
 // thinking_delta 与 signature_delta 等事件原样返回，不经 carry。
 func TestToolNameStreamRestorer_NonDeltaEventsUntouched(t *testing.T) {
 	rw := tnDynamicRewrite(t)
-	r := newToolNameStreamRestorer(rw)
+	r := newTestToolNameRestorer(rw)
 	events := []string{
 		`{"type":"message_start","message":{"id":"m1"}}`,
 		`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
@@ -606,7 +671,7 @@ func TestToolNameStreamRestorer_OnlyPayloadFieldChanges(t *testing.T) {
 		"delta": map[string]any{"type": "text_delta", "text": original},
 	})
 	require.NoError(t, err)
-	out := tnRestore(newToolNameStreamRestorer(rw), b)
+	out := tnRestore(newTestToolNameRestorer(rw), b)
 	require.Len(t, out, 1)
 	require.Equal(t, int64(7), gjson.GetBytes(out[0], "index").Int())
 	require.Equal(t, int64(1), gjson.GetBytes(out[0], "extra.a").Int())
@@ -785,19 +850,20 @@ func TestHandleStreamingResponse_NoMappingKeepsBytes(t *testing.T) {
 	require.Equal(t, "use analyze_rea01 now", tnClientJoined(rec.Body.String(), "delta.text"))
 }
 
-// 块尾停在不构成任何完整假名的裸假前缀上也要整段扣住，stop 前原样补发，不丢不移。
+// 块尾的静态假前缀在 stop 前补发，由输出端还原，不丢不移。
 func TestToolNameStreamRestorer_BareStaticPrefixSplit(t *testing.T) {
 	rw := tnStaticRewrite(t)
 	for _, held := range []string{"cc_sess_", "cc_ses_"} {
 		prefix := "a " + held
 		up := []string{string(tnDeltaJSON(t, 0, "text_delta", "text", prefix)), tnStopJSON(0)}
-		got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, map[int]string{0: prefix})
-		require.Equal(t, prefix, got[0], "裸前缀不成名，补发的就是原字节")
+		want := tnWant(rw, map[int]string{0: prefix})
+		got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, want)
+		require.Equal(t, want[0], got[0])
 
-		emitted := tnRun(newToolNameStreamRestorer(rw), up)
+		emitted := tnRun(newTestToolNameRestorer(rw), up)
 		require.Len(t, emitted, 3)
 		require.Equal(t, "a ", tnPayloadOf([]byte(emitted[0])))
-		require.Equal(t, held, tnPayloadOf([]byte(emitted[1])))
+		require.Equal(t, string(restoreToolNamesInBytes([]byte(held), rw)), tnPayloadOf([]byte(emitted[1])))
 		require.Equal(t, tnStopJSON(0), emitted[2])
 	}
 }
@@ -810,7 +876,7 @@ func TestToolNameStreamRestorer_StaticFakeSplitWithDynamicMapping(t *testing.T) 
 		at := strings.Index(full, fake)
 		for cut := at + 1; cut < at+len(fake); cut++ {
 			up := append(tnDeltas(t, 0, "text_delta", "text", full, []int{cut}), tnStopJSON(0))
-			got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
+			got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
 			require.Equal(t, "a "+real+"x b", got[0])
 		}
 	}
@@ -825,7 +891,7 @@ const (
 
 // tnEmitted 用新的还原器跑一遍，返回按顺序发出的全部事件 JSON。
 func tnEmitted(rw *ToolNameRewrite, upstream []string) []string {
-	return tnRun(newToolNameStreamRestorer(rw), upstream)
+	return tnRun(newTestToolNameRestorer(rw), upstream)
 }
 
 // tnNonTextEvents 返回发出事件里的非文本 delta 原字节，保持相对顺序。
@@ -858,7 +924,7 @@ func TestToolNameStreamRestorer_NonTextDeltaKeepsCarry(t *testing.T) {
 				string(tnDeltaJSON(t, 0, "text_delta", "text", "ee the a")),
 				tnStopJSON(0),
 			}
-			got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
+			got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
 			require.Equal(t, full, got[0])
 			require.NotContains(t, got[0], "analyze_")
 
@@ -879,7 +945,7 @@ func TestToolNameStreamRestorer_NonTextDeltaBeforeHeldDelta(t *testing.T) {
 		string(tnDeltaJSON(t, 0, "text_delta", "text", "ee the a")),
 		tnStopJSON(0),
 	}
-	got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
+	got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
 	require.Equal(t, full, got[0])
 
 	emitted := tnEmitted(rw, up)
@@ -906,7 +972,7 @@ func TestToolNameStreamRestorer_TextDeltaSplitByCitationsStitches(t *testing.T) 
 				string(tnDeltaJSON(t, 0, tc.deltaType, tc.field, tc.tail)),
 				tnStopJSON(0),
 			}
-			got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, tnWant(rw, map[int]string{0: tc.head + tc.tail}))
+			got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, tnWant(rw, map[int]string{0: tc.head + tc.tail}))
 			require.Equal(t, tc.want, got[0])
 			require.NotContains(t, got[0], "analyze_")
 
@@ -927,7 +993,7 @@ func TestToolNameStreamRestorer_WholeDeltaThenCitationsKeepsTail(t *testing.T) {
 		tnCitationsEvent,
 		tnStopJSON(0),
 	}
-	got := tnCheckInvariant(t, newToolNameStreamRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
+	got := tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, up, tnWant(rw, map[int]string{0: full}))
 	require.Equal(t, full, got[0])
 
 	emitted := tnEmitted(rw, up)

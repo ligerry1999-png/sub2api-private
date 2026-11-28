@@ -661,8 +661,8 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			mergeRawAnthropicCacheCreationUsage(msgUsage, usage)
 		}
 		// Some providers report these buckets on the event instead of the
-		// message. Nested usage remains authoritative when it has either bucket.
-		if !msgUsage.Get("cache_creation").IsObject() && !msgUsage.Get("cache_creation_input_tokens").Exists() {
+		// message. A zero or null nested aggregate can be a placeholder.
+		if usage.CacheCreationInputTokens == 0 {
 			mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage)
 		}
 	case "message_delta":
@@ -750,7 +750,7 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	if !usage.promptTotalPresent && promptTokens.Int() <= 0 && cacheMissTokens == nil && promptCacheHitTokens.Int() > 0 {
 		usage.InputTokens = 0
 	}
-	normalizeAnthropicPromptTotal(usage, int(promptTokens.Int()), cacheMissTokens)
+	normalizeAnthropicPromptTotal(usage, int(promptTokens.Int()), cacheMissTokens, hasCacheReadTokens)
 	return true
 }
 

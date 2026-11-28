@@ -352,7 +352,7 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		// historically represented a fully cached prompt on this bridge.
 		dst.InputTokens = 0
 	}
-	normalizeAnthropicPromptTotal(dst, src.PromptTokens, src.PromptCacheMissTokens)
+	normalizeAnthropicPromptTotal(dst, src.PromptTokens, src.PromptCacheMissTokens, hasCacheReadTokens)
 	if src.OutputTokens > 0 {
 		dst.OutputTokens = src.OutputTokens
 	}
@@ -362,7 +362,19 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	}
 }
 
-func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int) {
+func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int, hasCacheReadTokens bool) {
+	if promptTokens > 0 && !hasCacheReadTokens {
+		// A partial snapshot can omit known hits, but those hits must fit
+		// inside the newly reported prompt total and miss/write buckets.
+		missTokens := 0
+		if promptCacheMissTokens != nil {
+			missTokens = max(*promptCacheMissTokens, 0)
+		}
+		maxCacheRead := max(promptTokens-missTokens-usage.CacheCreationInputTokens, 0)
+		if usage.CacheReadInputTokens > maxCacheRead {
+			usage.CacheReadInputTokens = 0
+		}
+	}
 	if promptCacheMissTokens != nil {
 		usage.promptTotalPresent = false
 		usage.InputTokens = max(*promptCacheMissTokens, 0)
@@ -664,7 +676,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	state.Model = originalModel
 	state.PreserveThinkingSignatures = isClaude55SignedThinkingModel(mappedModel)
 	clientToolRestorer := apicompat.NewResponsesClientToolStreamRestorer(clientToolMapping)
-	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
+	toolNameJoiner := newToolNameStreamJoiner(toolNameRewriteFromContext(c))
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -796,13 +808,13 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 		var restored [2][]byte
 		n := 1
-		if toolNameRestorer == nil {
+		if toolNameJoiner == nil {
 			restored[0] = streamEventBytes(payload)
 		} else {
 			if anthropicStreamEventIsTerminal(eventType, payload) {
-				flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
+				flushToolNameCarry(c.Writer.Size() != writerSizeBeforeStream, toolNameJoiner, processEvent)
 			}
-			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
+			n = toolNameJoiner.joinInto(streamEventBytes(payload), &restored)
 		}
 		for _, payload := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
@@ -827,7 +839,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		}
 	}
 
-	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
+	flushToolNameCarry(c.Writer.Size() != writerSizeBeforeStream, toolNameJoiner, processEvent)
 	return finalizeStream()
 }
 

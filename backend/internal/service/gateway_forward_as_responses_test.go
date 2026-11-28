@@ -361,6 +361,20 @@ func TestHandleResponsesStreamingResponse_NormalizesTerminalUsage(t *testing.T) 
 			wantOutput: 7,
 		},
 		{
+			name:       "revised prompt total replaces omitted provisional hits",
+			startUsage: `"prompt_tokens":120,"cache_read_input_tokens":100`,
+			deltaUsage: `"prompt_tokens":80,"output_tokens":7`,
+			wantInput:  80,
+			wantOutput: 7,
+		},
+		{
+			name:       "authoritative miss count clears omitted provisional hits",
+			startUsage: `"prompt_tokens":100,"cache_read_input_tokens":30`,
+			deltaUsage: `"prompt_tokens":100,"prompt_cache_miss_tokens":100,"output_tokens":7`,
+			wantInput:  100,
+			wantOutput: 7,
+		},
+		{
 			name:       "standalone cache hit bucket retains legacy full-hit interpretation",
 			startUsage: `"input_tokens":800`,
 			deltaUsage: `"output_tokens":7,"prompt_cache_hit_tokens":800`,

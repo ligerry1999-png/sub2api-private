@@ -152,7 +152,8 @@ func (s *AntigravityGatewayService) handleSmartRetry(p antigravityRetryLoopParam
 			Detail:             s.getUpstreamErrorDetail(respBody),
 		})
 		s.applyAntigravity429Cooldown(p, resp, respBody)
-		s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+		// The cooldown excludes this account. A concurrent request may already
+		// have bound the session to another account, so leave the binding intact.
 		return &smartRetryResult{
 			action: smartRetryActionBreakWithResp,
 			switchError: &AntigravityAccountSwitchError{

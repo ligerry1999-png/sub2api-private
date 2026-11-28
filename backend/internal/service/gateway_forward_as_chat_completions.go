@@ -434,7 +434,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 	anthState.Model = originalModel
 	ccState := apicompat.NewResponsesEventToChatState()
 	ccState.Model = originalModel
-	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
+	toolNameJoiner := newToolNameStreamJoiner(toolNameRewriteFromContext(c))
 
 	var usage ClaudeUsage
 	var firstTokenMs *int
@@ -550,13 +550,13 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 
 		var restored [2][]byte
 		n := 1
-		if toolNameRestorer == nil {
+		if toolNameJoiner == nil {
 			restored[0] = streamEventBytes(payload)
 		} else {
 			if anthropicStreamEventIsTerminal(eventType, payload) {
-				flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processAnthropicEvent)
+				flushToolNameCarry(c.Writer.Size() != writerSizeBeforeStream, toolNameJoiner, processAnthropicEvent)
 			}
-			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
+			n = toolNameJoiner.joinInto(streamEventBytes(payload), &restored)
 		}
 		for _, payload := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
@@ -580,7 +580,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		}
 	}
 
-	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processAnthropicEvent)
+	flushToolNameCarry(c.Writer.Size() != writerSizeBeforeStream, toolNameJoiner, processAnthropicEvent)
 	if failure := stream.failure(); failure != nil {
 		return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, failure, resultWithUsage(), func() {
 			writeAnthropicCompatCCStreamFailure(c, failure)

@@ -1298,6 +1298,19 @@ func TestGatewayService_ParseSSEUsagePassthrough_MessageStartFallbacks(t *testin
 	require.Equal(t, 4, usage.CacheCreation1hTokens)
 }
 
+func TestGatewayService_ParseSSEUsagePassthrough_TopLevelCacheBreakdown(t *testing.T) {
+	for _, placeholder := range []string{"0", "null"} {
+		t.Run(placeholder, func(t *testing.T) {
+			usage := &ClaudeUsage{}
+			parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{"input_tokens":12,"cache_creation_input_tokens":`+
+				placeholder+`}},"usage":{"cache_creation":{"ephemeral_5m_input_tokens":7}}}`, usage)
+			require.Equal(t, 12, usage.InputTokens)
+			require.Equal(t, 7, usage.CacheCreationInputTokens)
+			require.Equal(t, 7, usage.CacheCreation5mTokens)
+		})
+	}
+}
+
 func TestGatewayService_ParseSSEUsagePassthrough_MessageDeltaSelectiveOverwrite(t *testing.T) {
 	usage := &ClaudeUsage{}
 	start := `{"type":"message_start","message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":463184,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":463184}}}}`
