@@ -2,6 +2,7 @@ package apicompat
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -247,7 +248,7 @@ func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[s
 func toolSearchCallToolUse(item ResponsesOutput) AnthropicContentBlock {
 	return AnthropicContentBlock{
 		Type:  "tool_use",
-		ID:    fromResponsesCallID(item.CallID),
+		ID:    fromResponsesCallID(nonEmpty(item.CallID, item.ID)),
 		Name:  ToolSearchToolName,
 		Input: jsonObjectOrEmpty(item.Arguments),
 	}
@@ -263,9 +264,33 @@ func jsonObjectOrEmpty(raw string) json.RawMessage {
 	return json.RawMessage(raw)
 }
 
-func resToAnthHandleToolSearchDone(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	if item.Execution == "server" {
+		return nil
+	}
+	keys := make([]string, 0, 2)
+	if item.CallID != "" {
+		keys = append(keys, "call:"+item.CallID)
+	}
+	if item.ID != "" {
+		keys = append(keys, "item:"+item.ID)
+	}
+	if len(keys) == 0 {
+		keys = append(keys, "index:"+strconv.Itoa(outputIndex))
+	}
+	for _, key := range keys {
+		if state.toolSearchEmitted[key] {
+			return nil
+		}
+	}
+	if state.toolSearchEmitted == nil {
+		state.toolSearchEmitted = make(map[string]bool)
+	}
+	for _, key := range keys {
+		state.toolSearchEmitted[key] = true
+	}
 	events := closeCurrentBlock(state)
-	block := toolSearchCallToolUse(*evt.Item)
+	block := toolSearchCallToolUse(item)
 	input := block.Input
 	block.Input = json.RawMessage(`{}`)
 	idx := state.ContentBlockIndex

@@ -72,6 +72,7 @@ func TestConflictingFieldJSONAcceptsUnambiguousBodies(t *testing.T) {
 		{name: "相近但不同的字段名", body: `{"model":"a","models":"b","model_id":"c"}`},
 		{name: "兄弟对象里的同名键", body: `{"a":{"x":1},"b":{"x":2},"c":[{"x":1},{"x":2}]}`},
 		{name: "父子对象同名键", body: `{"model":"m","metadata":{"model":"other"}}`},
+		{name: "metadata 自定义键大小写不同", body: `{"metadata":{"id":"one","ID":"two"}}`},
 		{name: "schema 属性大小写不同", body: `{"tools":[{"input_schema":{"type":"object","properties":{"id":{"type":"string"},"ID":{"type":"integer"}}}}]}`},
 		{name: "tool_use 参数大小写不同", body: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"f","input":{"path":"a","Path":"b"}}]}]}`},
 		{name: "Gemini 函数参数与返回大小写不同", body: `{"contents":[{"parts":[{"functionCall":{"name":"f","args":{"k":1,"K":2}}},{"functionResponse":{"name":"f","response":{"v":1,"V":2}}}]}]}`},

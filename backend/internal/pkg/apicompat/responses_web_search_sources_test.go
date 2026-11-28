@@ -93,7 +93,7 @@ func TestWebSearchSourcesEntryRules(t *testing.T) {
 
 func TestWebSearchOpenPageReturnsSinglePage(t *testing.T) {
 	got := nonStreamingWebSearchResults(t, `{"type":"web_search_call","id":"ws_1","status":"completed",`+
-		`"action":{"type":"open_page","url":"https://docs.example/page?id=1#top"}}`)
+		`"action":{"type":"open_page","url":"https://docs.example/page?id=1#top","sources":[]}}`)
 	require.JSONEq(t, `[{"type":"web_search_result","url":"https://docs.example/page?id=1#top","title":"https://docs.example/page?id=1#top","encrypted_content":"","page_age":null}]`,
 		got["srvtoolu_ws_1"])
 }

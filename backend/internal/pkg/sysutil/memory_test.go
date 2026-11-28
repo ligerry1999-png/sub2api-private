@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,6 +93,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(2<<30), cgroupMemoryLimit(root, self))
 	})
 
+	t.Run("v2 custom unified mount", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		customMount := filepath.Join(t.TempDir(), "unified")
+		writeFile(t, self, "0::/tenant/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+customMount+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(customMount, "relay", "memory.max"), "536870912\n")
+		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("host path not visible in container mount falls back to root", func(t *testing.T) {
 		root := t.TempDir()
 		self := filepath.Join(t.TempDir(), "cgroup")
@@ -123,6 +135,13 @@ func TestCgroupMemoryLimit(t *testing.T) {
 func TestGoMemoryLimit(t *testing.T) {
 	require.Zero(t, goMemoryLimit(math.MaxInt64))
 	require.Equal(t, uint64(1<<30), goMemoryLimit(1<<30))
+}
+
+func TestMemoryLimitBytesHonorsZeroGoLimit(t *testing.T) {
+	previous := debug.SetMemoryLimit(0)
+	limit := MemoryLimitBytes()
+	debug.SetMemoryLimit(previous)
+	require.Zero(t, limit)
 }
 
 func TestMinPositive(t *testing.T) {

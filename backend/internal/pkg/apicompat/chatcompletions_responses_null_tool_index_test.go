@@ -95,7 +95,7 @@ func TestStream_SparseIndexAndUnindexedToolCallsStaySeparate(t *testing.T) {
 	events := feedChatChunks(t, state, []string{
 		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{"name":"read","arguments":"{\"key\":1}"}}]}}]}`,
 		`{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_b","function":{"name":"read","arguments":"{\"key\":2}"}}]}}]}`,
-		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":4,"id":"call_c","function":{"name":"read","arguments":"{\"key\":3}"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_c","function":{"name":"read","arguments":"{\"key\":3}"}}]}}]}`,
 	})
 	require.NoError(t, state.ValidateToolCallArguments())
 	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
@@ -106,7 +106,47 @@ func TestStream_SparseIndexAndUnindexedToolCallsStaySeparate(t *testing.T) {
 		byID[call.CallID] = call.Arguments
 	}
 	require.Equal(t, map[string]string{"call_a": `{"key":1}`, "call_b": `{"key":2}`, "call_c": `{"key":3}`}, byID)
-	require.Len(t, state.chatOutput(), 3)
+	output := requireChatStreamOutputOrder(t, events)
+	require.Equal(t, "call_a", output[0].CallID)
+	require.Equal(t, "call_b", output[1].CallID)
+	require.Equal(t, "call_c", output[2].CallID)
+}
+
+func TestStream_LateToolIDDoesNotReserveAnUnannouncedOutputIndex(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"content":"Working on it."}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_late","function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+
+	output := requireChatStreamOutputOrder(t, events)
+	require.Len(t, output, 2)
+	require.Equal(t, "message", output[0].Type)
+	require.Equal(t, "call_late", output[1].CallID)
+	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
+}
+
+func requireChatStreamOutputOrder(t *testing.T, events []ResponsesStreamEvent) []ResponsesOutput {
+	t.Helper()
+	last := events[len(events)-1]
+	require.Equal(t, "response.completed", last.Type)
+	require.NotNil(t, last.Response)
+	output := last.Response.Output
+	next := 0
+	for _, event := range events {
+		if event.Type != "response.output_item.added" {
+			continue
+		}
+		require.Equal(t, next, event.OutputIndex)
+		require.Less(t, next, len(output))
+		require.Equal(t, event.Item.ID, output[next].ID)
+		next++
+	}
+	require.Len(t, output, next)
+	return output
 }
 
 // Indexed streams (OpenAI, Unity LiteLLM) keep their exact behavior, including

@@ -66,7 +66,9 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Input: anthropicToolUseInput(item.Type, item.Name, item.Input),
 			})
 		case "tool_search_call":
-			blocks = append(blocks, toolSearchCallToolUse(item))
+			if item.Execution != "server" {
+				blocks = append(blocks, toolSearchCallToolUse(item))
+			}
 		case "web_search_call":
 			if item.Status != "completed" {
 				continue
@@ -226,6 +228,7 @@ type ResponsesEventToAnthropicState struct {
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
 	HasToolCall              bool
+	toolSearchEmitted        map[string]bool
 
 	// XAIServerSideSearch is set by callers whose upstream is xAI. A
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
@@ -669,7 +672,10 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	}
 	// The native tool_search_call carries its arguments only on done.
 	if evt.Item.Type == "tool_search_call" {
-		return resToAnthHandleToolSearchDone(evt, state)
+		if evt.Item.Arguments != "" {
+			return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, state)
+		}
+		return nil
 	}
 
 	// Capture encrypted_content on reasoning item done (often only present here).
@@ -800,6 +806,11 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 				stopReason = "max_tokens"
 			}
 		case "completed":
+			for index, item := range evt.Response.Output {
+				if item.Type == "tool_search_call" {
+					events = append(events, resToAnthHandleToolSearchDone(item, index, state)...)
+				}
+			}
 			if state.HasToolCall {
 				stopReason = "tool_use"
 			}

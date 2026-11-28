@@ -101,6 +101,10 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 				return nil, fmt.Errorf("%s does not allow temperature and top_p together; omit both", req.Model)
 			}
 		}
+		if isFableOrMythos52 {
+			// Accept the client's default temperature and omit it from Anthropic's request.
+			out.Temperature = nil
+		}
 		if req.Reasoning != nil && req.Reasoning.Effort != "" {
 			effort = req.Reasoning.Effort
 		}

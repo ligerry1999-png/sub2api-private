@@ -1633,12 +1633,13 @@ type ChatCompletionsToResponsesStreamState struct {
 	Text      strings.Builder
 	Reasoning strings.Builder
 
-	// Tool-call lifecycle, keyed by the upstream tool_call index.
+	// Tool-call lifecycle, keyed by a local slot. The wire index is optional.
 	ToolCalls             map[int]*ChatToolCall
 	ToolItemIDs           map[int]string
 	ToolOutputIndex       map[int]int
 	toolArgumentBuffers   map[int]*strings.Builder
 	toolCallHasUpstreamID map[int]bool
+	toolCallSlotsByIndex  map[int]int
 	lastToolCallSlot      int
 
 	// CustomTools 是客户端请求中 custom/freeform 工具的名字集合（见
@@ -1687,6 +1688,7 @@ func NewChatCompletionsToResponsesStreamState(model string) *ChatCompletionsToRe
 		ToolItemIDs:           make(map[int]string),
 		ToolOutputIndex:       make(map[int]int),
 		toolCallHasUpstreamID: make(map[int]bool),
+		toolCallSlotsByIndex:  make(map[int]int),
 		toolIsCustom:          make(map[int]bool),
 		toolIsToolSearch:      make(map[int]bool),
 		toolNamespace:         make(map[int]NamespacedToolName),
@@ -1722,35 +1724,36 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 }
 
 // chatToolCallSlot picks the state slot for a streamed tool-call delta.
-// Standard upstreams send an index, which is used as is. Google AI Studio's
+// Standard upstreams send an index, which is mapped to a separate slot. Google AI Studio's
 // OpenAI-compatible endpoint omits it and streams each parallel call whole,
 // with its own id, in its own chunk; defaulting to 0 merged those calls into
 // one invalid JSON argument string. Unindexed deltas use a known ID, continue
 // the last call if its ID is pending or omitted, or open an unused slot.
 func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall ChatToolCall) int {
 	if toolCall.Index != nil {
-		return *toolCall.Index
-	}
-	last := state.lastToolCallSlot
-	prev := state.ToolCalls[last]
-	if prev != nil && (toolCall.ID == "" || toolCall.ID == prev.ID) {
-		return last
+		if slot, exists := state.toolCallSlotsByIndex[*toolCall.Index]; exists {
+			return slot
+		}
 	}
 	if toolCall.ID != "" {
-		for idx, call := range state.ToolCalls {
+		for slot, call := range state.ToolCalls {
 			if call != nil && call.ID == toolCall.ID {
-				return idx
+				if toolCall.Index != nil {
+					state.toolCallSlotsByIndex[*toolCall.Index] = slot
+				}
+				return slot
 			}
 		}
 	}
-	if prev != nil && !state.toolCallHasUpstreamID[last] {
+	last := state.lastToolCallSlot
+	if toolCall.Index == nil && state.ToolCalls[last] != nil && (toolCall.ID == "" || !state.toolCallHasUpstreamID[last]) {
 		return last
 	}
-	for idx := 0; ; idx++ {
-		if state.ToolCalls[idx] == nil {
-			return idx
-		}
+	slot := len(state.ToolCalls)
+	if toolCall.Index != nil {
+		state.toolCallSlotsByIndex[*toolCall.Index] = slot
 	}
+	return slot
 }
 
 func (state *ChatCompletionsToResponsesStreamState) allocOutputIndex() int {
@@ -1836,13 +1839,15 @@ func ChatCompletionsChunkToResponsesEvents(
 				state.ToolCalls[idx] = &copyCall
 				stored = &copyCall
 				state.ToolItemIDs[idx] = generateItemID()
-				state.ToolOutputIndex[idx] = state.allocOutputIndex()
 			} else {
 				if toolCall.ID != "" {
 					stored.ID = toolCall.ID
 				}
 				if toolCall.Function.Name != "" {
 					stored.Function.Name = toolCall.Function.Name
+				}
+				if stored.Index == nil && toolCall.Index != nil {
+					stored.Index = toolCall.Index
 				}
 			}
 			if toolCall.ID != "" {
@@ -1918,7 +1923,8 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	// tool call only after function_call_arguments.done + output_item.done for
 	// that item; without them the call never completes and the session wedges.
 	// Mirrors cc-switch's finalize_tools.
-	events = append(events, closeChatToolItems(state)...)
+	toolEvents := closeChatToolItems(state)
+	events = append(events, toolEvents...)
 
 	// 终止事件名必须与 response.status 一致：被 max_tokens 截断的流以
 	// response.incomplete 收尾（与 Anthropic→Responses 转换器及原生上游一致），
@@ -1941,7 +1947,7 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 			Model:             state.Model,
 			Status:            status,
 			ServiceTier:       state.ServiceTier,
-			Output:            state.chatOutput(),
+			Output:            state.chatOutput(toolEvents),
 			Usage:             state.Usage,
 			IncompleteDetails: incompleteDetails,
 		},
@@ -2103,6 +2109,7 @@ func announceChatToolItem(
 		return nil
 	}
 	state.toolAnnounced[idx] = true
+	state.ToolOutputIndex[idx] = state.allocOutputIndex()
 	customName, isCustom := customToolCallName(stored.Function.Name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
 	isToolSearch := !isCustom && state.ToolSearchDeclared && stored.Function.Name == toolSearchProxyName
 	state.toolIsCustom[idx] = isCustom
@@ -2251,73 +2258,41 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 	return events
 }
 
-func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
-	var outputs []ResponsesOutput
-	if state.Reasoning.Len() > 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "reasoning",
-			ID:   generateItemID(),
+func (state *ChatCompletionsToResponsesStreamState) chatOutput(toolEvents []ResponsesStreamEvent) []ResponsesOutput {
+	outputs := make([]ResponsesOutput, state.nextOutputIndex)
+	if state.ReasoningItemID != "" {
+		outputs[state.ReasoningIndex] = ResponsesOutput{
+			Type:   "reasoning",
+			ID:     state.ReasoningItemID,
+			Status: "completed",
 			Summary: []ResponsesSummary{{
 				Type: "summary_text",
 				Text: state.Reasoning.String(),
 			}},
-		})
+		}
 	}
 	if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
-		outputs = append(outputs, ResponsesOutput{
+		message := ResponsesOutput{
 			Type: "message",
-			ID:   nonEmpty(state.MessageItemID, generateItemID()),
+			ID:   state.MessageItemID,
 			Role: "assistant",
 			Content: []ResponsesContentPart{{
 				Type: "output_text",
 				Text: state.Text.String(),
 			}},
 			Status: "completed",
-		})
+		}
+		if state.MessageItemID == "" {
+			message.ID = generateItemID()
+			outputs = append(outputs, message)
+		} else {
+			outputs[state.MessageIndex] = message
+		}
 	}
-	for _, i := range slices.Sorted(maps.Keys(state.ToolCalls)) {
-		toolCall, ok := state.ToolCalls[i]
-		if !ok || toolCall == nil {
-			continue
+	for _, event := range toolEvents {
+		if event.Type == "response.output_item.done" {
+			outputs[event.OutputIndex] = *event.Item
 		}
-		arguments := toolCall.Function.Arguments
-		if strings.TrimSpace(arguments) == "" {
-			arguments = "{}"
-		}
-		if state.toolIsCustom[i] {
-			outputs = append(outputs, ResponsesOutput{
-				Type:   "custom_tool_call",
-				ID:     generateItemID(),
-				CallID: toolCall.ID,
-				Name:   customNameForStreamTool(state, toolCall.Function.Name),
-				Input:  extractCustomToolCallInput(arguments),
-				Status: "completed",
-			})
-			continue
-		}
-		if state.toolIsToolSearch[i] {
-			outputs = append(outputs, ResponsesOutput{
-				Type:      "tool_search_call",
-				ID:        generateItemID(),
-				CallID:    toolCall.ID,
-				Arguments: arguments,
-				Status:    "completed",
-			})
-			continue
-		}
-		name, namespace := toolCall.Function.Name, ""
-		if ns, ok := state.toolNamespace[i]; ok {
-			name, namespace = ns.Name, ns.Namespace
-		}
-		outputs = append(outputs, ResponsesOutput{
-			Type:      "function_call",
-			ID:        generateItemID(),
-			CallID:    toolCall.ID,
-			Name:      name,
-			Namespace: namespace,
-			Arguments: arguments,
-			Status:    "completed",
-		})
 	}
 	return outputs
 }

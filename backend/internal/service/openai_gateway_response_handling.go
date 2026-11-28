@@ -518,8 +518,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			keepaliveFrame.Reset()
 			return
 		}
-		keepaliveFrame.WriteString(line)
-		keepaliveFrame.WriteByte('\n')
+		_, _ = keepaliveFrame.WriteString(line)
+		_ = keepaliveFrame.WriteByte('\n')
 	}
 	processSSELine := func(line string, queueDrained bool) {
 		if streamEarlyErr != nil {
@@ -800,7 +800,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				keepaliveEventDirect = false
 				eventInProgress = false
 				if !keepaliveFrameTooLarge {
-					keepaliveFrame.WriteByte('\n')
+					_ = keepaliveFrame.WriteByte('\n')
 					writeKeepaliveDirect(keepaliveFrame.String())
 					if !clientDisconnected {
 						flusher.Flush()

@@ -140,5 +140,9 @@ func TestFableMythos52SamplingValidation(t *testing.T) {
 		require.ErrorContains(t, err, "temperature")
 		_, err = ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: json.RawMessage(`"hi"`), TopP: &topP})
 		require.ErrorContains(t, err, "top_p")
+		defaultTemperature := 1.0
+		out, err := ResponsesToAnthropicRequest(&ResponsesRequest{Model: model, Input: json.RawMessage(`"hi"`), Temperature: &defaultTemperature})
+		require.NoError(t, err)
+		require.Nil(t, out.Temperature)
 	}
 }

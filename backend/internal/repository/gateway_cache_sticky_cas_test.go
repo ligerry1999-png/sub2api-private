@@ -15,7 +15,8 @@ func TestGatewayCacheCompareAndDeleteSessionAccountID(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
-	cache := NewGatewayCache(client).(*gatewayCache)
+	cache, ok := NewGatewayCache(client).(*gatewayCache)
+	require.True(t, ok)
 	ctx := t.Context()
 	const groupID, oldAccount, newAccount int64 = 7, 9401, 9499
 	const session = "rebound-session"

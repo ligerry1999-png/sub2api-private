@@ -554,6 +554,9 @@ type ResponsesOutput struct {
 	// type=custom_tool_call（custom/freeform 工具，input 为自由文本）
 	Input string `json:"input,omitempty"`
 
+	// type=tool_search_call
+	Execution string `json:"execution,omitempty"`
+
 	// type=web_search_call
 	Action *WebSearchAction `json:"action,omitempty"`
 }

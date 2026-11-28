@@ -199,7 +199,7 @@ func responsesItemWire(item *ResponsesOutput) map[string]any {
 		// tool_search 调用还原项：execution 必须为 "client"（否则 codex 忽略该
 		// 调用），arguments 在线上是 JSON 对象而非字符串。
 		m["call_id"] = item.CallID
-		m["execution"] = "client"
+		m["execution"] = nonEmpty(item.Execution, "client")
 		m["arguments"] = toolSearchCallArgumentsJSON(item.Arguments)
 	}
 	return m

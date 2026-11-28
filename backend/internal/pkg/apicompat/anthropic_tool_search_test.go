@@ -161,6 +161,27 @@ func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
 	acc.SupplementResponseOutput(resp)
 	require.Len(t, resp.Output, 2)
 	require.Equal(t, call, resp.Output[1])
+
+	resp.Output[1].Arguments = ""
+	acc.SupplementResponseOutput(resp)
+	require.Len(t, resp.Output, 2)
+	require.Equal(t, call, resp.Output[1])
+}
+
+func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
+	acc := NewBufferedResponseAccumulator()
+	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture"}
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.added", Item: &call})
+	done := call
+	done.Arguments = `{"key":1}`
+	done.EncryptedFunctionArgs = json.RawMessage(`["key"]`)
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &done})
+
+	for _, output := range [][]ResponsesOutput{nil, {call}} {
+		resp := &ResponsesResponse{Output: output}
+		acc.SupplementResponseOutput(resp)
+		require.Equal(t, []ResponsesOutput{done}, resp.Output)
+	}
 }
 
 func TestApplyNativeToolSearch_OtherToolChoicesKeepNativeMapping(t *testing.T) {
@@ -279,4 +300,47 @@ func TestResponsesEventToAnthropic_RestoresToolSearchCall(t *testing.T) {
 	last := events[len(events)-2]
 	require.Equal(t, "message_delta", last.Type)
 	require.Equal(t, "tool_use", last.Delta.StopReason)
+}
+
+func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, execution string
+		sendDone        bool
+		expectedCalls   int
+	}{
+		{name: "terminal only", execution: "client", expectedCalls: 1},
+		{name: "already emitted", execution: "client", sendDone: true, expectedCalls: 1},
+		{name: "already executed on server", execution: "server", sendDone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := NewResponsesEventToAnthropicState()
+			responses := &ResponsesResponse{ID: "resp_search", Status: "completed"}
+			events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: responses}, state)
+			call := ResponsesOutput{Type: "tool_search_call", ID: "search_1",
+				CallID: "call_search", Execution: tc.execution, Arguments: `{"query":"read"}`}
+			if tc.sendDone {
+				events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+					Type: "response.output_item.done", Item: &call,
+				}, state)...)
+			}
+			responses.Output = []ResponsesOutput{call}
+			events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+				Type: "response.completed", Response: responses,
+			}, state)...)
+			var toolCalls int
+			for _, event := range events {
+				if event.Type == "content_block_start" && event.ContentBlock.Name == ToolSearchToolName {
+					toolCalls++
+				}
+			}
+			require.Equal(t, tc.expectedCalls, toolCalls)
+			stopReason := "end_turn"
+			if tc.expectedCalls != 0 {
+				stopReason = "tool_use"
+			}
+			require.Equal(t, stopReason, events[len(events)-2].Delta.StopReason)
+			buffered := ResponsesToAnthropic(responses, "gpt-test")
+			require.Equal(t, stopReason, AnthropicStopReasonString(buffered.StopReason))
+		})
+	}
 }

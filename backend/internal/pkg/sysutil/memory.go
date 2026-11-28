@@ -17,13 +17,16 @@ const cgroupRoot = "/sys/fs/cgroup"
 
 // MemoryLimitBytes returns the memory available to this process: the smallest
 // of physical memory, the cgroup (container/systemd) limit and GOMEMLIMIT.
-// It returns 0 when none of them can be determined.
+// It returns 0 for an explicitly zero Go limit or when no limit can be determined.
 func MemoryLimitBytes() uint64 {
+	goLimit := debug.SetMemoryLimit(-1)
+	if goLimit == 0 {
+		return 0
+	}
 	var physical uint64
 	if vm, err := mem.VirtualMemory(); err == nil {
 		physical = vm.Total
 	}
-	goLimit := debug.SetMemoryLimit(-1)
 	return minPositive(physical, cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup"), goMemoryLimit(goLimit))
 }
 
@@ -33,7 +36,7 @@ func MemoryLimitBytes() uint64 {
 // checked, for both the v2 unified hierarchy and the v1 memory controller.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	var limit uint64
-	mountRoots, memoryMount := cgroupMountRoots(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), filepath.Join(root, "memory"))
+	mountRoots, unifiedMount, memoryMount := cgroupMountRoots(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), root)
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -43,25 +46,27 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 			}
 			switch {
 			case fields[1] == "":
-				limit = minPositive(limit, cgroupPathMemoryLimit(root, cgroupPathAtMount(fields[2], mountRoots[root]), "memory.max"))
+				limit = minPositive(limit, cgroupPathMemoryLimit(unifiedMount, cgroupPathAtMount(fields[2], mountRoots[unifiedMount]), "memory.max"))
 			case slices.Contains(strings.Split(fields[1], ","), "memory"):
 				limit = minPositive(limit, cgroupPathMemoryLimit(memoryMount, cgroupPathAtMount(fields[2], mountRoots[memoryMount]), "memory.limit_in_bytes"))
 			}
 		}
 	}
 	// Mount roots cover an unreadable /proc/self/cgroup.
-	limit = minPositive(limit, cgroupPathMemoryLimit(root, "/", "memory.max"))
+	limit = minPositive(limit, cgroupPathMemoryLimit(unifiedMount, "/", "memory.max"))
 	return minPositive(limit, cgroupPathMemoryLimit(memoryMount, "/", "memory.limit_in_bytes"))
 }
 
 // Mountinfo gives the hierarchy root exposed at each cgroup mount point.
-func cgroupMountRoots(mountInfoFile, defaultMemoryMount string) (map[string]string, string) {
+func cgroupMountRoots(mountInfoFile, defaultUnifiedMount string) (map[string]string, string, string) {
+	defaultMemoryMount := filepath.Join(defaultUnifiedMount, "memory")
 	raw, err := os.ReadFile(mountInfoFile)
 	if err != nil {
-		return nil, defaultMemoryMount
+		return nil, defaultUnifiedMount, defaultMemoryMount
 	}
 	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
 	roots := make(map[string]string)
+	unifiedMount := ""
 	memoryMount := ""
 	for _, line := range strings.Split(string(raw), "\n") {
 		mount, fs, ok := strings.Cut(line, " - ")
@@ -75,16 +80,22 @@ func cgroupMountRoots(mountInfoFile, defaultMemoryMount string) (map[string]stri
 		mountPoint := unescape.Replace(fields[4])
 		roots[mountPoint] = unescape.Replace(fields[3])
 		fsFields := strings.Fields(fs)
+		if len(fsFields) >= 3 && fsFields[0] == "cgroup2" && (unifiedMount == "" || mountPoint == defaultUnifiedMount) {
+			unifiedMount = mountPoint
+		}
 		if len(fsFields) >= 3 && fsFields[0] == "cgroup" &&
 			slices.Contains(strings.Split(fsFields[2], ","), "memory") &&
 			(memoryMount == "" || mountPoint == defaultMemoryMount) {
 			memoryMount = mountPoint
 		}
 	}
+	if unifiedMount == "" {
+		unifiedMount = defaultUnifiedMount
+	}
 	if memoryMount == "" {
 		memoryMount = defaultMemoryMount
 	}
-	return roots, memoryMount
+	return roots, unifiedMount, memoryMount
 }
 
 func cgroupPathAtMount(cgroupPath, mountRoot string) string {

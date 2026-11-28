@@ -216,7 +216,7 @@ func TestOpenAINativeStreamKeepaliveDoesNotResetFirstOutputTimeout(t *testing.T)
 
 func TestOpenAINativeStreamIncompleteKeepaliveIsNotForwarded(t *testing.T) {
 	reader, writer := io.Pipe()
-	defer writer.Close()
+	defer func() { _ = writer.Close() }()
 	body := &keepaliveForwardBody{ReadCloser: reader, closed: make(chan struct{})}
 	go func() {
 		_, _ = io.WriteString(writer, strings.TrimSuffix(upstreamKeepaliveEvent, "\n"))

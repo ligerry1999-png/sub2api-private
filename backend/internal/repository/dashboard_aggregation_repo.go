@@ -26,6 +26,8 @@ const usageLogsCleanupBatchSize = 10000
 const usageLogsPartitionDropLockTimeout = 3 * time.Second
 const usageBillingDedupCleanupBatchSize = 10000
 
+var errUsageLogsPartitionMissing = errors.New("usage log partition was already removed")
+
 // NewDashboardAggregationRepository 创建仪表盘预聚合仓储。
 func NewDashboardAggregationRepository(sqlDB *sql.DB) service.DashboardAggregationRepository {
 	if sqlDB == nil {
@@ -562,7 +564,10 @@ func (r *dashboardAggregationRepository) dropUsageLogsPartitions(ctx context.Con
 		return partitions[i].month.Before(partitions[j].month)
 	})
 	for _, partition := range partitions {
-		if err := r.dropUsageLogsPartition(ctx, partition.name); err != nil {
+		if err := r.dropUsageLogsPartition(ctx, partition.name, cutoff); err != nil {
+			if errors.Is(err, errUsageLogsPartitionMissing) {
+				continue
+			}
 			// 父表锁等待超时：保留该分区，其中的过期记录由随后的按行删除清理，空分区在下次清理时删除。
 			if isPostgresLockNotAvailable(err) {
 				log.Printf("[DashboardAggregation] 删除分区 %s 等待锁超时，本次改为按行删除", partition.name)
@@ -579,42 +584,35 @@ func isPostgresLockNotAvailable(err error) bool {
 	return errors.As(err, &pqErr) && pqErr.Code == "55P03"
 }
 
-// dropUsageLogsPartition 删除一个 usage_logs 月分区。分区内不早于保留下界的记录参与分组日汇总，
-// 删除后按其中最早的时刻使日桶失效；状态行的 FOR KEY SHARE 使失效与重建的登记、发布串行。
+// dropUsageLogsPartition 仅删除不含保留记录的 usage_logs 月分区。
+// 分区实际边界可能与名字对应的 UTC 月初不同，边界分区由调用方按行清理。
 // DROP 需要父表 ACCESS EXCLUSIVE 锁，排队期间会挡住 usage_logs 写入，因此限定锁等待时长。
-func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string) error {
+func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string, cutoff time.Time) error {
 	drop := func(q sqlExecutor) error {
-		var expiredBefore time.Time
-		if err := scanSingleRow(ctx, q, `
-			SELECT expired_before
-			FROM usage_group_rollup_state
-			WHERE id = 1
-			FOR KEY SHARE
-		`, nil, &expiredBefore); err != nil {
-			return fmt.Errorf("读取分组用量汇总保留下界: %w", err)
-		}
 		// Acquire the locks DROP requires before taking the SELECT snapshot.
 		// This covers inserts through the parent and direct inserts.
 		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE"); err != nil {
 			return err
 		}
 		if _, err := q.ExecContext(ctx, fmt.Sprintf("LOCK TABLE %s IN ACCESS EXCLUSIVE MODE", pq.QuoteIdentifier(name))); err != nil {
+			var pqErr *pq.Error
+			if errors.As(err, &pqErr) && pqErr.Code == "42P01" {
+				return errUsageLogsPartitionMissing
+			}
 			return err
 		}
-		var earliestRetained sql.NullTime
+		var hasRetained bool
 		if err := scanSingleRow(ctx, q,
-			fmt.Sprintf("SELECT MIN(created_at) FROM %s WHERE created_at >= $1", pq.QuoteIdentifier(name)),
-			[]any{expiredBefore.UTC()}, &earliestRetained,
+			fmt.Sprintf("SELECT EXISTS (SELECT 1 FROM %s WHERE created_at >= $1)", pq.QuoteIdentifier(name)),
+			[]any{cutoff.UTC()}, &hasRetained,
 		); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name))); err != nil {
-			return err
+		if hasRetained {
+			return nil
 		}
-		if earliestRetained.Valid {
-			return invalidateGroupUsageRollupsAt(ctx, q, earliestRetained.Time)
-		}
-		return nil
+		_, err := q.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", pq.QuoteIdentifier(name)))
+		return err
 	}
 
 	db, ok := r.sql.(*sql.DB)

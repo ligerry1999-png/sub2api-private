@@ -602,8 +602,26 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 			}
 		}
 	case "response.output_item.done":
-		if event.Item != nil && event.Item.Type == "tool_search_call" {
+		if event.Item == nil {
+			break
+		}
+		switch event.Item.Type {
+		case "tool_search_call":
 			a.toolSearchCalls = append(a.toolSearchCalls, *event.Item)
+		case "function_call":
+			if idx, ok := a.outputIndexToFuncIdx[event.OutputIndex]; ok {
+				call := &a.funcCalls[idx]
+				if len(event.Item.EncryptedFunctionArgs) > 0 {
+					call.EncryptedFunctionArgs = event.Item.EncryptedFunctionArgs
+				}
+				if event.Item.EncryptedContent != "" {
+					call.EncryptedContent = event.Item.EncryptedContent
+				}
+				if event.Item.Arguments != "" {
+					call.Args.Reset()
+					_, _ = call.Args.WriteString(event.Item.Arguments)
+				}
+			}
 		}
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		if event.Delta != "" {
@@ -707,28 +725,51 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 
 	for outputIndex := range resp.Output {
 		item := &resp.Output[outputIndex]
-		if item.Type != "function_call" || item.Arguments != "" {
+		if item.Type != "function_call" {
 			continue
 		}
 		for funcIndex := range a.funcCalls {
 			call := &a.funcCalls[funcIndex]
-			matchesCallID := item.CallID != "" && item.CallID == call.CallID
-			if !matchesCallID && call.OutputIndex != outputIndex {
+			matches := call.OutputIndex == outputIndex
+			if item.CallID != "" && call.CallID != "" {
+				matches = item.CallID == call.CallID
+			}
+			if !matches {
 				continue
 			}
-			if call.Args.Len() > 0 {
+			if item.Arguments == "" && call.Args.Len() > 0 {
 				item.Arguments = call.Args.String()
+			}
+			if len(item.EncryptedFunctionArgs) == 0 {
+				item.EncryptedFunctionArgs = call.EncryptedFunctionArgs
+			}
+			if item.EncryptedContent == "" {
+				item.EncryptedContent = call.EncryptedContent
 			}
 			break
 		}
 	}
 	for _, call := range a.toolSearchCalls {
-		present := slices.ContainsFunc(resp.Output, func(item ResponsesOutput) bool {
+		index := slices.IndexFunc(resp.Output, func(item ResponsesOutput) bool {
 			return item.Type == "tool_search_call" &&
 				((call.CallID != "" && item.CallID == call.CallID) || (call.ID != "" && item.ID == call.ID))
 		})
-		if !present {
+		if index < 0 {
 			resp.Output = append(resp.Output, call)
+			continue
+		}
+		item := &resp.Output[index]
+		if item.Arguments == "" {
+			item.Arguments = call.Arguments
+		}
+		if item.Execution == "" {
+			item.Execution = call.Execution
+		}
+		if item.CallID == "" {
+			item.CallID = call.CallID
+		}
+		if item.ID == "" {
+			item.ID = call.ID
 		}
 	}
 }
