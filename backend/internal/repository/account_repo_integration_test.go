@@ -1485,6 +1485,51 @@ func (s *AccountRepoSuite) TestUpdateExtra_MergesFields() {
 	s.Require().Equal("2", got.Extra["b"])
 }
 
+func (s *AccountRepoSuite) TestUpdateExtra_ProtectsCurrentPassiveWeeklyUsage() {
+	account := mustCreateAccount(s.T(), s.client, &service.Account{
+		Name: "passive-weekly-sample", Platform: service.PlatformAnthropic,
+	})
+	reset := time.Now().UTC().Add(24 * time.Hour).Unix()
+	const sampledAt = "2026-11-28T19:00:00Z"
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"passive_usage_7d_reset": reset, "passive_usage_7d_utilization": 0.75,
+		"passive_usage_7d_oi_reset": reset, "passive_usage_7d_oi_utilization": 0.50,
+		"passive_usage_sampled_at": sampledAt,
+	}))
+	// A second request evaluated the reset against the previous window.
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"passive_usage_7d_reset": reset, "passive_usage_7d_utilization": nil,
+		"passive_usage_7d_oi_reset": reset, "passive_usage_7d_oi_utilization": nil,
+	}))
+	got, err := s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(0.75, got.Extra["passive_usage_7d_utilization"])
+	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
+
+	// Another request's stale five-hour rollover cannot clear either
+	// unexpired weekly observation or the still-current sample timestamp.
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"session_window_utilization": nil, "passive_usage_sampled_at": nil,
+		"passive_usage_7d_reset": nil, "passive_usage_7d_utilization": nil,
+		"passive_usage_7d_oi_reset": nil, "passive_usage_7d_oi_utilization": nil,
+	}))
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(float64(reset), got.Extra["passive_usage_7d_reset"])
+	s.Require().Equal(0.75, got.Extra["passive_usage_7d_utilization"])
+	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
+	s.Require().Equal(sampledAt, got.Extra["passive_usage_sampled_at"])
+
+	// A genuinely new reset still removes the old window's observation.
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"passive_usage_7d_reset": reset + 24*3600, "passive_usage_7d_utilization": nil,
+	}))
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Nil(got.Extra["passive_usage_7d_utilization"])
+	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
+}
+
 func (s *AccountRepoSuite) TestUpdateExtra_EmptyUpdates() {
 	account := mustCreateAccount(s.T(), s.client, &service.Account{Name: "acc-extra-empty"})
 	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{}))
