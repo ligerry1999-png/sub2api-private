@@ -493,6 +493,15 @@ func TestCNQuotaPreservesUnparseableWindow(t *testing.T) {
 	require.Equal(t, 75.0, updates["minimax_5h_used_percent"])
 	require.NotContains(t, updates, "minimax_weekly_used_percent")
 	require.NotContains(t, updates, "minimax_weekly_reset_at")
+
+	resetOnly := []byte(`{"model_remains":[{"model_name":"general","end_time":4128648000000,
+		"current_weekly_status":1,"current_weekly_remaining_percent":35}]}`)
+	tiers = parseMiniMaxUsageTiers(resetOnly)
+	updates = cnQuotaExtraUpdates(PlatformMiniMax, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformMiniMax, tiers, updates, reportedCNQuotaWindows(PlatformMiniMax, resetOnly))
+	require.Equal(t, 65.0, updates["minimax_weekly_used_percent"])
+	require.NotContains(t, updates, "minimax_5h_used_percent")
+	require.NotContains(t, updates, "minimax_5h_reset_at")
 }
 
 func TestKimiSchedulingUsesIndependentMonthlyResets(t *testing.T) {

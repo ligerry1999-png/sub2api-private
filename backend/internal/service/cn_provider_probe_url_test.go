@@ -138,6 +138,36 @@ func TestCNProviderQuotaService_KeepsSnapshotOnIncompleteResponse(t *testing.T) 
 	}
 }
 
+func TestCNProviderQuotaService_KimiKeepsReportedPartialMonthlyUsage(t *testing.T) {
+	account := codingAccount(PlatformKimi)
+	repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: account}}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"usages":{
+			"limit_month_total":{"used_ratio":0.4,"reset_time":"2026-12-21T00:00:00Z"},
+			"limit_month_code":{"used_ratio":1,"reset_time":"2026-12-22T00:00:00Z"}
+		}}`))},
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"usages":{
+			"limit_month_total":{"used_ratio":0.45,"reset_time":"2026-12-21T00:00:00Z"},
+			"limit_month_code":{"used_ratio":"unavailable"}
+		}}`))},
+	}}
+	svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+	first, err := svc.QueryUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.True(t, first.Persisted)
+	account.Extra = repo.updates
+
+	second, err := svc.QueryUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.True(t, second.Persisted)
+	require.Equal(t, []CNQuotaTier{{Window: "monthly", UsedPercent: 100, ResetAt: "2026-12-22T00:00:00Z"}}, second.Tiers)
+	require.Equal(t, 45.0, repo.updates["kimi_monthly_total_used_percent"])
+	require.Equal(t, 100.0, repo.updates["kimi_monthly_used_percent"])
+	require.Equal(t, "2026-12-22T00:00:00Z", repo.updates["kimi_monthly_reset_at"])
+	require.NotContains(t, repo.updates, "kimi_monthly_code_used_percent")
+	require.NotContains(t, repo.updates, "kimi_monthly_code_reset_at")
+}
+
 type kimiQuotaTestUpstream struct {
 	recordingHTTPUpstream
 	request *http.Request

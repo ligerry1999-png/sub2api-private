@@ -254,6 +254,9 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	switch provider {
 	case PlatformKimi:
 		tiers = parseKimiUsageTiers(bodyBytes)
+		if len(tiers) > 0 {
+			tiers = retainReportedKimiMonthlyQuota(tiers, bodyBytes, account.Extra)
+		}
 	case PlatformOpenCodeGo:
 		tiers = parseOpenCodeGoUsageTiers(bodyBytes)
 		result.PlanLevel = "OpenCode Go"
@@ -475,12 +478,7 @@ func parseKimiUsageTiers(body []byte) []CNQuotaTier {
 		if !hasTotal {
 			monthly = code
 		} else if hasCode {
-			if code.UsedPercent > monthly.UsedPercent {
-				monthly.UsedPercent = code.UsedPercent
-			}
-			if code.ResetAt != "" && (monthly.ResetAt == "" || code.ResetAt > monthly.ResetAt) {
-				monthly.ResetAt = code.ResetAt
-			}
+			monthly = mergeKimiMonthlyTiers(monthly, code)
 		}
 		tiers = append(tiers, monthly)
 	}
@@ -515,13 +513,60 @@ func kimiUsedRatioTier(body []byte, key, window string) (CNQuotaTier, bool) {
 	}, true
 }
 
+func mergeKimiMonthlyTiers(summary, window CNQuotaTier) CNQuotaTier {
+	if window.UsedPercent > summary.UsedPercent {
+		summary.UsedPercent = window.UsedPercent
+	}
+	if window.ResetAt > summary.ResetAt {
+		summary.ResetAt = window.ResetAt
+	}
+	return summary
+}
+
+var kimiMonthlyWindows = [...]struct{ upstream, saved string }{
+	{"limit_month_total", "monthly_total"},
+	{"limit_month_code", "monthly_code"},
+}
+
+// A reported but unparseable monthly window keeps its last sample in the
+// aggregate too, so live probes and the persisted scheduler view agree.
+func retainReportedKimiMonthlyQuota(tiers []CNQuotaTier, body []byte, previous map[string]any) []CNQuotaTier {
+	monthlyIndex := -1
+	for i, tier := range tiers {
+		if tier.Window == "monthly" {
+			monthlyIndex = i
+			break
+		}
+	}
+	for _, window := range kimiMonthlyWindows {
+		if !gjson.GetBytes(body, "usages."+window.upstream).Exists() {
+			continue
+		}
+		if _, valid := kimiUsedRatioTier(body, window.upstream, "monthly"); valid {
+			continue
+		}
+		used, valid := cnParseF64(previous[cnExtraKey(PlatformKimi, window.saved+"_used_percent")])
+		if !valid {
+			continue
+		}
+		cached := CNQuotaTier{
+			Window: "monthly", UsedPercent: used,
+			ResetAt: cnNormalizeResetTime(previous[cnExtraKey(PlatformKimi, window.saved+"_reset_at")]),
+		}
+		if monthlyIndex < 0 {
+			monthlyIndex = len(tiers)
+			tiers = append(tiers, cached)
+		} else {
+			tiers[monthlyIndex] = mergeKimiMonthlyTiers(tiers[monthlyIndex], cached)
+		}
+	}
+	return tiers
+}
+
 // Keep the independent Kimi windows for scheduling. Existing clients still use
 // the aggregate monthly field, and existing snapshots remain readable.
 func setKimiMonthlyQuotaWindows(body []byte, updates map[string]any) {
-	for _, window := range []struct{ upstream, saved string }{
-		{"limit_month_total", "monthly_total"},
-		{"limit_month_code", "monthly_code"},
-	} {
+	for _, window := range kimiMonthlyWindows {
 		usedKey := cnExtraKey(PlatformKimi, window.saved+"_used_percent")
 		resetKey := cnExtraKey(PlatformKimi, window.saved+"_reset_at")
 		tier, ok := kimiUsedRatioTier(body, window.upstream, "monthly")
@@ -816,7 +861,7 @@ func reportedCNQuotaWindows(provider string, body []byte) map[string]bool {
 			weeklyReported = general.Get("current_weekly_remaining_percent").Exists() || general.Get("weekly_end_time").Exists()
 		}
 		return map[string]bool{
-			"5h":     general.Get("current_interval_remaining_percent").Exists(),
+			"5h":     general.Get("current_interval_remaining_percent").Exists() || general.Get("end_time").Exists(),
 			"weekly": weeklyReported,
 		}
 	case PlatformZhipu:
