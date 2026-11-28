@@ -227,14 +227,22 @@ func isMultipartContentType(contentType string) bool {
 	return err == nil && strings.EqualFold(mediaType, "multipart/form-data")
 }
 
-// ResetRequestBody 把已读取（可能已被改写）的请求体回填到请求上，
-// 供后续 handler 重新读取。使用 httputil.PrereadBody 回填，后续经
-// ReadRequestBodyWithPrealloc 读取时零拷贝。
+// ResetRequestBody 回填已读取的请求体，供后续 handler 零拷贝重读。
 func ResetRequestBody(req *http.Request, body []byte) {
+	resetPrereadBody(req, httputil.NewPrereadBody(body))
+}
+
+// ResetRewrittenJSONBody 回填网关改写后仍合法的 JSON，并保留已校验的输入长度。
+func ResetRewrittenJSONBody(req *http.Request, body []byte, inputBytes int64) {
+	resetPrereadBody(req, httputil.NewRewrittenJSONPrereadBody(body, inputBytes))
+}
+
+func resetPrereadBody(req *http.Request, body *httputil.PrereadBody) {
 	if req == nil {
 		return
 	}
-	req.Body = httputil.NewPrereadBody(body)
-	req.ContentLength = int64(len(body))
-	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	req.Body = body
+	size := len(body.Bytes())
+	req.ContentLength = int64(size)
+	req.Header.Set("Content-Length", strconv.Itoa(size))
 }

@@ -661,6 +661,7 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 
 		// Live 入口按 session.model 分发并改写（与白名单准入、Live handler 的
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
+		inputBytes := len(body)
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
 		var decision service.CompositeRouteDecision
@@ -691,7 +692,11 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 				}
 			}
 		}
-		requestmodel.ResetRequestBody(c.Request, body)
+		if len(body) != inputBytes {
+			requestmodel.ResetRewrittenJSONBody(c.Request, body, int64(inputBytes))
+		} else {
+			requestmodel.ResetRequestBody(c.Request, body)
+		}
 		c.Next()
 	}
 }

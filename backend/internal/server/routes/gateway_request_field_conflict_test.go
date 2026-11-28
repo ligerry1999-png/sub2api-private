@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	servermiddleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -255,4 +257,77 @@ func TestGatewayRoutesMultipartJSONPreambleDoesNotBypassChecks(t *testing.T) {
 	accepted := send(allowlistGroup(service.PlatformOpenAI, false), "{ }\r\n"+part("model", "gpt-image-2")+part("prompt", "cat")+"--B--\r\n")
 	require.Equal(t, http.StatusInternalServerError, accepted.Code, accepted.Body.String())
 	require.Contains(t, accepted.Body.String(), "User context not found")
+}
+
+type responsesAliasRouteRepo struct {
+	service.CompositeModelRouteRepository
+	route service.CompositeModelRoute
+}
+
+func (r responsesAliasRouteRepo) ListByGroup(context.Context, int64, bool) ([]service.CompositeModelRoute, error) {
+	return []service.CompositeModelRoute{r.route}, nil
+}
+
+func TestCompositeResponsesBodyLimitMeasuresAdmittedClientBody(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const path = "/v1/responses"
+	body := `{"model":"alias","input":"` + strings.Repeat("a", 128) + `"}`
+	limit := int64(len(body))
+	resolver := service.NewCompositeRouteResolver(responsesAliasRouteRepo{route: service.CompositeModelRoute{
+		PublicModel:    "alias",
+		MatchType:      service.CompositeRouteMatchExact,
+		TargetPlatform: service.PlatformOpenAI,
+		UpstreamModel:  "a-much-longer-upstream-model",
+		Endpoint:       service.CompositeRouteEndpointResponses,
+		Enabled:        true,
+	}})
+
+	for _, encoding := range []string{"identity", "gzip"} {
+		t.Run(encoding, func(t *testing.T) {
+			router := gin.New()
+			router.POST(path,
+				servermiddleware.RequestBodyLimit(limit),
+				func(c *gin.Context) {
+					c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+						Group: &service.Group{ID: 1, Platform: service.PlatformComposite},
+					})
+				},
+				servermiddleware.RejectConflictingRequestFields(limit),
+				compositeTargetPlatformMiddleware(resolver),
+				func(c *gin.Context) {
+					raw, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+					require.NoError(t, err)
+					decoded, err := httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, limit)
+					require.NoError(t, err)
+					require.Equal(t, raw, decoded)
+					require.Greater(t, int64(len(raw)), limit)
+					require.Equal(t, int64(len(raw)), c.Request.ContentLength)
+					c.Data(http.StatusOK, "application/json", decoded)
+				})
+
+			for _, suffix := range []string{"", " "} {
+				payload := []byte(body + suffix)
+				if encoding == "gzip" {
+					var compressed bytes.Buffer
+					writer := gzip.NewWriter(&compressed)
+					_, err := writer.Write(payload)
+					require.NoError(t, err)
+					require.NoError(t, writer.Close())
+					payload = compressed.Bytes()
+					require.Less(t, int64(len(payload)), limit)
+				}
+				req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Content-Encoding", encoding)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				if suffix != "" {
+					require.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+					continue
+				}
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), `"model":"a-much-longer-upstream-model"`)
+			}
+		})
+	}
 }

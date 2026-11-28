@@ -33,13 +33,24 @@ const (
 // reader 是否已被（部分）消费——包装的字节完整且不可变，即使 reader 已被
 // 流式消费过，Bytes() 也始终返回完整请求体。
 type PrereadBody struct {
-	body   []byte
-	reader *bytes.Reader
+	body          []byte
+	reader        *bytes.Reader
+	inputBytes    int64
+	rewrittenJSON bool
 }
 
 // NewPrereadBody 包装一段已读取的请求体。
 func NewPrereadBody(body []byte) *PrereadBody {
-	return &PrereadBody{body: body, reader: bytes.NewReader(body)}
+	return &PrereadBody{body: body, reader: bytes.NewReader(body), inputBytes: int64(len(body))}
+}
+
+// NewRewrittenJSONPrereadBody retains the admitted input size after a trusted
+// gateway rewrite of valid JSON. The output can be larger than the client body.
+func NewRewrittenJSONPrereadBody(body []byte, inputBytes int64) *PrereadBody {
+	preread := NewPrereadBody(body)
+	preread.inputBytes = inputBytes
+	preread.rewrittenJSON = true
+	return preread
 }
 
 // Read 实现 io.Reader（转发给内部 bytes.Reader）。
@@ -87,7 +98,7 @@ func (b *requestBodyBuffer) release(ctx context.Context) {
 
 type requestBodyLimitKey struct{}
 
-// WithRequestBodyLimit carries the wire limit through body decoding and reuse.
+// WithRequestBodyLimit carries the ingress limit through body decoding and reuse.
 func WithRequestBodyLimit(ctx context.Context, maxBytes int64) context.Context {
 	maxBytes = max(0, maxBytes)
 	if previous, ok := ctx.Value(requestBodyLimitKey{}).(int64); ok {
@@ -104,11 +115,10 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
-		body := preread.Bytes()
-		if limit, ok := req.Context().Value(requestBodyLimitKey{}).(int64); ok && int64(len(body)) > limit {
+		if limit, ok := req.Context().Value(requestBodyLimitKey{}).(int64); ok && preread != nil && preread.inputBytes > limit {
 			return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 		}
-		return requestBodyBuffer{data: body}, nil
+		return requestBodyBuffer{data: preread.Bytes()}, nil
 	}
 
 	capHint := requestBodyReadInitCap
@@ -232,6 +242,15 @@ func ReadLenientJSONRequestBodyWithPrealloc(req *http.Request, maxNormalizedByte
 	body, err := readRequestBodyWithBudget(req)
 	if err != nil {
 		return nil, err
+	}
+	if preread, ok := req.Body.(*PrereadBody); ok && preread != nil && preread.rewrittenJSON {
+		if maxNormalizedBytes <= 0 {
+			maxNormalizedBytes = maxDecompressedBodySize
+		}
+		if preread.inputBytes > maxNormalizedBytes {
+			return nil, &http.MaxBytesError{Limit: maxNormalizedBytes}
+		}
+		return body.data, nil
 	}
 	normalized, err := normalizeLenientJSONRequestBody(req.Context(), body.data, maxNormalizedBytes)
 	if err != nil || normalized.charged > 0 {
