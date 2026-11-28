@@ -142,7 +142,8 @@ func usePriorityServiceTierPricing(serviceTier string, pricing *ModelPricing) bo
 		return false
 	}
 	return pricing.InputPricePerTokenPriority > 0 || pricing.OutputPricePerTokenPriority > 0 ||
-		pricing.CacheCreationPricePerTokenPriority > 0 || pricing.CacheReadPricePerTokenPriority > 0
+		pricing.CacheCreationPricePerTokenPriority > 0 || pricing.CacheReadPricePerTokenPriority > 0 ||
+		pricing.priceOverrides.inputPriority || pricing.priceOverrides.outputPriority || pricing.priceOverrides.cacheReadPriority
 }
 
 func serviceTierCostMultiplier(serviceTier string) float64 {
@@ -1904,13 +1905,13 @@ func (s *BillingService) computeTokenBreakdown(
 	tierMultiplier := 1.0
 
 	if usePriorityServiceTierPricing(serviceTier, pricing) {
-		if pricing.InputPricePerTokenPriority > 0 {
+		if pricing.InputPricePerTokenPriority > 0 || pricing.priceOverrides.inputPriority {
 			inputPrice = pricing.InputPricePerTokenPriority
 		}
-		if pricing.OutputPricePerTokenPriority > 0 {
+		if pricing.OutputPricePerTokenPriority > 0 || pricing.priceOverrides.outputPriority {
 			outputPrice = pricing.OutputPricePerTokenPriority
 		}
-		if pricing.CacheReadPricePerTokenPriority > 0 {
+		if pricing.CacheReadPricePerTokenPriority > 0 || pricing.priceOverrides.cacheReadPriority {
 			cacheReadPrice = pricing.CacheReadPricePerTokenPriority
 		}
 		if pricing.CacheCreationPricePerTokenPriority > 0 {

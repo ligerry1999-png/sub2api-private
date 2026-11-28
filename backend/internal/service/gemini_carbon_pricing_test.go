@@ -133,6 +133,45 @@ func TestGeminiCarbonHonorsExplicitPriorityOverrideAfterPromo(t *testing.T) {
 	require.InDelta(t, 24.25, cost.TotalCost, 1e-12)
 }
 
+func TestGeminiCarbonBillsExplicitZeroPriorityComponents(t *testing.T) {
+	const catalog = `{"gemini-4-carbon":{
+		"litellm_provider":"gemini","mode":"chat",
+		"input_cost_per_token":2e-6,"output_cost_per_token":10e-6,"cache_read_input_token_cost":0.1e-6,
+		"input_cost_per_token_priority":3.6e-6,"output_cost_per_token_priority":18e-6,"cache_read_input_token_cost_priority":0.18e-6
+	}}`
+	for _, tc := range []struct {
+		name   string
+		patch  string
+		output float64
+		cache  float64
+	}{
+		{"one free component", `{"input_cost_per_token_priority":0}`, 36, 0.36},
+		{"all free components", `{"input_cost_per_token_priority":0,"output_cost_per_token_priority":0,"cache_read_input_token_cost_priority":0}`, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prices := newHotReloadPricingService(t, catalog, `{"gemini-4-carbon":`+tc.patch+`}`)
+			billing := NewBillingService(&config.Config{}, prices)
+			input := CostInput{
+				Model: "gemini-4-carbon", RateMultiplier: 1,
+				PricingAt: time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC),
+				Tokens:    UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+			}
+			for _, tier := range []string{"priority", "fast"} {
+				input.ServiceTier = tier
+				cost, err := billing.CalculateCostUnified(input)
+				require.NoError(t, err)
+				require.Zero(t, cost.InputCost)
+				require.InDelta(t, tc.output, cost.OutputCost, 1e-12)
+				require.InDelta(t, tc.cache, cost.CacheReadCost, 1e-12)
+			}
+			input.ServiceTier = ""
+			cost, err := billing.CalculateCostUnified(input)
+			require.NoError(t, err)
+			require.InDelta(t, 24.2, cost.TotalCost, 1e-12)
+		})
+	}
+}
+
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json"))
 	require.NoError(t, err)
