@@ -800,7 +800,8 @@ func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesR
 			}
 		}
 		if index < 0 {
-			resp.Output = append(resp.Output, call.item)
+			// A non-empty terminal output is authoritative for which searches
+			// completed. Buffered actions only supplement its existing items.
 			continue
 		}
 		item := &resp.Output[index]
