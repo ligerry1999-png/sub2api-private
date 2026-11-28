@@ -321,9 +321,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-			if reqStream {
-				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(c.Request.Context(), selection.StickyGroupID, selectionSessionHash, account.ID)
-			}
+			stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(c.Request.Context(), selection.StickyGroupID, selectionSessionHash, account.ID)
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
 		} else {
 			result, err = h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)

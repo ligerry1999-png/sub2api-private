@@ -15,9 +15,12 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/Wei-Shaw/sub2api/internal/repository"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -262,6 +265,85 @@ func TestGatewayMessagesStickyWritebackInFallbackGroup(t *testing.T) {
 	require.Equal(t, second.ID, cache.accountID)
 	require.Len(t, cache.calls, 1)
 	require.Equal(t, fallback.ID, cache.calls[0].groupID)
+}
+
+func TestGatewayAntigravityBufferedSuccessCancelsEmptyStreamCleanup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		path  string
+		body  string
+		serve func(*GatewayHandler, *gin.Context)
+	}{
+		{"/v1/responses", `{"model":"claude-opus-4-6","input":"same session","stream":false}`, (*GatewayHandler).Responses},
+		{"/v1/chat/completions", `{"model":"claude-opus-4-6","messages":[{"role":"user","content":"same session"}],"stream":false}`, (*GatewayHandler).ChatCompletions},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			ctx := t.Context()
+			group := &service.Group{ID: 9400, Hydrated: true, Platform: service.PlatformAntigravity,
+				Status: service.StatusActive, RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard}
+			account := &service.Account{ID: 9401, Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth,
+				Status: service.StatusActive, Schedulable: true, Concurrency: 2,
+				Credentials:   map[string]any{"access_token": "test-token", "project_id": "test-project"},
+				AccountGroups: []service.AccountGroup{{AccountID: 9401, GroupID: group.ID}}}
+			redisTest := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: redisTest.Addr()})
+			t.Cleanup(func() { _ = client.Close() })
+			cache := repository.NewGatewayCache(client)
+			upstream := &stickyWritebackUpstream{responses: map[int64]func() *http.Response{
+				account.ID: func() *http.Response {
+					payload := `data: {"response":{"responseId":"resp_buffered","candidates":[{"content":{"parts":[{"text":"served"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":3}}}`
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+						Body: io.NopCloser(strings.NewReader(payload + "\n\n"))}
+				},
+			}}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			groups := &fakeGroupRepo{group: group}
+			snapshot := service.NewSchedulerSnapshotService(&stickyFallbackSchedulerCache{fakeSchedulerCache{accounts: []*service.Account{account}}}, nil, nil, groups, nil)
+			gateway := service.NewGatewayService(nil, groups, nil, nil, nil, nil, nil, cache, cfg,
+				snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream,
+				&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+			billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billingCache.Stop)
+			handler := &GatewayHandler{
+				gatewayService: gateway, billingCacheService: billingCache, cfg: cfg, maxAccountSwitches: 1,
+				antigravityGatewayService: service.NewAntigravityGatewayService(nil, cache, snapshot, &service.AntigravityTokenProvider{}, nil, upstream, service.NewSettingService(&ingressRejectSettingRepo{}, cfg), nil),
+				concurrencyHelper:         NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
+			}
+			send := func() {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body)).
+					WithContext(context.WithValue(ctx, ctxkey.Group, group))
+				c.Request.Header.Set("Content-Type", "application/json")
+				key := &service.APIKey{ID: 9402, UserID: 9403, GroupID: &group.ID, Group: group, User: &service.User{ID: 9403, Balance: 100}}
+				c.Set(string(middleware.ContextKeyAPIKey), key)
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9403})
+				tc.serve(handler, c)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				require.Contains(t, rec.Body.String(), "served")
+			}
+			send()
+			const prefix = "sticky_session:9400:"
+			keys := redisTest.Keys()
+			require.Len(t, keys, 1)
+			session, ok := strings.CutPrefix(keys[0], prefix)
+			require.True(t, ok, "expected session binding, got %v", keys)
+			pending := gateway.MarkAntigravityCompatStickyBinding(ctx, &group.ID, session, account.ID)
+			require.NotEmpty(t, pending)
+
+			send()
+			markers, ok := cache.(interface {
+				FinishSessionBindingAttempt(context.Context, int64, string, int64, string, bool) (bool, error)
+			})
+			require.True(t, ok, "test cache must support sticky attempt tracking")
+			deleted, err := markers.FinishSessionBindingAttempt(ctx, group.ID, session, account.ID, pending, true)
+			require.NoError(t, err)
+			require.False(t, deleted)
+			bound, err := cache.GetSessionAccountID(ctx, group.ID, session)
+			require.NoError(t, err)
+			require.Equal(t, account.ID, bound)
+		})
+	}
 }
 
 func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {

@@ -37,8 +37,8 @@ func IsAntigravityCompatCommittedNoContent(err error) bool {
 	return errors.As(err, &target)
 }
 
-// MarkAntigravityCompatStickyBinding returns the revision this stream can later
-// release. Only an existing binding to the selected account is marked.
+// MarkAntigravityCompatStickyBinding marks the existing binding for one
+// request. Only an existing binding to the selected account is marked.
 func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64) string {
 	if sessionHash == "" || accountID <= 0 {
 		return ""
@@ -56,7 +56,7 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 }
 
 // CompleteAntigravityCompatStickyBinding records the outcome of one tracked
-// stream. A metered partial response still confirms the account that served it.
+// request. A metered partial response still confirms the account that served it.
 func (s *GatewayService) CompleteAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, result *ForwardResult, err error) bool {
 	if revision == "" || sessionHash == "" || accountID <= 0 {
 		return false

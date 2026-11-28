@@ -306,9 +306,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
-			if reqStream {
-				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(requestCtx, selection.StickyGroupID, sessionHash, account.ID)
-			}
+			stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(requestCtx, selection.StickyGroupID, sessionHash, account.ID)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
