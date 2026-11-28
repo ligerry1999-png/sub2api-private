@@ -99,7 +99,10 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		self := filepath.Join(proc, "cgroup")
 		customMount := filepath.Join(t.TempDir(), "unified")
 		writeFile(t, self, "0::/tenant/relay\n")
-		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+customMount+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"),
+			"41 31 0:29 /other "+root+" rw - cgroup2 cgroup rw\n"+
+				"42 31 0:29 /tenant "+customMount+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "67108864\n")
 		writeFile(t, filepath.Join(customMount, "relay", "memory.max"), "536870912\n")
 		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self))
 	})

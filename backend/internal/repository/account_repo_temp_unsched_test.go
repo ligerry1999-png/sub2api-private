@@ -4,16 +4,66 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
+
+type modelRateLimitSnapshots struct {
+	values []map[string]any
+}
+
+func (s *modelRateLimitSnapshots) Match(raw driver.Value) bool {
+	data, ok := raw.([]byte)
+	if !ok {
+		return false
+	}
+	var limit map[string]any
+	if json.Unmarshal(data, &limit) != nil {
+		return false
+	}
+	s.values = append(s.values, limit)
+	return true
+}
+
+func TestAccountRepositoryModelRateLimitUsesExactScopeAndDistinctRevisions(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	repo := newAccountRepositoryWithSQL(client, nil, nil)
+	snapshots := &modelRateLimitSnapshots{}
+	const id int64 = 42
+	const scope = " legacy-scope "
+	resetAt := time.Now().Add(time.Hour)
+	for range 2 {
+		mock.ExpectExec(`(?s)UPDATE accounts SET.*model_rate_limits`).
+			WithArgs(scope, snapshots, id).WillReturnResult(sqlmock.NewResult(0, 1))
+		require.NoError(t, repo.SetModelRateLimit(t.Context(), id, scope, resetAt, "usage threshold"))
+	}
+	require.Len(t, snapshots.values, 2)
+	require.NotEmpty(t, snapshots.values[0]["revision"])
+	require.NotEqual(t, snapshots.values[0]["revision"], snapshots.values[1]["revision"])
+
+	stale, err := json.Marshal(snapshots.values[0])
+	require.NoError(t, err)
+	mock.ExpectExec(`(?s)UPDATE accounts SET.*model_rate_limits.*\$3::jsonb`).
+		WithArgs(scope, id, string(stale)).WillReturnResult(sqlmock.NewResult(0, 0))
+	cleared, err := repo.ClearModelRateLimitIfUnchanged(t.Context(), id, scope, snapshots.values[0])
+	require.NoError(t, err)
+	require.False(t, cleared)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
 
 func TestAccountRepository_SetTempUnschedulable_NoRowsAffectedDoesNotWriteOutbox(t *testing.T) {
 	exec := &recordingSQLExecutor{result: rowsAffectedResult(0)}

@@ -29,6 +29,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 	"github.com/lib/pq"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -2508,6 +2509,8 @@ func (r *accountRepository) SetModelRateLimit(ctx context.Context, id int64, sco
 	payload := map[string]string{
 		"rate_limited_at":     now.Format(time.RFC3339),
 		"rate_limit_reset_at": resetAt.UTC().Format(time.RFC3339),
+		// Distinguish new observations even when their timestamps and reason match.
+		"revision": uuid.NewString(),
 	}
 	if len(reason) > 0 {
 		if value := strings.TrimSpace(reason[0]); value != "" {
@@ -2757,7 +2760,7 @@ func (r *accountRepository) ClearModelRateLimitIfUnchanged(ctx context.Context, 
 }
 
 func (r *accountRepository) clearModelRateLimit(ctx context.Context, id int64, scope string, expected []byte) (bool, error) {
-	if strings.TrimSpace(scope) == "" {
+	if scope == "" {
 		return false, nil
 	}
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
@@ -2780,7 +2783,7 @@ func (r *accountRepository) clearModelRateLimit(ctx context.Context, id int64, s
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 			AND ($3::jsonb IS NULL OR extra #> ARRAY['model_rate_limits', $1::text] = $3::jsonb)`,
-		strings.TrimSpace(scope),
+		scope,
 		id,
 		expectedJSON,
 	)
