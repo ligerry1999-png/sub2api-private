@@ -168,6 +168,21 @@ func (c *gatewayCache) FinishSessionBindingAttempt(ctx context.Context, groupID 
 	return deleted == 1, err
 }
 
+var confirmStickySessionAttemptScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('HEXISTS', KEYS[2], ARGV[2]) == 0 then
+  return 0
+end
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
+redis.call('DEL', KEYS[2], KEYS[3])
+return 1
+`)
+
+func (c *gatewayCache) ConfirmSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, ttl time.Duration) error {
+	key := buildSessionKey(groupID, sessionHash)
+	return confirmStickySessionAttemptScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key), sessionRevisionKey(key)},
+		strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Err()
+}
+
 var compareAndDeleteStickySessionScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('GET', KEYS[2]) == ARGV[2] then
   redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])

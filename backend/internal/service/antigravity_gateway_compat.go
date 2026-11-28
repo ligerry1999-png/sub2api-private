@@ -448,7 +448,7 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 		c.Header("x-request-id", requestID)
 	}
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
-	if err != nil {
+	if err != nil && (!IsAntigravityCompatCommittedNoContent(err) || streamResult == nil || !antigravityCompatHasMeteredUsage(streamResult.usage)) {
 		return nil, err
 	}
 	if streamResult.usage == nil {
@@ -468,7 +468,13 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ReasoningEffort:               call.request.reasoningEffort,
 		ClientDisconnect:              streamResult.clientDisconnect,
-	}, nil
+	}, err
+}
+
+func antigravityCompatHasMeteredUsage(usage *ClaudeUsage) bool {
+	return usage != nil && (usage.InputTokens > 0 || usage.OutputTokens > 0 ||
+		usage.CacheCreationInputTokens > 0 || usage.CacheReadInputTokens > 0 ||
+		usage.CacheCreation5mTokens > 0 || usage.CacheCreation1hTokens > 0 || usage.ImageOutputTokens > 0)
 }
 
 func (s *AntigravityGatewayService) consumeAntigravityCompatSuccess(

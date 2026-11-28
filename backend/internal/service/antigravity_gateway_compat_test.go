@@ -1411,6 +1411,49 @@ func TestAntigravityCompatEmptyAfterKeepaliveReportsStreamError(t *testing.T) {
 	}
 }
 
+func TestAntigravityCompatCommittedEmptyStreamKeepsMeteredUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, protocol := range []antigravityCompatProtocol{antigravityCompatResponses, antigravityCompatChatCompletions} {
+		synctest.Test(t, func(t *testing.T) {
+			svc := newAntigravityCompatService(config.GatewayConfig{
+				MaxLineSize: defaultMaxLineSize, StreamKeepaliveInterval: 1, StreamDataIntervalTimeout: 10,
+			}, nil)
+			c, rec := newAntigravityCompatContext(http.MethodPost, "/", nil)
+			notifier := &antigravityCompatNotifyingWriter{ResponseWriter: c.Writer, wrote: make(chan struct{}, 1)}
+			c.Writer = notifier
+			reader, writer := io.Pipe()
+			defer func() { _ = writer.Close() }()
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: reader}
+			call := &antigravityCompatUpstreamCall{request: antigravityCompatRequest{
+				protocol: protocol, originalModel: "gemini-3.1-pro", clientStream: true, startTime: time.Now(),
+			}}
+			type outcome struct {
+				result *ForwardResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			go func() {
+				result, err := svc.consumeAntigravityCompatResponse(t.Context(), c, nil, call, resp)
+				done <- outcome{result, err}
+			}()
+			_, err := io.WriteString(writer, `data: {"response":{"usageMetadata":{"promptTokenCount":8}}}`+"\n\n")
+			require.NoError(t, err)
+			select {
+			case <-notifier.wrote:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no pre-content keepalive")
+			}
+			require.NoError(t, writer.Close())
+			got := <-done
+			require.True(t, IsAntigravityCompatCommittedNoContent(got.err))
+			require.NotNil(t, got.result)
+			require.Equal(t, 8, got.result.Usage.InputTokens)
+			require.Nil(t, got.result.FirstTokenMs)
+			require.Contains(t, rec.Body.String(), ": ping\n\n")
+		})
+	}
+}
+
 func TestAntigravityCompatGeminiThinkingConfig(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

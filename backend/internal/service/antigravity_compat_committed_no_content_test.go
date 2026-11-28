@@ -125,14 +125,13 @@ func (c *compatStickyRevisionCache) FinishSessionBindingAttempt(_ context.Contex
 	return true, nil
 }
 
-func (c *compatStickyRevisionCache) CompareAndBindSessionAccountID(_ context.Context, _ int64, sessionHash string, accountID int64, _ time.Duration) (bool, error) {
-	if current := c.sessionBindings[sessionHash]; current != 0 && current != accountID {
-		return false, nil
+func (c *compatStickyRevisionCache) ConfirmSessionBindingAttempt(_ context.Context, _ int64, sessionHash string, accountID int64, revision string, _ time.Duration) error {
+	if c.sessionBindings[sessionHash] != accountID || !c.attempts[revision] {
+		return nil
 	}
-	c.sessionBindings[sessionHash] = accountID
 	clear(c.attempts)
 	c.cleanupPending = false
-	return true, nil
+	return nil
 }
 
 func TestAntigravityCompatibleStickyBindingSurvivesSuccessfulStream(t *testing.T) {

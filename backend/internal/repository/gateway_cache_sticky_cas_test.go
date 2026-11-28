@@ -94,15 +94,40 @@ func TestGatewayCacheConfirmedStickyBindingCancelsPendingCleanup(t *testing.T) {
 	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
-	confirmed, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, accountID, ttl)
-	require.NoError(t, err)
-	require.True(t, confirmed)
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, second, ttl))
 	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
 	bound, err := cache.GetSessionAccountID(ctx, groupID, session)
 	require.NoError(t, err)
 	require.Equal(t, accountID, bound)
+}
+
+func TestGatewayCacheOldCompatibilityAttemptCannotConfirmReboundSession(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9499
+	const session = "rebound-compat-session"
+	const ttl = time.Minute
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	old, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, old)
+
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID+1, ttl))
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	current, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, current)
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, 2*ttl))
+	require.Equal(t, ttl, mr.TTL(buildSessionKey(groupID, session)))
+
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, current, true)
+	require.NoError(t, err)
+	require.True(t, deleted)
 }
 
 func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
