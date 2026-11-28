@@ -435,7 +435,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 	// Antigravity 平台：使用 AntigravityQuotaFetcher 获取额度
 	if account.Platform == PlatformAntigravity {
 		usage, err := s.getAntigravityUsage(ctx, account, forceProbe)
-		if err == nil {
+		if err == nil && usage != nil && usage.Error == "" && usage.ErrorCode == "" {
 			s.tryClearRecoverableAccountError(ctx, account)
 		}
 		return usage, err
@@ -1258,12 +1258,15 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		} else {
 			usage = fetchResult.UsageInfo
 		}
+		// Preserve a good snapshot through transient failures while keeping
+		// a confirmed authentication failure visible to subsequent reads.
+		degraded := err != nil && !usage.NeedsReauth
 		enrichUsageWithAccountError(usage, account)
 		s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
 			usageInfo: usage,
 			timestamp: time.Now(),
 			startedAt: startedAt,
-			degraded:  err != nil,
+			degraded:  degraded,
 		})
 		return usage, nil
 	})
@@ -1764,17 +1767,11 @@ func buildCodexUsageProgressFromExtra(extra map[string]any, window string, now t
 	}
 	if progress.ResetsAt == nil {
 		if resetAfterSeconds := parseExtraInt(extra[resetAfterKey]); resetAfterSeconds > 0 {
-			base := now
-			if updatedAtRaw, ok := extra["codex_usage_updated_at"]; ok {
-				if updatedAt, err := parseTime(fmt.Sprint(updatedAtRaw)); err == nil {
-					base = updatedAt
-				}
-			}
-			resetAt := base.Add(time.Duration(resetAfterSeconds) * time.Second)
-			progress.ResetsAt = &resetAt
-			progress.RemainingSeconds = int(time.Until(resetAt).Seconds())
-			if progress.RemainingSeconds < 0 {
-				progress.RemainingSeconds = 0
+			observedAt, err := parseTime(fmt.Sprint(extra["codex_usage_updated_at"]))
+			if err == nil && !observedAt.IsZero() {
+				resetAt := observedAt.Add(time.Duration(resetAfterSeconds) * time.Second)
+				progress.ResetsAt = &resetAt
+				progress.RemainingSeconds = max(0, int(resetAt.Sub(now).Seconds()))
 			}
 		}
 	}

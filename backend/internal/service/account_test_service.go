@@ -1719,9 +1719,9 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS failed: %s", err.Error()))
 		}
+		s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
-		s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 		lastCode = resp.StatusCode
 		lastBody = string(body)
 		if resp.StatusCode == http.StatusOK {

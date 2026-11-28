@@ -3,8 +3,14 @@
 package service
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/stretchr/testify/require"
 )
 
 // A manual refresh (force=true) must not be answered from the antigravity usage cache: an
@@ -69,6 +75,36 @@ func TestAntigravityQuotaCacheKeepsSuccessfulObservationThroughTransientFailure(
 			t.Fatalf("expected the successful observation, got %+v", usage)
 		}
 	}
+}
+
+func TestAntigravityForcedUnauthorizedReplacesFreshQuota(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "UNAUTHENTICATED", http.StatusUnauthorized)
+	}))
+	t.Cleanup(upstream.Close)
+	baseURLs := antigravity.BaseURLs
+	t.Cleanup(func() { antigravity.BaseURLs = baseURLs })
+	antigravity.BaseURLs = []string{upstream.URL}
+	account := &Account{
+		ID: 7, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusActive,
+		Credentials: map[string]any{"access_token": "fixture", "project_id": "fixture"},
+	}
+	svc := &AccountUsageService{
+		cache: NewUsageCache(), antigravityQuotaFetcher: NewAntigravityQuotaFetcher(nil, &config.Config{}),
+	}
+	now := time.Now()
+	svc.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+		usageInfo: &UsageInfo{FiveHour: &UsageProgress{Utilization: 12}}, timestamp: now, startedAt: now.Add(-time.Second),
+	})
+
+	forced, err := svc.getUsageForAccount(t.Context(), account, true)
+	require.NoError(t, err)
+	require.True(t, forced.NeedsReauth)
+	ordinary, err := svc.getUsageForAccount(t.Context(), account, false)
+	require.NoError(t, err)
+	require.True(t, ordinary.NeedsReauth)
+	require.Equal(t, errorCodeUnauthenticated, ordinary.ErrorCode)
+	require.Nil(t, ordinary.FiveHour)
 }
 
 func TestCachedAntigravityUsage_ExpiredOrMissing(t *testing.T) {

@@ -389,3 +389,18 @@ func TestBuildCodexUsageProgressFromExtra_ZerosExpiredWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildCodexUsageProgressFromExtra_DoesNotInventLegacyResetAge(t *testing.T) {
+	now := time.Now()
+	extra := map[string]any{
+		"codex_7d_used_percent":        100.0,
+		"codex_7d_reset_after_seconds": 7200,
+		codexPartialUsageObservedAtKey: now.Format(time.RFC3339),
+	}
+	for _, readAt := range []time.Time{now, now.Add(3 * time.Hour)} {
+		usage := buildCodexUsageProgressFromExtra(extra, "7d", readAt)
+		if usage == nil || usage.ResetsAt != nil || usage.RemainingSeconds != 0 || usage.Utilization != 100 {
+			t.Fatalf("legacy window without its observation time must keep its usage and unknown reset, got %#v", usage)
+		}
+	}
+}

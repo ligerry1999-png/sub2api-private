@@ -408,6 +408,36 @@ func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *tes
 	require.Contains(t, repo.updates[account.ID], grokQuotaSnapshotExtraKey)
 }
 
+func TestAccountTestService_GrokTTSObservesQuotaBeforeReadingAudio(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID: 1951, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{
+			"api_key":                             "test-key",
+			credKeyHeaderOverrideEnabled:          true,
+			credKeyHeaderOverrideVariablesEnabled: true,
+			credKeyHeaderOverrides:                map[string]any{"x-end-user": "{{user_id}}"},
+		},
+	}
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusPaymentRequired,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"subscription:free-usage-exhausted"}}`)),
+	}}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1951/test", nil)
+
+	require.Error(t, svc.TestAccountConnection(c, account.ID, "", "hello", AccountTestModeGrokTTS))
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, "grok free usage exhausted", repo.lastTempUnschedReason)
+}
+
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	account := &Account{
