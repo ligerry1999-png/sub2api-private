@@ -240,11 +240,15 @@ func TestAccountUsageService_GetOpenAIUsage_PreservesSnapshotObservationTime(t *
 
 func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	account := &Account{Extra: map[string]any{
-		"codex_usage_updated_at":       now.Add(-time.Hour).Format(time.RFC3339),
-		"codex_7d_used_percent":        42.0,
-		"codex_7d_reset_after_seconds": 7200,
-	}}
+	parentID := int64(10)
+	account := &Account{
+		Platform: PlatformOpenAI, Type: AccountTypeOAuth, ParentAccountID: &parentID,
+		Extra: map[string]any{
+			"codex_usage_updated_at":       now.Add(-time.Hour).Format(time.RFC3339),
+			"codex_7d_used_percent":        42.0,
+			"codex_7d_reset_after_seconds": 7200,
+		},
+	}
 	usage := &UsageInfo{Source: "passive"}
 	applyExtraToUsage(usage, account.Extra, now)
 	updates := map[string]any{
@@ -268,6 +272,12 @@ func TestAccountUsageService_PartialQuotaRefreshKeepsLegacyWindow(t *testing.T) 
 	}
 	if _, present := updates["codex_usage_updated_at"]; present {
 		t.Fatal("a partial refresh must not advance the shared persisted timestamp")
+	}
+	if shouldRefreshOpenAICodexSnapshot(account, usage, now.Add(openAIProbeCacheTTL-time.Second)) {
+		t.Fatal("a recent successful partial probe should defer the next automatic probe")
+	}
+	if !shouldRefreshOpenAICodexSnapshot(account, usage, now.Add(openAIProbeCacheTTL)) {
+		t.Fatal("the partial observation must expire normally")
 	}
 }
 

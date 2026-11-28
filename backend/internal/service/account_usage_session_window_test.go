@@ -52,7 +52,7 @@ func (f *countedClaudeUsageFetcher) FetchUsageWithOptions(context.Context, *Clau
 	return response, nil
 }
 
-func TestAnthropicUsageReadRetriesFailedPassiveWrite(t *testing.T) {
+func TestAnthropicUsageReadCachesSuccessDespiteFailedPassiveWrite(t *testing.T) {
 	repo := &sessionWindowSyncRepo{extraFailures: 1}
 	fetcher := &countedClaudeUsageFetcher{}
 	svc := &AccountUsageService{accountRepo: repo, usageFetcher: fetcher, cache: NewUsageCache()}
@@ -66,6 +66,17 @@ func TestAnthropicUsageReadRetriesFailedPassiveWrite(t *testing.T) {
 	require.Equal(t, float64(53), usage.FiveHour.Utilization)
 	require.Empty(t, repo.extraUpdates)
 
+	usage, err = svc.GetUsageForAccount(t.Context(), account)
+	require.NoError(t, err)
+	require.Equal(t, float64(53), usage.FiveHour.Utilization)
+	require.Equal(t, 1, fetcher.calls)
+	require.Empty(t, repo.extraUpdates)
+
+	cached, ok := svc.cache.apiCache.Load(account.ID)
+	require.True(t, ok)
+	svc.cache.apiCache.Store(account.ID, &apiUsageCache{
+		response: cached.(*apiUsageCache).response, timestamp: time.Now().Add(-apiCacheTTL - time.Second),
+	})
 	_, err = svc.GetUsageForAccount(t.Context(), account)
 	require.NoError(t, err)
 	require.Len(t, repo.extraUpdates, 1)

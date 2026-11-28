@@ -503,12 +503,11 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 				}
 				// 只有上游刚返回的观测可回写被动数据和解除限流。
 				observedAt := time.Now()
-				if s.syncActiveToPassive(ctx, account, s.buildUsageInfo(resp, &observedAt)) {
-					s.cache.apiCache.Store(accountID, &apiUsageCache{
-						response:  resp,
-						timestamp: observedAt,
-					})
-				}
+				s.cache.apiCache.Store(accountID, &apiUsageCache{
+					response:  resp,
+					timestamp: observedAt,
+				})
+				s.syncActiveToPassive(ctx, account, s.buildUsageInfo(resp, &observedAt))
 				return resp, nil
 			})
 			if flightErr != nil {
@@ -757,13 +756,12 @@ func buildPassiveUsageWindow(extra map[string]any, utilKey, resetKey string) *Us
 // 主动查询是“重置卡生效后额度已恢复”最直接的观测点：这里在拿到 API 明确回报的
 // 7d_oi 用量后，顺手撤销窗口耗尽写入的模型级限流。回填被动采样发生在调用方，
 // 因此本函数的 usage.SevenDayFable 一定是上游返回值，不会把旧采样当成恢复依据。
-func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *Account, usage *UsageInfo) bool {
+func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *Account, usage *UsageInfo) {
 	if account == nil {
-		return true
+		return
 	}
 	accountID := account.ID
 	extraUpdates := make(map[string]any, 4)
-	persisted := true
 
 	if usage.FiveHour != nil {
 		extraUpdates["session_window_utilization"] = usage.FiveHour.Utilization / 100
@@ -784,7 +782,6 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	if len(extraUpdates) > 0 {
 		extraUpdates["passive_usage_sampled_at"] = time.Now().UTC().Format(time.RFC3339)
 		if err := s.accountRepo.UpdateExtra(ctx, accountID, extraUpdates); err != nil {
-			persisted = false
 			slog.Warn("sync_active_to_passive_failed", "account_id", accountID, "error", err)
 		}
 	}
@@ -793,7 +790,6 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	// 读这个字段作为窗口结束时间；只塞 Extra 会让 UI 一直拿到上个窗口的过期时间。
 	if usage.FiveHour != nil && usage.FiveHour.ResetsAt != nil {
 		if err := s.accountRepo.UpdateSessionWindowEnd(ctx, accountID, *usage.FiveHour.ResetsAt); err != nil {
-			persisted = false
 			slog.Warn("sync_active_to_passive_session_window_end_failed", "account_id", accountID, "error", err)
 		}
 	}
@@ -801,7 +797,6 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 	if observedFable {
 		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, fable.Utilization/100)
 	}
-	return persisted
 }
 
 func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
@@ -896,15 +891,12 @@ func isOpenAICodexSnapshotStale(account *Account, now time.Time) bool {
 	if account.Extra == nil {
 		return true
 	}
-	raw, ok := account.Extra["codex_usage_updated_at"]
-	if !ok {
-		return true
+	for _, key := range []string{"codex_usage_updated_at", codexPartialUsageObservedAtKey} {
+		if ts, err := parseTime(fmt.Sprint(account.Extra[key])); err == nil && now.Sub(ts) < openAIProbeCacheTTL {
+			return false
+		}
 	}
-	ts, err := parseTime(fmt.Sprint(raw))
-	if err != nil {
-		return true
-	}
-	return now.Sub(ts) >= openAIProbeCacheTTL
+	return true
 }
 
 func (s *AccountUsageService) shouldProbeOpenAICodexSnapshot(accountID int64, now time.Time, force ...bool) bool {
@@ -1056,6 +1048,8 @@ func mergeAccountExtra(account *Account, updates map[string]any) {
 	}
 }
 
+const codexPartialUsageObservedAtKey = "codex_partial_usage_observed_at"
+
 func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, account *Account, usage *UsageInfo, updates map[string]any, now time.Time) {
 	observedAt := now
 	if at, err := parseTime(fmt.Sprint(updates["codex_usage_updated_at"])); err == nil {
@@ -1088,6 +1082,8 @@ func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, accou
 	// observed again. An omitted window must never write its cached reset.
 	if mixedSnapshot {
 		delete(updates, "codex_usage_updated_at")
+		// Track successful probe recency without relabeling the cached window.
+		updates[codexPartialUsageObservedAtKey] = observedAt.Format(time.RFC3339)
 	}
 	mergeAccountExtra(account, updates)
 	applyExtraToUsage(usage, account.Extra, now)
