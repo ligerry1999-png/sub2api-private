@@ -49,7 +49,6 @@ func TestOpenAIResponsesWebSocket_CompositeAlias(t *testing.T) {
 					metadata := `,"metadata":{"user_id":"session-owner","USER_ID":"user label"}`
 					if platform == service.PlatformGrok {
 						upstream = "grok-4.3"
-						metadata = ""
 					}
 					got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
 						firstPayload:  `{"type":"response.create","model":"public-alias","input":"hi"` + metadata + `}`,
@@ -60,7 +59,9 @@ func TestOpenAIResponsesWebSocket_CompositeAlias(t *testing.T) {
 					require.Len(t, got.upstreamPayloads, 2)
 					for i, payload := range got.upstreamPayloads {
 						require.Equal(t, upstream, gjson.GetBytes(payload, "model").String())
-						if platform == service.PlatformOpenAI {
+						if platform == service.PlatformGrok {
+							require.False(t, gjson.GetBytes(payload, "metadata").Exists())
+						} else {
 							require.JSONEq(t, `{"user_id":"session-owner","USER_ID":"user label"}`, gjson.GetBytes(payload, "metadata").Raw)
 						}
 						require.Equal(t, "public-alias", gjson.GetBytes(got.clientEvents[i], "response.model").String())
@@ -71,6 +72,27 @@ func TestOpenAIResponsesWebSocket_CompositeAlias(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestOpenAIResponsesWebSocket_DirectGrokAcceptsDistinctMetadataKeys(t *testing.T) {
+	const metadata = `{"user_id":"session-owner","USER_ID":"user label"}`
+	for _, mode := range []string{service.OpenAIWSIngressModePassthrough, service.OpenAIWSIngressModeDedicated} {
+		t.Run(mode, func(t *testing.T) {
+			group := wsAllowlistGroup(false)
+			group.Platform = service.PlatformGrok
+			got := runOpenAIResponsesWebSocketUsageLogCase(t, openAIResponsesWSUsageLogCase{
+				firstPayload:    `{"type":"response.create","model":"grok-4.3","input":"hi","metadata":` + metadata + `}`,
+				secondPayload:   `{"type":"response.create","input":"again","metadata":` + metadata + `}`,
+				group:           group,
+				accountPlatform: service.PlatformGrok,
+				ingressMode:     mode,
+			})
+			require.Len(t, got.upstreamPayloads, 2)
+			for _, payload := range got.upstreamPayloads {
+				require.False(t, gjson.GetBytes(payload, "metadata").Exists(), "Grok removes unsupported upstream metadata")
+			}
+		})
 	}
 }
 

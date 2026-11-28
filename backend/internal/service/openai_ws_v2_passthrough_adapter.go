@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
@@ -972,7 +973,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		},
 	}
 	scanFields := requestmodel.ConflictingField
-	if account.IsOpenAI() {
+	if domain.UsesOpenAIGateway(account.Platform) {
 		scanFields = requestmodel.ConflictingOpenAIField
 	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{

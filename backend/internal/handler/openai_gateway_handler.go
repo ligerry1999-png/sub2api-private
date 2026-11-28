@@ -2699,7 +2699,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 之后，白名单的拒绝原因保持不变。
 	scanFields := requestmodel.ConflictingField
 	compositeGroup := apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformOpenAI {
+	if apiKey.Group != nil && domain.UsesOpenAIGateway(apiKey.Group.Platform) {
 		scanFields = requestmodel.ConflictingOpenAIField
 	}
 	rejectField := func(field string) {
@@ -2729,7 +2729,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Failed to resolve composite model route")
 			return
 		}
-		if metadataField != "" && (!decision.Matched || decision.TargetPlatform != service.PlatformOpenAI) {
+		if metadataField != "" && (!decision.Matched || !domain.UsesOpenAIGateway(decision.TargetPlatform)) {
 			rejectField(metadataField)
 			return
 		}
@@ -2741,7 +2741,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if decision.Matched {
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			wsRouteModel = decision.UpstreamModel
-			if decision.TargetPlatform == service.PlatformOpenAI {
+			if domain.UsesOpenAIGateway(decision.TargetPlatform) {
 				scanFields = requestmodel.ConflictingOpenAIField
 			}
 		}
