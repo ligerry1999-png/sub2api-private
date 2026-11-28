@@ -1166,7 +1166,6 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	if resp == nil {
 		return
 	}
-	now := time.Now()
 	// Error bodies carry Grok's free-usage, billing, and content-policy
 	// classifications when quota headers are absent. Read only non-success
 	// responses here, then restore the body because the caller still needs it
@@ -1177,14 +1176,26 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
 	}
+	s.recordGrokTestResponse(ctx, account, resp, responseBody, omittedIdentity)
+}
+
+func grokTestHasAccountLimit(status int, body []byte) bool {
+	_, code, _ := grokUpstreamErrorCorpus(status, body)
+	return strings.EqualFold(code, string(GrokFailureFreeUsage)) || isGrokSpendingLimitError(body)
+}
+
+func (s *AccountTestService) recordGrokTestResponse(ctx context.Context, account *Account, resp *http.Response, responseBody []byte, omittedIdentity bool) {
+	if resp.StatusCode < http.StatusBadRequest {
+		responseBody = nil
+	}
 	if omittedIdentity && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
 		// A status alone may be caused by the missing end-user header.
-		// An explicit subscription error still describes the account.
-		_, code, _ := grokUpstreamErrorCorpus(resp.StatusCode, responseBody)
-		if !strings.EqualFold(code, string(GrokFailureFreeUsage)) {
+		// An explicit subscription or spending limit still describes the account.
+		if !grokTestHasAccountLimit(resp.StatusCode, responseBody) {
 			return
 		}
 	}
+	now := time.Now()
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
 	if snapshot != nil && s.accountRepo != nil {
@@ -1708,7 +1719,7 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 	}
 	var lastBody string
 	var lastCode int
-	for _, payload := range payloads {
+	for i, payload := range payloads {
 		payloadBytes, _ := json.Marshal(payload)
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, bytes.NewReader(payloadBytes))
 		if err != nil {
@@ -1719,11 +1730,15 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 		if err != nil {
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS failed: %s", err.Error()))
 		}
-		s.observeGrokTestResponse(ctx, account, resp, omittedIdentity)
 		body, _ := io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		lastCode = resp.StatusCode
-		lastBody = string(body)
+		// A rejected payload shape can still succeed with the next variant.
+		// Persist only the final result or an explicit account-wide limit.
+		if lastCode >= 400 && lastCode < 500 && i+1 < len(payloads) && !grokTestHasAccountLimit(lastCode, body) {
+			continue
+		}
+		s.recordGrokTestResponse(ctx, account, resp, body, omittedIdentity)
 		if resp.StatusCode == http.StatusOK {
 			ct := resp.Header.Get("Content-Type")
 			if ct == "" {
@@ -1742,9 +1757,8 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		}
-		if resp.StatusCode < 400 || resp.StatusCode >= 500 {
-			break
-		}
+		lastBody = string(body)
+		break
 	}
 	return s.sendErrorAndEnd(c, fmt.Sprintf("Grok TTS returned %d: %s", lastCode, lastBody))
 }

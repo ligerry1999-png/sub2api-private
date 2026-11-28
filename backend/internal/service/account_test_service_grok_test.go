@@ -406,9 +406,22 @@ func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *tes
 	require.Contains(t, rec.Body.String(), "stt ok")
 	require.Equal(t, 1, repo.updateCalls)
 	require.Contains(t, repo.updates[account.ID], grokQuotaSnapshotExtraKey)
+
+	upstream.resp = &http.Response{
+		StatusCode: http.StatusForbidden,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"code":"personal-team-blocked:spending-limit","error":"spending limit reached"}`)),
+	}
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1950/test", nil)
+	require.Error(t, svc.TestAccountConnection(c, account.ID, "", "", AccountTestModeGrokSTT))
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
+	require.Equal(t, 1, repo.rateLimitedCalls)
+	require.Equal(t, account.ID, repo.lastRateLimitedID)
 }
 
-func TestAccountTestService_GrokTTSObservesQuotaBeforeReadingAudio(t *testing.T) {
+func TestAccountTestService_GrokTTSRecordsExplicitAccountLimit(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	account := &Account{
 		ID: 1951, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive,
@@ -436,6 +449,34 @@ func TestAccountTestService_GrokTTSObservesQuotaBeforeReadingAudio(t *testing.T)
 	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
 	require.Equal(t, 1, repo.tempUnschedCalls)
 	require.Equal(t, "grok free usage exhausted", repo.lastTempUnschedReason)
+	require.Len(t, upstream.requests, 1)
+}
+
+func TestAccountTestService_GrokTTSKeepsAccountAvailableAfterSuccessfulRetry(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID: 1952, Platform: PlatformGrok, Type: AccountTypeAPIKey, Status: StatusActive,
+		Credentials: map[string]any{"api_key": "test-key"},
+	}
+	repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{
+		accountsByID: map[int64]*Account{account.ID: account},
+	}}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusForbidden, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"message":"Voice not allowed"}`))},
+		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"audio/mpeg"}}, Body: io.NopCloser(strings.NewReader("ID3testaudio"))},
+	}}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1952/test", nil)
+
+	require.NoError(t, svc.TestAccountConnection(c, account.ID, "", "hello", AccountTestModeGrokTTS))
+	require.Len(t, upstream.bodies, 2)
+	require.Equal(t, "Ara", gjson.GetBytes(upstream.bodies[0], "voice_id").String())
+	require.False(t, gjson.GetBytes(upstream.bodies[1], "voice_id").Exists())
+	require.Contains(t, rec.Body.String(), `"type":"audio"`)
+	require.Zero(t, repo.tempUnschedCalls)
+	require.Zero(t, repo.rateLimitedCalls)
 }
 
 func TestAccountTestService_GrokTTSIncludesLanguage(t *testing.T) {
