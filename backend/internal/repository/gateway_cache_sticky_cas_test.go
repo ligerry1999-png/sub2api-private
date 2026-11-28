@@ -21,17 +21,68 @@ func TestGatewayCacheCompareAndDeleteSessionAccountID(t *testing.T) {
 	const groupID, oldAccount, newAccount int64 = 7, 9401, 9499
 	const session = "rebound-session"
 	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, newAccount, time.Minute))
-	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, oldAccount)
+	missing, err := cache.MarkSessionBindingRevision(ctx, groupID, session, oldAccount)
+	require.NoError(t, err)
+	require.Empty(t, missing)
+	oldRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount)
+	require.NoError(t, err)
+	require.NotEmpty(t, oldRevision)
+
+	newRevision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, newAccount)
+	require.NoError(t, err)
+	require.NotEmpty(t, newRevision)
+	require.NotEqual(t, oldRevision, newRevision)
+	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount, oldRevision)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, oldAccount, newRevision)
 	require.NoError(t, err)
 	require.False(t, deleted)
 	account, err := cache.GetSessionAccountID(ctx, groupID, session)
 	require.NoError(t, err)
 	require.Equal(t, newAccount, account)
-	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount)
+	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount, newRevision)
 	require.NoError(t, err)
 	require.True(t, deleted)
 	_, err = cache.GetSessionAccountID(ctx, groupID, session)
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "renewed-session"
+	const ttl = time.Minute
+	require.NoError(t, client.Set(ctx, buildSessionKey(groupID, session), accountID, ttl).Err())
+
+	for name, renew := range map[string]func(*testing.T){
+		"TTL refresh": func(t *testing.T) { require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl)) },
+		"same account write": func(t *testing.T) {
+			require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+		},
+		"same account compare and bind": func(t *testing.T) {
+			bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, accountID, nil, ttl)
+			require.NoError(t, err)
+			require.True(t, bound)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			revision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+			require.NoError(t, err)
+			require.NotEmpty(t, revision)
+			renew(t)
+			deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, accountID, revision)
+			require.NoError(t, err)
+			require.False(t, deleted)
+			boundAccountID, err := cache.GetSessionAccountID(ctx, groupID, session)
+			require.NoError(t, err)
+			require.Equal(t, accountID, boundAccountID)
+		})
+	}
 }
 
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {

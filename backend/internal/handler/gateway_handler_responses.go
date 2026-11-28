@@ -295,6 +295,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
 		}
 		var result *service.ForwardResult
+		var stickyRevision string
 		setActualUpstreamEndpoint(c, "")
 		if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
@@ -305,6 +306,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
+			if reqStream {
+				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(requestCtx, apiKey.GroupID, sessionHash, account.ID)
+			}
 			result, err = h.antigravityGatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
@@ -386,7 +390,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			)
 			// The response is already committed, so the client retries; send that
 			// retry through scheduling again instead of back to this account.
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), apiKey.GroupID, sessionHash, account.ID, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), apiKey.GroupID, sessionHash, account.ID, stickyRevision, err)
 			if result != nil {
 				submitForwardUsage(result)
 			}

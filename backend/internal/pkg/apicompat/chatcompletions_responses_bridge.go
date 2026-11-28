@@ -1743,14 +1743,6 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		if slot, exists := state.toolCallSlotsByIndex[*toolCall.Index]; exists {
 			return slot
 		}
-		if toolCall.Function.Name == "" {
-			slot := *toolCall.Index
-			if prior := state.ToolCalls[slot]; prior != nil && prior.Index == nil &&
-				(toolCall.ID == "" || !state.toolCallHasUpstreamID[slot]) {
-				state.toolCallSlotsByIndex[*toolCall.Index] = slot
-				return slot
-			}
-		}
 	}
 	if toolCall.ID != "" {
 		for slot, call := range state.ToolCalls {
@@ -1758,6 +1750,18 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				if toolCall.Index != nil {
 					state.toolCallSlotsByIndex[*toolCall.Index] = slot
 				}
+				return slot
+			}
+		}
+	}
+	if toolCall.Index != nil && toolCall.Function.Name == "" && state.hasUnindexedToolCall {
+		// An upstream can add the index only on a later fragment. A sparse
+		// index may point at a different local slot, so try the last unindexed
+		// call as well if it has no conflicting identity.
+		for _, slot := range [...]int{*toolCall.Index, state.lastUnindexedToolCall} {
+			if prior := state.ToolCalls[slot]; prior != nil && prior.Index == nil &&
+				(toolCall.ID == "" || !state.toolCallHasUpstreamID[slot]) {
+				state.toolCallSlotsByIndex[*toolCall.Index] = slot
 				return slot
 			}
 		}

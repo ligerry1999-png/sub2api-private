@@ -176,6 +176,23 @@ func TestStream_IndexedContinuationFindsPreviouslyUnindexedToolCall(t *testing.T
 	require.JSONEq(t, `{"key":1}`, output[0].Arguments)
 }
 
+func TestStream_IndexedContinuationAfterSparseIndexedTool(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_a","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"write","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	output := requireChatStreamOutputOrder(t, events)
+	require.Len(t, output, 2)
+	require.Equal(t, "call_a", output[0].CallID)
+	require.JSONEq(t, `{}`, output[0].Arguments)
+	require.Equal(t, "call_b", output[1].CallID)
+	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
+}
+
 func TestStream_UnannouncedCustomToolAllowsFreeFormInput(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	state.CustomTools = map[string]bool{"edit": true}

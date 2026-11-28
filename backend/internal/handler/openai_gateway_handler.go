@@ -1018,9 +1018,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					lastFailoverErr = failoverErr
+					// A local capability skip should not mask an upstream
+					// failure from an account that could serve the request.
+					if lastFailoverErr == nil || failoverErr.Reason != service.OpenAIResponsesToolsUnsupportedReason {
+						lastFailoverErr = failoverErr
+					}
 					if switchCount >= maxAccountSwitches {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
 					switchCount++

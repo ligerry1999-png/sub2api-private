@@ -24,7 +24,8 @@ func (e *antigravityCompatCommittedNoContentError) Error() string { return e.msg
 func (e *antigravityCompatCommittedNoContentError) Unwrap() error { return e.cause }
 
 type gatewayStickySessionDeleteCache interface {
-	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64) (bool, error)
+	MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64) (string, error)
+	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error)
 }
 
 // IsAntigravityCompatCommittedNoContent reports whether err is a compat stream
@@ -34,12 +35,28 @@ func IsAntigravityCompatCommittedNoContent(err error) bool {
 	return errors.As(err, &target)
 }
 
-// ReleaseStickySessionAfterCommittedNoContent removes the session's sticky
-// binding when err is a committed no-content compat stream and the session is
-// still bound to accountID. Only this session is affected: the account is not
-// cooled or excluded for anyone else. Returns true when a binding was removed.
-func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context.Context, groupID *int64, sessionHash string, accountID int64, err error) bool {
-	if sessionHash == "" || accountID <= 0 || s.cache == nil || !IsAntigravityCompatCommittedNoContent(err) {
+// MarkAntigravityCompatStickyBinding returns the revision this stream can later
+// release. Only an existing binding to the selected account is marked.
+func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64) string {
+	if sessionHash == "" || accountID <= 0 {
+		return ""
+	}
+	cache, ok := s.cache.(gatewayStickySessionDeleteCache)
+	if !ok {
+		return ""
+	}
+	revision, err := cache.MarkSessionBindingRevision(ctx, derefGroupID(groupID), sessionHash, accountID)
+	if err != nil {
+		slog.Warn("antigravity_compat_sticky_mark_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
+		return ""
+	}
+	return revision
+}
+
+// ReleaseStickySessionAfterCommittedNoContent removes only the binding marked
+// by this stream. Another stream or a later refresh can keep the same account.
+func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, err error) bool {
+	if sessionHash == "" || accountID <= 0 || revision == "" || !IsAntigravityCompatCommittedNoContent(err) {
 		return false
 	}
 	gid := derefGroupID(groupID)
@@ -47,7 +64,7 @@ func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context
 	if !ok {
 		return false
 	}
-	removed, delErr := cache.CompareAndDeleteSessionAccountID(ctx, gid, sessionHash, accountID)
+	removed, delErr := cache.CompareAndDeleteSessionAccountID(ctx, gid, sessionHash, accountID, revision)
 	if delErr != nil {
 		slog.Warn("antigravity_compat_sticky_release_failed", "group_id", gid, "account_id", accountID, "error", delErr)
 		return false

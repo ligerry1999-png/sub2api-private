@@ -117,6 +117,28 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 	}
 }
 
+func TestResponsesSolToolsKeepUpstreamFailureAfterCapabilitySkip(t *testing.T) {
+	for _, maxSwitches := range []int{1, 10} {
+		t.Run(fmt.Sprintf("switches=%d", maxSwitches), func(t *testing.T) {
+			upstream := newAstraProCapturedUpstream(&http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"temporarily unavailable"}}`)),
+			})
+			h, _ := newSolToolsFailoverHandler(t, solToolsTestAccounts(true, false), upstream)
+			h.maxAccountSwitches = maxSwitches
+			c, rec := newAstraProFailoverContext(t, solToolsTestRequest(false))
+
+			h.Responses(c)
+
+			_, accountIDs, _ := upstream.snapshot()
+			require.Equal(t, []int64{1}, accountIDs)
+			require.GreaterOrEqual(t, rec.Code, 500, rec.Body.String())
+			require.NotEqual(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		})
+	}
+}
+
 func TestResponsesSolPlainTextStillUsesChatAccount(t *testing.T) {
 	upstream := newAstraProCapturedUpstream(&http.Response{
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},

@@ -96,8 +96,20 @@ func TestAntigravityCompatReadFailureAfterKeepaliveIsCommittedNoContent(t *testi
 	require.True(t, IsAntigravityCompatCommittedNoContent(err))
 }
 
-func (c *stubGatewayCache) CompareAndDeleteSessionAccountID(_ context.Context, _ int64, sessionHash string, accountID int64) (bool, error) {
+type compatStickyRevisionCache struct {
+	stubGatewayCache
+	revision string
+}
+
+func (c *compatStickyRevisionCache) MarkSessionBindingRevision(_ context.Context, _ int64, sessionHash string, accountID int64) (string, error) {
 	if c.sessionBindings[sessionHash] != accountID {
+		return "", nil
+	}
+	return c.revision, nil
+}
+
+func (c *compatStickyRevisionCache) CompareAndDeleteSessionAccountID(_ context.Context, _ int64, sessionHash string, accountID int64, revision string) (bool, error) {
+	if c.sessionBindings[sessionHash] != accountID || c.revision != revision {
 		return false, nil
 	}
 	delete(c.sessionBindings, sessionHash)
@@ -108,33 +120,51 @@ func TestReleaseStickySessionAfterCommittedNoContent(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(10)
 	committed := &antigravityCompatCommittedNoContentError{msg: "empty Antigravity compatibility stream after keepalive"}
+	newCache := func(accountID int64) *compatStickyRevisionCache {
+		return &compatStickyRevisionCache{
+			stubGatewayCache: stubGatewayCache{sessionBindings: map[string]int64{"sess": accountID}},
+			revision:         "first-attempt",
+		}
+	}
 
 	t.Run("unbinds the session from the account that failed", func(t *testing.T) {
-		cache := &stubGatewayCache{sessionBindings: map[string]int64{"sess": 5}}
+		cache := newCache(5)
 		svc := &GatewayService{cache: cache}
-		require.True(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, committed))
+		revision := svc.MarkAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5)
+		require.True(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, revision, committed))
 		_, bound := cache.sessionBindings["sess"]
 		require.False(t, bound)
 	})
 
 	t.Run("keeps a binding that already moved to another account", func(t *testing.T) {
-		cache := &stubGatewayCache{sessionBindings: map[string]int64{"sess": 6}}
+		cache := newCache(6)
 		svc := &GatewayService{cache: cache}
-		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, committed))
+		require.Empty(t, svc.MarkAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5))
+		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, cache.revision, committed))
 		require.Equal(t, int64(6), cache.sessionBindings["sess"])
 	})
 
-	t.Run("ignores other errors", func(t *testing.T) {
-		cache := &stubGatewayCache{sessionBindings: map[string]int64{"sess": 5}}
+	t.Run("keeps a newer binding to the same account", func(t *testing.T) {
+		cache := newCache(5)
 		svc := &GatewayService{cache: cache}
-		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, errors.New("stream data interval timeout")))
+		revision := svc.MarkAntigravityCompatStickyBinding(ctx, &groupID, "sess", 5)
+		require.NotEmpty(t, revision)
+		cache.revision = "second-attempt"
+		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, revision, committed))
+		require.Equal(t, int64(5), cache.sessionBindings["sess"])
+	})
+
+	t.Run("ignores other errors", func(t *testing.T) {
+		cache := newCache(5)
+		svc := &GatewayService{cache: cache}
+		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "sess", 5, cache.revision, errors.New("stream data interval timeout")))
 		require.Equal(t, int64(5), cache.sessionBindings["sess"])
 	})
 
 	t.Run("no session hash is a no-op", func(t *testing.T) {
-		cache := &stubGatewayCache{sessionBindings: map[string]int64{"sess": 5}}
+		cache := newCache(5)
 		svc := &GatewayService{cache: cache}
-		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "", 5, committed))
+		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, &groupID, "", 5, cache.revision, committed))
 		require.Equal(t, int64(5), cache.sessionBindings["sess"])
 	})
 }
