@@ -33,7 +33,9 @@ func MemoryLimitBytes() uint64 {
 // checked, for both the v2 unified hierarchy and the v1 memory controller.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	var limit uint64
+	memoryMount := filepath.Join(root, "memory")
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
+		mountRoots := cgroupMountRoots(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"))
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
 			fields := strings.SplitN(strings.TrimSpace(line), ":", 3)
@@ -42,15 +44,48 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 			}
 			switch {
 			case fields[1] == "":
-				limit = minPositive(limit, cgroupPathMemoryLimit(root, fields[2], "memory.max"))
+				limit = minPositive(limit, cgroupPathMemoryLimit(root, cgroupPathAtMount(fields[2], mountRoots[root]), "memory.max"))
 			case slices.Contains(strings.Split(fields[1], ","), "memory"):
-				limit = minPositive(limit, cgroupPathMemoryLimit(filepath.Join(root, "memory"), fields[2], "memory.limit_in_bytes"))
+				limit = minPositive(limit, cgroupPathMemoryLimit(memoryMount, cgroupPathAtMount(fields[2], mountRoots[memoryMount]), "memory.limit_in_bytes"))
 			}
 		}
 	}
 	// Mount roots cover an unreadable /proc/self/cgroup.
 	limit = minPositive(limit, cgroupPathMemoryLimit(root, "/", "memory.max"))
-	return minPositive(limit, cgroupPathMemoryLimit(filepath.Join(root, "memory"), "/", "memory.limit_in_bytes"))
+	return minPositive(limit, cgroupPathMemoryLimit(memoryMount, "/", "memory.limit_in_bytes"))
+}
+
+// Mountinfo gives the hierarchy root exposed at each cgroup mount point.
+func cgroupMountRoots(mountInfoFile string) map[string]string {
+	raw, err := os.ReadFile(mountInfoFile)
+	if err != nil {
+		return nil
+	}
+	unescape := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+	roots := make(map[string]string)
+	for _, line := range strings.Split(string(raw), "\n") {
+		mount, fs, ok := strings.Cut(line, " - ")
+		if !ok || (!strings.HasPrefix(fs, "cgroup ") && !strings.HasPrefix(fs, "cgroup2 ")) {
+			continue
+		}
+		fields := strings.Fields(mount)
+		if len(fields) >= 5 {
+			roots[unescape.Replace(fields[4])] = unescape.Replace(fields[3])
+		}
+	}
+	return roots
+}
+
+func cgroupPathAtMount(cgroupPath, mountRoot string) string {
+	mountRoot = strings.TrimSuffix(mountRoot, "/")
+	if cgroupPath == mountRoot {
+		return "/"
+	}
+	// In a private cgroup namespace the path may already be mount-relative.
+	if suffix, ok := strings.CutPrefix(cgroupPath, mountRoot+"/"); ok {
+		return "/" + suffix
+	}
+	return cgroupPath
 }
 
 // cgroupPathMemoryLimit walks from the cgroup up to the mount root. Levels not

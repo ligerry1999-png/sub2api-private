@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -36,7 +37,9 @@ type stickyWritebackCall struct {
 
 type stickyWritebackCache struct {
 	service.GatewayCache
-	accountID int64
+	accountID        int64
+	primaryGroupID   int64
+	primaryAccountID int64
 	// readErr is returned by the first lookup only, then cleared: the binding
 	// lookup at request start fails while later reads see the key again.
 	readErr  error
@@ -45,7 +48,10 @@ type stickyWritebackCache struct {
 	lookups  []int64
 }
 
-func (s *stickyWritebackCache) GetSessionAccountID(context.Context, int64, string) (int64, error) {
+func (s *stickyWritebackCache) GetSessionAccountID(_ context.Context, groupID int64, _ string) (int64, error) {
+	if s.primaryGroupID > 0 && groupID == s.primaryGroupID {
+		return s.primaryAccountID, nil
+	}
 	s.lookups = append(s.lookups, s.accountID)
 	if s.readErr != nil {
 		err := s.readErr
@@ -70,6 +76,10 @@ func (s *stickyWritebackCache) SetSessionAccountID(ctx context.Context, groupID 
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if s.primaryGroupID > 0 && groupID == s.primaryGroupID {
+		s.primaryAccountID = account
+		return nil
 	}
 	s.accountID = account
 	return nil
@@ -126,6 +136,10 @@ type stickyWritebackUpstream struct {
 	seen      []int64
 }
 
+func (u *stickyWritebackUpstream) Do(req *http.Request, proxyURL string, accountID int64, concurrency int) (*http.Response, error) {
+	return u.DoWithTLS(req, proxyURL, accountID, concurrency, nil)
+}
+
 func (u *stickyWritebackUpstream) DoWithTLS(_ *http.Request, _ string, accountID int64, _ int, _ *tlsfingerprint.Profile) (*http.Response, error) {
 	u.seen = append(u.seen, accountID)
 	build, ok := u.responses[accountID]
@@ -133,6 +147,101 @@ func (u *stickyWritebackUpstream) DoWithTLS(_ *http.Request, _ string, accountID
 		return nil, fmt.Errorf("no upstream response for account %d", accountID)
 	}
 	return build(), nil
+}
+
+type stickyFallbackSchedulerCache struct {
+	fakeSchedulerCache
+}
+
+func (s *stickyFallbackSchedulerCache) GetSnapshot(_ context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
+	var accounts []*service.Account
+	for _, account := range s.accounts {
+		if account.Platform == bucket.Platform {
+			accounts = append(accounts, account)
+		}
+	}
+	return accounts, true, nil
+}
+
+func TestGatewayMessagesStickyWritebackInFallbackGroup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	fallback := &service.Group{
+		ID: 9430, Hydrated: true, Platform: service.PlatformAnthropic, Status: service.StatusActive,
+		RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard,
+		ProfitControlEnabled: true, ProfitMinMargin: 0.5,
+	}
+	primary := &service.Group{
+		ID: 9400, Hydrated: true, Platform: service.PlatformAntigravity, Status: service.StatusActive,
+		RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard, FallbackGroupIDOnInvalidRequest: &fallback.ID,
+	}
+	rate := 0.1
+	first := &service.Account{
+		ID: 9401, Platform: service.PlatformAntigravity, Type: service.AccountTypeOAuth,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1, RateMultiplier: &rate,
+		Credentials:   map[string]any{"access_token": "test-token", "project_id": "test-project"},
+		AccountGroups: []service.AccountGroup{{AccountID: 9401, GroupID: primary.ID}},
+	}
+	second := &service.Account{
+		ID: 9431, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Concurrency: 1, RateMultiplier: &rate,
+		Credentials:   map[string]any{"api_key": "test-key"},
+		Extra:         map[string]any{"anthropic_passthrough": true},
+		AccountGroups: []service.AccountGroup{{AccountID: 9431, GroupID: fallback.ID}},
+	}
+	cache := &stickyWritebackCache{primaryGroupID: primary.ID, primaryAccountID: first.ID}
+	upstream := &stickyWritebackUpstream{responses: map[int64]func() *http.Response{
+		first.ID: func() *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Prompt is too long"}}`)),
+			}
+		},
+		second.ID: func() *http.Response {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: &stickyWritebackBody{
+					Reader: strings.NewReader(`{"id":"msg_fallback","type":"message","role":"assistant","model":"claude-opus-4-6","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`),
+					finish: func() { cache.finished = true },
+				},
+			}
+		},
+	}}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	groups := &fakeGroupRepo{group: fallback}
+	schedulerCache := &stickyFallbackSchedulerCache{fakeSchedulerCache{accounts: []*service.Account{first, second}}}
+	snapshot := service.NewSchedulerSnapshotService(schedulerCache, nil, nil, groups, nil)
+	gateway := service.NewGatewayService(
+		nil, groups, nil, nil, nil, nil, nil, cache, cfg,
+		snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream,
+		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+	h := &GatewayHandler{
+		gatewayService: gateway, billingCacheService: billingCache, cfg: cfg, maxAccountSwitches: 1,
+		antigravityGatewayService: service.NewAntigravityGatewayService(nil, cache, snapshot, &service.AntigravityTokenProvider{}, nil, upstream, nil, nil),
+		concurrencyHelper:         NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatClaude, 0),
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	ctx := context.WithValue(context.Background(), ctxkey.Group, primary)
+	body := `{"model":"claude-opus-4-6","max_tokens":16,"messages":[{"role":"user","content":"sticky fallback"}]}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body)).WithContext(ctx)
+	c.Request.Header.Set("Content-Type", "application/json")
+	key := &service.APIKey{ID: 9402, UserID: 9403, GroupID: &primary.ID, Group: primary, User: &service.User{ID: 9403, Balance: 100}}
+	c.Set(string(middleware.ContextKeyAPIKey), key)
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9403})
+
+	h.Messages(c)
+
+	require.Equal(t, []int64{first.ID, second.ID}, upstream.seen)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, first.ID, cache.primaryAccountID)
+	require.Equal(t, second.ID, cache.accountID)
+	require.Len(t, cache.calls, 1)
+	require.Equal(t, fallback.ID, cache.calls[0].groupID)
 }
 
 func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {

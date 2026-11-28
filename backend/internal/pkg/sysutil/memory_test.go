@@ -34,6 +34,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(8<<30), cgroupMemoryLimit(root, self))
 	})
 
+	t.Run("v2 subtree mount", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		writeFile(t, self, "0::/tenant/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+root+" rw - cgroup2 cgroup rw\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+		writeFile(t, filepath.Join(root, "relay", "memory.max"), "8589934592\n")
+		require.Equal(t, uint64(8<<30), cgroupMemoryLimit(root, self))
+	})
+
 	t.Run("v2 unlimited", func(t *testing.T) {
 		root := t.TempDir()
 		self := filepath.Join(t.TempDir(), "cgroup")

@@ -1044,6 +1044,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						}
 						// 兜底重试按"直接请求兜底分组"处理：清除强制平台，允许按分组平台调度
 						ctx := context.WithValue(c.Request.Context(), ctxkey.ForcePlatform, "")
+						sessionBoundAccountID, _ = h.gatewayService.GetCachedSessionAccountID(ctx, fallbackAPIKey.GroupID, sessionKey)
+						hasBoundSession = sessionBoundAccountID > 0
+						if hasBoundSession {
+							ctx = service.WithPrefetchedStickySession(ctx, sessionBoundAccountID, fallbackGroup.ID, h.metadataBridgeEnabled())
+						}
 						c.Request = c.Request.WithContext(ctx)
 						currentAPIKey = fallbackAPIKey
 						currentSubscription = nil
