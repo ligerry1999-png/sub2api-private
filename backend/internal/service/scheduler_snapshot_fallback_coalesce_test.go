@@ -59,6 +59,25 @@ func TestSchedulerFallbackReloadsAnInvalidatedPublication(t *testing.T) {
 	require.EqualValues(t, 2, cache.publish.Load())
 }
 
+func TestSchedulerFallbackFencedRetryWaitsForRateBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &fallbackCoalesceCache{firstPublishError: ErrSchedulerBucketWriteFenced}
+		repo := &fallbackCoalesceRepo{release: make(chan struct{}), accounts: []Account{
+			{ID: 71, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true},
+		}}
+		close(repo.release)
+		svc := newFallbackCoalesceService(cache, repo)
+		svc.fallbackLimit = newFallbackLimiter(1)
+		start := time.Now()
+		accounts, _, err := svc.ListSchedulableAccounts(t.Context(), nil, PlatformOpenAI, false)
+		require.NoError(t, err)
+		require.Len(t, accounts, 1)
+		require.Equal(t, time.Second, time.Since(start))
+		require.EqualValues(t, 2, repo.calls.Load())
+		require.EqualValues(t, 2, cache.publish.Load())
+	})
+}
+
 // fallbackCoalesceRepo 的配置池查询停在 release 关闭之前，并统计调用次数。
 type fallbackCoalesceRepo struct {
 	AccountRepository

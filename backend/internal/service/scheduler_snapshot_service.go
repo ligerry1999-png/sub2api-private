@@ -238,7 +238,7 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		}
 	}
 
-	accounts, err := s.loadFallbackAccounts(ctx, bucket, useMixed)
+	accounts, err := s.loadFallbackAccounts(ctx, bucket, useMixed, false)
 	if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 		// The shared result was invalidated after its DB read. Retry once
 		// against the current generation instead of returning its accounts.
@@ -251,7 +251,7 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 				return cached, useMixed, nil
 			}
 		}
-		accounts, err = s.loadFallbackAccounts(ctx, bucket, useMixed)
+		accounts, err = s.loadFallbackAccounts(ctx, bucket, useMixed, true)
 	}
 	if err != nil {
 		return nil, useMixed, err
@@ -280,7 +280,7 @@ func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, buc
 // loadFallbackAccounts 回源数据库读取 bucket 的账号，取得发布令牌时尽力回写快照。
 // 同一 bucket 的并发回源合并为一次：合并回源与回写不随单个调用方取消，各调用方按自身 ctx 等待结果，
 // 并各自得到一份只含当前可调度账号的独占切片；账号的 map、切片底层数组与指针指向的值在调用方之间共享，不得原地修改。
-func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
+func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, bucket SchedulerBucket, useMixed, retryFencedRead bool) ([]Account, error) {
 	loadCtx := context.WithoutCancel(ctx)
 	results := s.fallbackLoads.DoChan(bucket.String(), func() (result any, err error) {
 		defer func() {
@@ -289,7 +289,7 @@ func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, buc
 				result, err = nil, fmt.Errorf("scheduler db fallback panicked: %v", recovered)
 			}
 		}()
-		return s.loadAndPublishFallback(loadCtx, bucket, useMixed)
+		return s.loadAndPublishFallback(loadCtx, bucket, useMixed, retryFencedRead)
 	})
 	select {
 	case result := <-results:
@@ -317,7 +317,7 @@ func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, buc
 
 // loadAndPublishFallback 先取发布令牌再读数据库：令牌之后发生的 Retire 会拦下这次回写。
 // 缓存取令牌单独计时，Redis 响应慢时数据库仍保留完整的回源时限。
-func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
+func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, bucket SchedulerBucket, useMixed, retryFencedRead bool) ([]Account, error) {
 	var writeToken SchedulerBucketWriteToken
 	canPublish := false
 	if s.cache != nil {
@@ -338,7 +338,20 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 
 	ctx, cancel := s.withSharedFallbackTimeout(ctx)
 	defer cancel()
-	if err := s.guardFallback(ctx); err != nil {
+	admissionErr := s.guardFallback(ctx)
+	if retryFencedRead && errors.Is(admissionErr, ErrSchedulerFallbackLimited) {
+		// A rejected publication may have consumed this window's last DB
+		// read. Wait for the next window once while preserving the QPS limit.
+		timer := time.NewTimer(s.fallbackLimit.nextWindowDelay())
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			admissionErr = s.guardFallback(ctx)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if err := admissionErr; err != nil {
 		return nil, err
 	}
 
@@ -1829,4 +1842,13 @@ func (l *fallbackLimiter) Allow() bool {
 	}
 	l.count++
 	return true
+}
+
+func (l *fallbackLimiter) nextWindowDelay() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.count < l.maxQPS {
+		return 0
+	}
+	return time.Until(l.window.Add(time.Second))
 }
