@@ -1506,6 +1506,20 @@ func (s *AccountRepoSuite) TestUpdateExtra_ProtectsCurrentPassiveWeeklyUsage() {
 	s.Require().Equal(0.75, got.Extra["passive_usage_7d_utilization"])
 	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
 
+	// A reset-only response may arrive after a later window was measured.
+	// Its request snapshot might already have that old reset, so the update
+	// can arrive with or without an explicit utilization clearing.
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"passive_usage_7d_reset": reset - 3600, "passive_usage_7d_utilization": nil,
+		"passive_usage_7d_oi_reset": reset - 7200,
+	}))
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(float64(reset), got.Extra["passive_usage_7d_reset"])
+	s.Require().Equal(float64(reset), got.Extra["passive_usage_7d_oi_reset"])
+	s.Require().Equal(0.75, got.Extra["passive_usage_7d_utilization"])
+	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
+
 	// Another request's stale five-hour rollover cannot clear either
 	// unexpired weekly observation or the still-current sample timestamp.
 	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{

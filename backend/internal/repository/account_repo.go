@@ -2994,23 +2994,28 @@ func (r *accountRepository) UpdateExtra(ctx context.Context, id int64, updates m
 // A reset-only sample or a 5h rollover comes from a request's account
 // snapshot. Compare against the current row before discarding weekly data.
 func preserveMeasuredPassiveWeeklyUsage(extraExpression string, updates map[string]any) string {
+	const numericReset = " ~ '^[0-9]{1,16}([.][0-9]{1,12})?$'"
 	for _, window := range []string{"7d", "7d_oi"} {
 		resetKey := "passive_usage_" + window + "_reset"
 		utilizationKey := "passive_usage_" + window + "_utilization"
 		reset, hasReset := updates[resetKey]
-		utilization, clearsUtilization := updates[utilizationKey]
-		if !hasReset || !clearsUtilization || utilization != nil {
+		utilization, hasUtilization := updates[utilizationKey]
+		if !hasReset || utilization != nil || (reset == nil && !hasUtilization) {
 			continue
 		}
 		persistedReset := "(extra ->> '" + resetKey + "')"
-		preserved := "'" + utilizationKey + "', extra -> '" + utilizationKey + "'"
-		condition := persistedReset + " = ($1::jsonb ->> '" + resetKey + "')"
+		proposedReset := "($1::jsonb ->> '" + resetKey + "')"
+		preserved := "'" + utilizationKey + "', extra -> '" + utilizationKey + "', '" + resetKey + "', extra -> '" + resetKey + "'"
+		// A reset-only response cannot replace an equal or later observation.
+		// The timestamps are Unix seconds and older rows can store them as strings.
+		condition := "CASE WHEN " + persistedReset + numericReset + " AND " + proposedReset + numericReset +
+			" THEN " + persistedReset + "::numeric >= " + proposedReset + "::numeric ELSE " +
+			persistedReset + " = " + proposedReset + " END"
 		if reset == nil {
 			// Do not let a stale 5h rollover clear a weekly reset written
 			// by another request after the current service snapshot.
-			condition = "CASE WHEN " + persistedReset + " ~ '^[0-9]{1,16}([.][0-9]{1,12})?$' THEN " +
+			condition = "CASE WHEN " + persistedReset + numericReset + " THEN " +
 				persistedReset + "::numeric > EXTRACT(EPOCH FROM NOW()) ELSE false END"
-			preserved += ", '" + resetKey + "', extra -> '" + resetKey + "'"
 			if sampledAt, included := updates["passive_usage_sampled_at"]; included && sampledAt == nil {
 				preserved += ", 'passive_usage_sampled_at', extra -> 'passive_usage_sampled_at'"
 			}
