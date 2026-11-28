@@ -265,6 +265,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 				if payload == "" || payload == "[DONE]" {
 					cw.Fprintf("%s\n", line)
+					needsEventSeparator = true
 					continue
 				}
 

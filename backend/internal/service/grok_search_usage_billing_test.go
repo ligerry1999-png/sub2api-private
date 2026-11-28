@@ -78,17 +78,27 @@ func TestGrokSearchCountFromUsageSSEBody(t *testing.T) {
 	}
 }
 
-func TestGrokSearchCountWithTerminalUsage(t *testing.T) {
+func TestGrokSearchCountFromTerminalUsage(t *testing.T) {
 	usage := `"usage":` + grokUsageJSON(`{"x_search_calls":4}`)
 	for _, eventType := range []string{"response.completed", "response.incomplete", "response.done"} {
 		data := []byte(fmt.Sprintf(`{"type":%q,"response":{"output":[],%s}}`, eventType, usage))
-		require.Equal(t, 4, grokSearchCountWithTerminalUsage(1, data), eventType)
+		n, ok := grokSearchCountFromTerminalUsage(data)
+		require.True(t, ok, eventType)
+		require.Equal(t, 4, n, eventType)
 	}
 	for _, eventType := range []string{"response.created", "response.in_progress", "response.output_item.done"} {
 		data := []byte(fmt.Sprintf(`{"type":%q,"response":{%s}}`, eventType, usage))
-		require.Equal(t, 1, grokSearchCountWithTerminalUsage(1, data), eventType)
+		_, ok := grokSearchCountFromTerminalUsage(data)
+		require.False(t, ok, eventType)
 	}
-	require.Equal(t, 1, grokSearchCountWithTerminalUsage(1, []byte(`{"type":"response.completed","response":{"usage":{"input_tokens":1}}}`)))
+	_, ok := grokSearchCountFromTerminalUsage([]byte(`{"type":"response.completed","response":{"usage":{"input_tokens":1}}}`))
+	require.False(t, ok)
+}
+
+func TestGrokSearchCountKeepsTerminalUsageAcrossDoneFrames(t *testing.T) {
+	sse := "data: " + `{"type":"response.completed","response":{"usage":` + grokUsageJSON(`{"x_search_calls":1}`) + "}}\n\n" +
+		"data: " + `{"type":"response.done","response":{"output":[` + grokXSearchItemJSON + "]}}\n\n"
+	require.Equal(t, 1, countGrokNativeSearchCallsFromSSEBody(sse))
 }
 
 func withGrokUsage(sse, details string) string {

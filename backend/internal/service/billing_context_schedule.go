@@ -305,7 +305,8 @@ func probeContextTier(seg contextSegment, resolved *ResolvedPricing, probe func(
 		return tier, err
 	}
 	explicit := explicitContextPricingFields(resolved, c)
-	if explicit.cacheWrite12h || (resolved.BasePricing != nil && resolved.BasePricing.CacheCreation12hPricePerToken != nil) {
+	hasCacheWrite12h := explicit.cacheWrite12h || (resolved.BasePricing != nil && resolved.BasePricing.CacheCreation12hPricePerToken != nil)
+	if hasCacheWrite12h {
 		tier.CacheWrite12h, err = probeComponentPrice(func(n int) UsageTokens { return UsageTokens{CacheCreationTokens: n, CacheCreation12hTokens: n} }, c, delta, probe)
 		if err != nil {
 			return tier, err
@@ -315,7 +316,7 @@ func probeContextTier(seg contextSegment, resolved *ResolvedPricing, probe func(
 	tier.Output = contextPricePtr(tier.Output, explicit.output)
 	tier.CacheWrite = contextPricePtr(tier.CacheWrite, explicit.cacheWrite)
 	tier.CacheWrite1h = contextPricePtr(tier.CacheWrite1h, explicit.cacheWrite1h)
-	tier.CacheWrite12h = contextPricePtr(tier.CacheWrite12h, explicit.cacheWrite12h)
+	tier.CacheWrite12h = contextPricePtr(tier.CacheWrite12h, hasCacheWrite12h)
 	tier.CacheRead = contextPricePtr(tier.CacheRead, explicit.cacheRead)
 	return tier, nil
 }

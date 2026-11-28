@@ -1145,16 +1145,26 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		}
 	}
 
-	// 校验并规范化请求头覆写配置（批量路径为 JSONB 顶层 key 合并，直接校验增量即可）
+	// Normalize the patch, then check the effective credentials of each target.
 	if err := NormalizeHeaderOverrideCredentials(input.Credentials); err != nil {
 		return nil, err
 	}
-	for _, account := range cachedTargets {
-		if account == nil {
-			continue
-		}
-		if err := ValidateHeaderOverrideVariableUsage(account.Type, input.Credentials); err != nil {
-			return nil, err
+	_, patchesHeaderOverrides := input.Credentials[credKeyHeaderOverrides]
+	_, patchesHeaderVariables := input.Credentials[credKeyHeaderOverrideVariablesEnabled]
+	if patchesHeaderOverrides || patchesHeaderVariables {
+		for _, account := range cachedTargets {
+			if account == nil {
+				continue
+			}
+			credentials := make(map[string]any, len(account.Credentials)+len(input.Credentials))
+			maps.Copy(credentials, account.Credentials)
+			maps.Copy(credentials, input.Credentials)
+			if err := NormalizeHeaderOverrideCredentials(credentials); err != nil {
+				return nil, err
+			}
+			if err := ValidateHeaderOverrideVariableUsage(account.Type, credentials); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := NormalizeProtocolRulesCredentials(input.Credentials); err != nil {

@@ -753,7 +753,7 @@ func sseEventNeedsJSONParse(eventName string, data []byte, useNoopDeltaKeepalive
 	}
 	if bytes.Contains(data, sseJSONEscapeBytes) {
 		view := openAIWSPayloadStringView(data)
-		return gjson.Get(view, "usage").Exists() || gjson.Get(view, "message.usage").Exists()
+		return needModelReplace || gjson.Get(view, "usage").Exists() || gjson.Get(view, "message.usage").Exists()
 	}
 	return false
 }
@@ -961,7 +961,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if bytes.Contains(dataLineBytes, sseModelFieldBytes) {
 				observer.ObserveAnthropic(dataLineBytes)
 			}
-			if strings.EqualFold(eventName, "message_stop") || bytes.Contains(dataLineBytes, sseMessageStopValueBytes) {
+			if strings.EqualFold(eventName, "message_stop") || bytes.Contains(dataLineBytes, sseMessageStopValueBytes) || bytes.Contains(dataLineBytes, sseJSONEscapeBytes) {
 				if anthropicStreamEventIsTerminal(eventName, dataLine) {
 					sawTerminalEvent = true
 				}
@@ -1256,6 +1256,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						writeRestoredBlock(block)
 					}
 				} else {
+					if sawTerminalEvent {
+						for _, tail := range toolNameRestorer.flush() {
+							writeRestoredParts("event: content_block_delta\ndata: ", tail)
+						}
+					}
 					for _, block := range outputBlocks {
 						dataAt := strings.Index(block, "data:")
 						if dataAt < 0 {
@@ -1493,7 +1498,7 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		usage.cacheCreationInputTokensPresent = true
 		usage.cacheCreationInputTokensFromDetails = false
 	}
-	if patch.hasCacheReadInput && (patch.cacheReadInputTokens > 0 || usage.CacheReadInputTokens <= 0 || patch.promptCacheHitZero) {
+	if patch.hasCacheReadInput && (patch.cacheReadInputTokens > 0 || usage.CacheReadInputTokens <= 0 || patch.promptCacheHitZero || patch.promptTokens > 0) {
 		usage.CacheReadInputTokens = patch.cacheReadInputTokens
 	}
 	if patch.hasOutputTokens {

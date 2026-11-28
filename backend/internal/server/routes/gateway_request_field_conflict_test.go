@@ -235,4 +235,9 @@ func TestGatewayRoutesMultipartJSONPreambleDoesNotBypassChecks(t *testing.T) {
 	repeated := send(allowlistGroup(service.PlatformOpenAI, false), "{}\r\n"+part("model", "gpt-image-2")+part("n", "8")+part("n", "1")+"--B--\r\n")
 	require.Equal(t, http.StatusBadRequest, repeated.Code, repeated.Body.String())
 	require.Contains(t, repeated.Body.String(), `\"n\"`)
+
+	// The stub route reaches the image handler, which has no auth subject.
+	accepted := send(allowlistGroup(service.PlatformOpenAI, false), "{ }\r\n"+part("model", "gpt-image-2")+part("prompt", "cat")+"--B--\r\n")
+	require.Equal(t, http.StatusInternalServerError, accepted.Code, accepted.Body.String())
+	require.Contains(t, accepted.Body.String(), "User context not found")
 }

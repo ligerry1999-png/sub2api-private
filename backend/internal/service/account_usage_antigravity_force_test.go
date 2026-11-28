@@ -16,14 +16,32 @@ func TestCachedAntigravityUsage_ForceSkipsFreshCache(t *testing.T) {
 	s.cache.antigravityCache.Store(int64(6), &antigravityUsageCache{usageInfo: stored, timestamp: time.Now()})
 
 	usage, ok := s.cachedAntigravityUsage(6, false)
-	if !ok || usage != stored {
+	if !ok || usage == nil {
 		t.Fatalf("fresh cache should answer a normal query, got ok=%v", ok)
 	}
 	if usage.FiveHour.RemainingSeconds <= 0 {
 		t.Fatalf("remaining seconds should be recalculated, got %d", usage.FiveHour.RemainingSeconds)
 	}
+	if stored.FiveHour.RemainingSeconds != 0 {
+		t.Fatal("recalculating a response must leave the cached observation untouched")
+	}
 	if usage, ok := s.cachedAntigravityUsage(6, true); ok || usage != nil {
 		t.Fatalf("a forced query must skip the cache")
+	}
+}
+
+func TestAntigravityQuotaCacheKeepsLatestStartedObservation(t *testing.T) {
+	s := &AccountUsageService{cache: NewUsageCache()}
+	now := time.Now()
+	s.cache.storeAntigravityUsage(7, &antigravityUsageCache{
+		usageInfo: &UsageInfo{Source: "newer"}, timestamp: now, startedAt: now.Add(-time.Second),
+	})
+	s.cache.storeAntigravityUsage(7, &antigravityUsageCache{
+		usageInfo: &UsageInfo{Error: "older request failed"}, timestamp: now, startedAt: now.Add(-time.Minute),
+	})
+	usage, ok := s.cachedAntigravityUsage(7, false)
+	if !ok || usage.Source != "newer" || usage.Error != "" {
+		t.Fatalf("expected the latest observation, got %+v", usage)
 	}
 }
 

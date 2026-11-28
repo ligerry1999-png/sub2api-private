@@ -71,6 +71,7 @@ func TestAnthropicPromptTotalCacheReadPresence(t *testing.T) {
 		read  int
 	}{
 		{"canonical zero", `{"cache_read_input_tokens":0}`, 20},
+		{"full snapshot with explicit zero", `{"prompt_tokens":100,"cache_read_input_tokens":0}`, 0},
 		{"cached zero", `{"cached_tokens":0}`, 20},
 		{"details zero", `{"prompt_tokens_details":{"cached_tokens":0}}`, 20},
 		{"hit zero", `{"prompt_cache_hit_tokens":0}`, 20},
@@ -112,6 +113,14 @@ func TestAnthropicPromptTotalCacheReadPresence(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAnthropicPassthroughKeepsTopLevelCacheCreation(t *testing.T) {
+	usage := &ClaudeUsage{}
+	parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{"input_tokens":100}},"usage":{"cache_creation":{"ephemeral_1h_input_tokens":15}}}`, usage)
+	require.Equal(t, 100, usage.InputTokens)
+	require.Equal(t, 15, usage.CacheCreationInputTokens)
+	require.Equal(t, 15, usage.CacheCreation1hTokens)
 }
 
 func TestAnthropicPromptTotalCacheReadZeroForwardBoundary(t *testing.T) {

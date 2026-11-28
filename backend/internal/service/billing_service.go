@@ -545,9 +545,9 @@ func (s *BillingService) initFallbackPricing() {
 	// From 2026-12-01 the published $2/$10/$0.10 per MTok rates double
 	// to $4/$20/$0.20. Only implicit caching is supported (no storage fee).
 	s.fallbackPrices["gemini-4-carbon"] = &ModelPricing{
-		InputPricePerToken:             2e-6,
-		OutputPricePerToken:            10e-6,
-		CacheReadPricePerToken:         0.1e-6,
+		InputPricePerToken:             geminiCarbonIntroInputRate,
+		OutputPricePerToken:            geminiCarbonIntroOutputRate,
+		CacheReadPricePerToken:         geminiCarbonIntroCacheReadRate,
 		InputPricePerTokenPriority:     3.6e-6,
 		OutputPricePerTokenPriority:    18e-6,
 		CacheReadPricePerTokenPriority: 0.18e-6,
@@ -1372,30 +1372,14 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["minimax-m2"]
 	}
 
-	// 硅基流动 Qwen3-Embedding 系列（纯文本向量化）。
-	// most-specific-first：8b → 4b → 0.6b。仅白名单这三个已知档位，未知档位
-	//（如 qwen3-embedding-2b）不回退，符合本表「未知型号不猜测计价」的语义。
-	if strings.Contains(modelLower, "qwen3-embedding-8b") {
-		return s.fallbackPrices["qwen3-embedding-8b"]
-	}
-	if strings.Contains(modelLower, "qwen3-embedding-4b") {
-		return s.fallbackPrices["qwen3-embedding-4b"]
-	}
-	if strings.Contains(modelLower, "qwen3-embedding-0.6b") || strings.Contains(modelLower, "qwen3-embedding-0-6b") {
+	// Qwen3 embedding and reranker prices apply only to these exact model
+	// names, including provider-prefixed names and the 0.6B spelling alias.
+	switch name := lastSegment(strings.TrimSpace(modelLower)); name {
+	case "qwen3-embedding-8b", "qwen3-embedding-4b", "qwen3-reranker-8b", "qwen3-reranker-4b":
+		return s.fallbackPrices[name]
+	case "qwen3-embedding-0.6b", "qwen3-embedding-0-6b":
 		return s.fallbackPrices["qwen3-embedding-0.6b"]
-	}
-
-	// 硅基流动 Qwen3-Reranker 系列（文本重排序）。
-	// most-specific-first：8b → 4b → 0.6b。仅白名单这三个已知档位，未知档位
-	//（如 qwen3-reranker-2b）不回退；qwen3-vl-reranker-8b 不含 qwen3-reranker-8b
-	// 子串，不会被误命中。
-	if strings.Contains(modelLower, "qwen3-reranker-8b") {
-		return s.fallbackPrices["qwen3-reranker-8b"]
-	}
-	if strings.Contains(modelLower, "qwen3-reranker-4b") {
-		return s.fallbackPrices["qwen3-reranker-4b"]
-	}
-	if strings.Contains(modelLower, "qwen3-reranker-0.6b") || strings.Contains(modelLower, "qwen3-reranker-0-6b") {
+	case "qwen3-reranker-0.6b", "qwen3-reranker-0-6b":
 		return s.fallbackPrices["qwen3-reranker-0.6b"]
 	}
 
@@ -1584,7 +1568,7 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+				CacheCreationPriceExplicit:         (isOpenAIGPT6AstraModel(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
 				CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
@@ -1621,37 +1605,52 @@ func (s *BillingService) getModelPricingAt(model string, pricingAt time.Time) (*
 	return nil, fmt.Errorf("%w for model: %s", ErrModelPricingUnavailable, model)
 }
 
+const (
+	geminiCarbonIntroInputRate     = 2e-6
+	geminiCarbonIntroOutputRate    = 10e-6
+	geminiCarbonIntroCacheReadRate = 0.1e-6
+)
+
+func isGeminiCarbonPricingModel(model string) bool {
+	return normalizeGeminiThinkingTierAlias(lastSegment(strings.ToLower(strings.TrimSpace(model)))) == "gemini-4-carbon"
+}
+
+func geminiCarbonPromoExpired(at time.Time) bool {
+	return !at.Before(time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC))
+}
+
+func geminiCarbonRateAfterPromo(rate, intro float64, overridden bool) float64 {
+	if !overridden && rate == intro {
+		return rate * 2
+	}
+	return rate
+}
+
 // geminiCarbonPricingAt expires the introductory catalog rates at midnight
 // Pacific on December 1. A newer catalog or explicit override remains authoritative.
 func (s *BillingService) geminiCarbonPricingAt(model string, pricing *ModelPricing, at time.Time) *ModelPricing {
-	if normalizeGeminiThinkingTierAlias(lastSegment(strings.TrimSpace(model))) != "gemini-4-carbon" {
+	if !isGeminiCarbonPricingModel(model) {
 		return pricing
 	}
 	if at.IsZero() {
 		at = timezone.Now()
 	}
 	intro := s.fallbackPrices["gemini-4-carbon"]
-	if intro == nil || at.Before(time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC)) {
+	if intro == nil || !geminiCarbonPromoExpired(at) {
 		return pricing
 	}
 	updated := *pricing
-	if !pricing.priceOverrides.input && pricing.InputPricePerToken == intro.InputPricePerToken {
-		updated.InputPricePerToken *= 2
-		if pricing.InputPricePerTokenPriority == intro.InputPricePerTokenPriority {
-			updated.InputPricePerTokenPriority *= 2
-		}
+	updated.InputPricePerToken = geminiCarbonRateAfterPromo(pricing.InputPricePerToken, intro.InputPricePerToken, pricing.priceOverrides.input)
+	if updated.InputPricePerToken != pricing.InputPricePerToken {
+		updated.InputPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.InputPricePerTokenPriority, intro.InputPricePerTokenPriority, false)
 	}
-	if !pricing.priceOverrides.output && pricing.OutputPricePerToken == intro.OutputPricePerToken {
-		updated.OutputPricePerToken *= 2
-		if pricing.OutputPricePerTokenPriority == intro.OutputPricePerTokenPriority {
-			updated.OutputPricePerTokenPriority *= 2
-		}
+	updated.OutputPricePerToken = geminiCarbonRateAfterPromo(pricing.OutputPricePerToken, intro.OutputPricePerToken, pricing.priceOverrides.output)
+	if updated.OutputPricePerToken != pricing.OutputPricePerToken {
+		updated.OutputPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.OutputPricePerTokenPriority, intro.OutputPricePerTokenPriority, false)
 	}
-	if !pricing.priceOverrides.cacheRead && pricing.CacheReadPricePerToken == intro.CacheReadPricePerToken {
-		updated.CacheReadPricePerToken *= 2
-		if pricing.CacheReadPricePerTokenPriority == intro.CacheReadPricePerTokenPriority {
-			updated.CacheReadPricePerTokenPriority *= 2
-		}
+	updated.CacheReadPricePerToken = geminiCarbonRateAfterPromo(pricing.CacheReadPricePerToken, intro.CacheReadPricePerToken, pricing.priceOverrides.cacheRead)
+	if updated.CacheReadPricePerToken != pricing.CacheReadPricePerToken {
+		updated.CacheReadPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.CacheReadPricePerTokenPriority, intro.CacheReadPricePerTokenPriority, false)
 	}
 	return &updated
 }
@@ -1781,6 +1780,18 @@ func (s *BillingService) CalculateCostUnified(input CostInput) (*CostBreakdown, 
 			Group:     input.Group,
 			PricingAt: input.PricingAt,
 		})
+	} else if resolved.Mode == BillingModeToken && isGeminiCarbonPricingModel(input.Model) &&
+		!input.PricingAt.IsZero() && !resolved.catalogPricingAt.IsZero() &&
+		geminiCarbonPromoExpired(input.PricingAt) != geminiCarbonPromoExpired(resolved.catalogPricingAt) {
+		// A pre-resolved quote can span the cutoff. Refresh the catalog portion at
+		// the request's billing time and retain the original group/channel choice.
+		updated := *resolved
+		updated.BasePricing, _ = input.Resolver.resolveBasePricing(input.Model, input.PricingAt)
+		updated.SupportsCacheBreakdown = updated.BasePricing != nil && updated.BasePricing.SupportsCacheBreakdown
+		if updated.channelPricing != nil {
+			input.Resolver.applyTokenOverrides(updated.channelPricing, &updated)
+		}
+		resolved = &updated
 	}
 
 	// 保存时强制 > 0；若仍有负数泄漏（缓存/迁移残留），按 0 处理避免按 1x 误扣。

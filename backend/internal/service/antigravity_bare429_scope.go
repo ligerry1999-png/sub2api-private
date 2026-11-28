@@ -24,8 +24,15 @@ func isBareAntigravity429(statusCode int, body []byte) bool {
 		return false
 	}
 	details := gjson.GetBytes(body, "error.details")
-	if details.Exists() && details.Type != gjson.Null && (!details.IsArray() || len(details.Array()) > 0) {
-		return false
+	if details.Exists() && details.Type != gjson.Null {
+		if !details.IsArray() {
+			return false
+		}
+		for _, detail := range details.Array() {
+			if detail.Get("@type").String() != "type.googleapis.com/google.rpc.RequestInfo" {
+				return false
+			}
+		}
 	}
 	return ParseGeminiRateLimitResetTime(body) == nil
 }

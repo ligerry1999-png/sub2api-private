@@ -14,7 +14,7 @@ import (
 )
 
 func TestIsBareAntigravity429WithoutDetailEntries(t *testing.T) {
-	for _, details := range []string{"[]", "null"} {
+	for _, details := range []string{"[]", "null", `[{"@type":"type.googleapis.com/google.rpc.RequestInfo","requestId":"test-request"}]`} {
 		body := []byte(`{"error":{"message":"Resource exhausted","details":` + details + `}}`)
 		require.True(t, isBareAntigravity429(http.StatusTooManyRequests, body))
 	}

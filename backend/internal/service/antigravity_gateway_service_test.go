@@ -1411,6 +1411,7 @@ func TestHandleGeminiStreamingResponse_EventSeparatorIsExactlyOneBlankLine(t *te
 		// 上游原样：每个 data 行后跟一个空分隔行（第二个事件用 CRLF，覆盖两种换行）
 		fmt.Fprintf(pw, "data: %s\n\n", first)
 		fmt.Fprintf(pw, "data: %s\r\n\r\n", second)
+		fmt.Fprint(pw, "data: [DONE]\n\n")
 	}()
 
 	result, err := svc.handleGeminiStreamingResponse(c, resp, time.Now())
@@ -1420,7 +1421,7 @@ func TestHandleGeminiStreamingResponse_EventSeparatorIsExactlyOneBlankLine(t *te
 	require.NotNil(t, result)
 
 	body := rec.Body.String()
-	require.Equal(t, "data: "+first+"\n\ndata: "+second+"\n\n", body)
+	require.Equal(t, "data: "+first+"\n\ndata: "+second+"\n\ndata: [DONE]\n\n", body)
 	require.NotContains(t, body, "\n\n\n", "events must be separated by exactly one blank line")
 
 	// 模拟 google-genai 的切帧方式：按 "\n\n" 切，每个非空 token 都必须以 "data" 为前缀

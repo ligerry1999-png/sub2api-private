@@ -121,6 +121,7 @@ type windowStatsCacheKey struct {
 type antigravityUsageCache struct {
 	usageInfo *UsageInfo
 	timestamp time.Time
+	startedAt time.Time
 }
 
 const (
@@ -768,11 +769,11 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 			extraUpdates["passive_usage_7d_reset"] = usage.SevenDay.ResetsAt.Unix()
 		}
 	}
-	if usage.SevenDayFable != nil {
-		extraUpdates["passive_usage_7d_oi_utilization"] = usage.SevenDayFable.Utilization / 100
-		if usage.SevenDayFable.ResetsAt != nil {
-			extraUpdates["passive_usage_7d_oi_reset"] = usage.SevenDayFable.ResetsAt.Unix()
-		}
+	fable := usage.SevenDayFable
+	observedFable := fable != nil && fable.ResetsAt != nil && fable.ResetsAt.After(time.Now())
+	if observedFable {
+		extraUpdates["passive_usage_7d_oi_utilization"] = fable.Utilization / 100
+		extraUpdates["passive_usage_7d_oi_reset"] = fable.ResetsAt.Unix()
 	}
 
 	if len(extraUpdates) > 0 {
@@ -790,8 +791,8 @@ func (s *AccountUsageService) syncActiveToPassive(ctx context.Context, account *
 		}
 	}
 
-	if usage.SevenDayFable != nil {
-		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, usage.SevenDayFable.Utilization/100)
+	if observedFable {
+		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, fable.Utilization/100)
 	}
 }
 
@@ -815,10 +816,7 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 						updates = buildCodexSparkWindowExtraUpdates(quotaUsage, now)
 					}
 					if hasOpenAIQuotaObservation(updates) {
-						mergeAccountExtra(account, updates)
-						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
-						applyExtraToUsage(usage, updates, now)
-						usage.Source = "active"
+						s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
 					}
 				}
 			}
@@ -830,21 +828,16 @@ func (s *AccountUsageService) getOpenAIUsage(ctx context.Context, account *Accou
 			if s.openAIQuotaService != nil {
 				if quotaUsage, err := s.openAIQuotaService.QueryUsage(WithScopedAdminAccountOperation(ctx, "accounts.usage.read"), account.ID); err == nil {
 					if updates := buildCodexSparkWindowExtraUpdates(quotaUsage, now); hasOpenAIQuotaObservation(updates) {
-						mergeAccountExtra(account, updates)
-						s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
+						s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
 						if account.ParentAccountID != nil && adminaccess.RestrictedFromContext(ctx) == nil {
 							notifyOpenAIAutoReset(*account.ParentAccountID)
 						}
-						applyExtraToUsage(usage, updates, now)
-						usage.Source = "active"
 					}
 				}
 			}
 		} else {
 			if updates, err := s.probeOpenAICodexSnapshot(ctx, account); err == nil && hasOpenAIQuotaObservation(updates) {
-				mergeAccountExtra(account, updates)
-				applyExtraToUsage(usage, updates, now)
-				usage.Source = "active"
+				s.applyOpenAIQuotaRefresh(ctx, account, usage, updates, now)
 			}
 		}
 		if usage.Source != "active" {
@@ -1012,7 +1005,6 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 		return nil, err
 	}
 	if hasOpenAIQuotaObservation(updates) {
-		s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
 		return updates, nil
 	}
 	return nil, nil
@@ -1065,6 +1057,36 @@ func mergeAccountExtra(account *Account, updates map[string]any) {
 	for k, v := range updates {
 		account.Extra[k] = v
 	}
+}
+
+func (s *AccountUsageService) applyOpenAIQuotaRefresh(ctx context.Context, account *Account, usage *UsageInfo, updates map[string]any, now time.Time) {
+	// A partial probe can advance the shared observation time without updating
+	// both windows. Keep an absolute reset for a legacy relative-only window.
+	for _, window := range []struct {
+		key      string
+		progress *UsageProgress
+	}{
+		{"codex_5h", usage.FiveHour},
+		{"codex_7d", usage.SevenDay},
+	} {
+		resetKey := window.key + "_reset_at"
+		if _, reported := updates[resetKey]; reported {
+			continue
+		}
+		if _, reported := updates[window.key+"_reset_after_seconds"]; reported {
+			updates[resetKey] = nil
+			continue
+		}
+		if window.progress != nil && window.progress.ResetsAt != nil {
+			if _, err := parseTime(fmt.Sprint(account.Extra[resetKey])); err != nil {
+				updates[resetKey] = window.progress.ResetsAt.Format(time.RFC3339)
+			}
+		}
+	}
+	mergeAccountExtra(account, updates)
+	applyExtraToUsage(usage, account.Extra, now)
+	usage.Source = "active"
+	s.persistOpenAICodexProbeSnapshotContext(ctx, account.ID, updates)
 }
 
 // applyExtraToUsage builds the codex windows from one observation.
@@ -1166,10 +1188,26 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 	if !ok || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
 		return nil, false
 	}
-	usage := cache.usageInfo
+	usage := *cache.usageInfo
+	if usage.FiveHour != nil {
+		fiveHour := *usage.FiveHour
+		usage.FiveHour = &fiveHour
+	}
 	// 重新计算 RemainingSeconds，避免返回过时的剩余秒数
-	recalcAntigravityRemainingSeconds(usage)
-	return usage, true
+	recalcAntigravityRemainingSeconds(&usage)
+	return &usage, true
+}
+
+func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) {
+	for {
+		existing, loaded := c.antigravityCache.LoadOrStore(accountID, entry)
+		if !loaded || !existing.(*antigravityUsageCache).startedAt.Before(entry.startedAt) {
+			return
+		}
+		if c.antigravityCache.CompareAndSwap(accountID, existing, entry) {
+			return
+		}
+	}
 }
 
 // getAntigravityUsage 获取 Antigravity 账户额度；force 跳过缓存（仍经 singleflight 合并并发请求）。
@@ -1196,24 +1234,22 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		fetchCtx, fetchCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer fetchCancel()
 
+		startedAt := time.Now()
 		proxyURL := s.antigravityQuotaFetcher.GetProxyURL(fetchCtx, account)
 		fetchResult, err := s.antigravityQuotaFetcher.FetchQuota(fetchCtx, account, proxyURL)
+		var usage *UsageInfo
 		if err != nil {
-			degraded := buildAntigravityDegradedUsage(err)
-			enrichUsageWithAccountError(degraded, account)
-			s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-				usageInfo: degraded,
-				timestamp: time.Now(),
-			})
-			return degraded, nil
+			usage = buildAntigravityDegradedUsage(err)
+		} else {
+			usage = fetchResult.UsageInfo
 		}
-
-		enrichUsageWithAccountError(fetchResult.UsageInfo, account)
-		s.cache.antigravityCache.Store(account.ID, &antigravityUsageCache{
-			usageInfo: fetchResult.UsageInfo,
+		enrichUsageWithAccountError(usage, account)
+		s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+			usageInfo: usage,
 			timestamp: time.Now(),
+			startedAt: startedAt,
 		})
-		return fetchResult.UsageInfo, nil
+		return usage, nil
 	})
 
 	if flightErr != nil {

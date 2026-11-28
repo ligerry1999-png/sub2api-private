@@ -9,8 +9,7 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// Only the preamble is the real marker; the rest of the prompt is placeholder text.
-const testCompactPrompt = claudeCodeCompactPreamble + "placeholder compact instructions"
+const testCompactPrompt = claudeCodeCompactPreamble + "Your task is to create a detailed summary of the conversation so far."
 
 // compactionTestBody builds a request with three breakpoints (two system blocks and
 // the assistant message before the last user message) and a trailing role:system
@@ -70,6 +69,7 @@ func TestInjectAnthropicCacheControlTTL1h_NonCompactionStill1h(t *testing.T) {
 	cases := map[string]string{
 		"tool_result_and_reminder": `[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"},{"type":"text","text":"keep going"}]`,
 		"preamble_not_at_start":    compactionTestJSONString(t, "note: "+testCompactPrompt),
+		"ordinary_prompt":          compactionTestJSONString(t, claudeCodeCompactPreamble+"What hours is the library open?"),
 	}
 	for name, lastUser := range cases {
 		t.Run(name, func(t *testing.T) {

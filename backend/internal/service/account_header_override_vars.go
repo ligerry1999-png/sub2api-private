@@ -33,11 +33,11 @@ const (
 	HeaderOverrideVarRequestID = "request_id"
 )
 
-var headerOverrideVariableNames = map[string]struct{}{
-	HeaderOverrideVarUserID:    {},
-	HeaderOverrideVarAPIKeyID:  {},
-	HeaderOverrideVarGroupID:   {},
-	HeaderOverrideVarRequestID: {},
+var headerOverrideVariableMaxLengths = map[string]int{
+	HeaderOverrideVarUserID:    19, // Decimal positive int64.
+	HeaderOverrideVarAPIKeyID:  19,
+	HeaderOverrideVarGroupID:   19,
+	HeaderOverrideVarRequestID: maxHeaderOverrideRequestIDLength,
 }
 
 // HeaderOverrideRequestScope 是一次入站请求的上报身份，以及本次请求实际上报给各账号的
@@ -169,14 +169,23 @@ func validateHeaderOverrideTemplate(lowerName, value string) error {
 		return nil
 	}
 	unknown := ""
-	ok := walkHeaderOverrideTemplate(value, func(string) {}, func(name string) bool {
-		if _, known := headerOverrideVariableNames[name]; !known {
+	maxExpandedLength := 0
+	ok := walkHeaderOverrideTemplate(value, func(literal string) {
+		maxExpandedLength += len(literal)
+	}, func(name string) bool {
+		length, known := headerOverrideVariableMaxLengths[name]
+		if !known {
 			unknown = name
 			return false
 		}
+		maxExpandedLength += length
 		return true
 	})
 	if ok {
+		if maxExpandedLength > maxHeaderOverrideValueLength {
+			return infraerrors.Newf(http.StatusBadRequest, "INVALID_HEADER_OVERRIDE",
+				"header %q can exceed %d bytes after variable expansion", lowerName, maxHeaderOverrideValueLength)
+		}
 		return nil
 	}
 	if unknown != "" {

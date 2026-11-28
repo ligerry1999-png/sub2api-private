@@ -534,7 +534,8 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 			break
 		}
 		// 与缓冲路径一致：接受 SSE 紧凑格式（冒号后无空格，#4653 同根因）。
-		if _, ok := extractOpenAISSEEventLine(line); !ok {
+		eventType, ok := extractOpenAISSEEventLine(line)
+		if !ok {
 			continue
 		}
 
@@ -552,6 +553,9 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		if toolNameRestorer == nil {
 			restored[0] = streamEventBytes(payload)
 		} else {
+			if anthropicStreamEventIsTerminal(eventType, payload) {
+				flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processAnthropicEvent)
+			}
 			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
 		}
 		for _, payload := range restored[:n] {

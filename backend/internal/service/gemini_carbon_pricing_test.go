@@ -78,6 +78,13 @@ func TestGeminiCarbonBillingAfterIntroductoryPeriod(t *testing.T) {
 	require.NoError(t, err)
 	require.InDelta(t, 2, cost.InputCost, 1e-12, "explicit group rate")
 	require.InDelta(t, 20, cost.OutputCost, 1e-12, "unconfigured rate follows the catalog")
+
+	input.Resolved = input.Resolver.Resolve(input.Ctx, PricingInput{Model: input.Model, Group: input.Group, PricingAt: cutoff})
+	input.PricingAt = cutoff.Add(-time.Second)
+	cost, err = billing.CalculateCostUnified(input)
+	require.NoError(t, err)
+	require.InDelta(t, 2, cost.InputCost, 1e-12, "keep the pre-resolved group rate")
+	require.InDelta(t, 10, cost.OutputCost, 1e-12, "bill at the request time")
 }
 
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {

@@ -646,7 +646,8 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	}
 
 	parsed := gjson.Parse(data)
-	switch parsed.Get("type").String() {
+	eventType := parsed.Get("type").String()
+	switch eventType {
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
 		if msgUsage.Exists() {
@@ -657,6 +658,11 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			}
 
 			mergeRawAnthropicCacheCreationUsage(msgUsage, usage)
+		}
+		// Some providers report these buckets on the event instead of the
+		// message. Nested usage remains authoritative when it has either bucket.
+		if !msgUsage.Get("cache_creation").IsObject() && !msgUsage.Get("cache_creation_input_tokens").Exists() {
+			mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage)
 		}
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
@@ -683,7 +689,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	// to ClaudeUsage's mutually-exclusive buckets so downstream billing does not
 	// subtract cache tokens from an already-uncached value.
 	usageNode := parsed.Get("usage")
-	if parsed.Get("type").String() == "message_start" {
+	if eventType == "message_start" {
 		usageNode = parsed.Get("message.usage")
 		if !usageNode.Exists() || usageNode.Type == gjson.Null {
 			usageNode = parsed.Get("usage")
@@ -719,8 +725,10 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	}
 
 	cacheReadTokens := usage.CacheReadInputTokens
+	hasCacheReadTokens := false
 	for _, path := range []string{"cache_read_input_tokens", "cached_tokens", "prompt_tokens_details.cached_tokens", "prompt_cache_hit_tokens"} {
 		if value := usageNode.Get(path); value.Exists() && value.Type != gjson.Null {
+			hasCacheReadTokens = true
 			cacheReadTokens = max(int(value.Int()), 0)
 			if cacheReadTokens > 0 {
 				break
@@ -730,13 +738,16 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 
 	mergeRawAnthropicCacheCreationUsage(usageNode, usage)
 	explicitZeroHit := promptCacheMissTokens.Type == gjson.Number && promptCacheHitTokens.Type == gjson.Number && promptCacheHitTokens.Num == 0
-	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 || explicitZeroHit {
+	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 || explicitZeroHit || (promptTokens.Int() > 0 && hasCacheReadTokens) {
 		usage.CacheReadInputTokens = cacheReadTokens
 	}
 	var cacheMissTokens *int
 	if promptCacheMissTokens.Exists() && promptCacheMissTokens.Type != gjson.Null {
 		value := int(promptCacheMissTokens.Int())
 		cacheMissTokens = &value
+	}
+	if !usage.promptTotalPresent && promptTokens.Int() <= 0 && cacheMissTokens == nil && promptCacheHitTokens.Int() > 0 {
+		usage.InputTokens = 0
 	}
 	normalizeAnthropicPromptTotal(usage, int(promptTokens.Int()), cacheMissTokens)
 	return true

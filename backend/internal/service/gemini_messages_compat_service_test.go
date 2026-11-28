@@ -27,13 +27,16 @@ type geminiCompatHTTPUpstreamStub struct {
 
 func TestCollectedGeminiAnswerKeepsTextBeforeThought(t *testing.T) {
 	reply := "data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"答"}]}}]}}` + "\n\n" +
-		"data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"reasoning","thought":true},{"text":"案"},{"text":"。"}]}}]}}` + "\n\n"
+		"data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"reasoning","thought":true}]}}]}}` + "\n\n" +
+		"data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"案"},{"text":"。"},{"text":"签名","thoughtSignature":"sig"}]}}]}}` + "\n\n"
 	response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
 	require.NoError(t, err)
 	parts := extractGeminiParts(response)
-	require.Len(t, parts, 2)
-	require.True(t, isGeminiThoughtPart(parts[0]))
-	require.Equal(t, "答案。", parts[1]["text"])
+	require.Len(t, parts, 4)
+	require.Equal(t, "答", parts[0]["text"])
+	require.True(t, isGeminiThoughtPart(parts[1]))
+	require.Equal(t, "案。", parts[2]["text"])
+	require.Equal(t, "sig", parts[3]["thoughtSignature"])
 }
 
 func (s *geminiCompatHTTPUpstreamStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {

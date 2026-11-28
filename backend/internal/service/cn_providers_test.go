@@ -318,7 +318,7 @@ func TestCNQuotaExtraUpdatesClearsAbsentWindows(t *testing.T) {
 		{Window: "monthly", UsedPercent: 65.64, ResetAt: "2026-11-26T00:00:00Z"},
 	}
 	updates := cnQuotaExtraUpdates(PlatformKimi, tiers, now)
-	clearAbsentCNQuotaWindows(PlatformKimi, tiers, updates, gjson.Result{})
+	clearAbsentCNQuotaWindows(PlatformKimi, tiers, updates, nil)
 
 	value, present := updates["kimi_weekly_used_percent"]
 	require.True(t, present, "缺席的 weekly 必须显式出现在更新里")
@@ -441,12 +441,32 @@ func TestOpenCodeGoQuotaKeepsMalformedReportedWindow(t *testing.T) {
 	tiers := parseOpenCodeGoUsageTiers(body)
 	require.Len(t, tiers, 1)
 	updates := cnQuotaExtraUpdates(PlatformOpenCodeGo, tiers, time.Now())
-	clearAbsentCNQuotaWindows(PlatformOpenCodeGo, tiers, updates, gjson.GetBytes(body, "usage"))
+	clearAbsentCNQuotaWindows(PlatformOpenCodeGo, tiers, updates, reportedCNQuotaWindows(PlatformOpenCodeGo, body))
 	require.Equal(t, 20.0, updates["opencode_go_5h_used_percent"])
 	require.NotContains(t, updates, "opencode_go_weekly_used_percent")
 	require.NotContains(t, updates, "opencode_go_weekly_reset_at")
 	require.Contains(t, updates, "opencode_go_monthly_used_percent")
 	require.Nil(t, updates["opencode_go_monthly_used_percent"])
+}
+
+func TestCNQuotaKeepsLastKnownResetAndDoesNotInventCreditUsage(t *testing.T) {
+	openCode := []byte(`{"usage":{"weekly":{"percent":100,"resetsAt":"unknown"}}}`)
+	tiers := parseOpenCodeGoUsageTiers(openCode)
+	updates := cnQuotaExtraUpdates(PlatformOpenCodeGo, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformOpenCodeGo, tiers, updates, reportedCNQuotaWindows(PlatformOpenCodeGo, openCode))
+	require.Equal(t, 100.0, updates["opencode_go_weekly_used_percent"])
+	require.NotContains(t, updates, "opencode_go_weekly_reset_at")
+
+	miniMax := []byte(`{"model_remains":[{"model_name":"general","current_interval_remaining_percent":25,"current_weekly_status":1,"current_weekly_remaining_percent":"unknown"}]}`)
+	tiers = parseMiniMaxUsageTiers(miniMax)
+	updates = cnQuotaExtraUpdates(PlatformMiniMax, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformMiniMax, tiers, updates, reportedCNQuotaWindows(PlatformMiniMax, miniMax))
+	require.Equal(t, 75.0, updates["minimax_5h_used_percent"])
+	require.NotContains(t, updates, "minimax_weekly_used_percent")
+	require.NotContains(t, updates, "minimax_weekly_reset_at")
+
+	zhipu := gjson.Parse(`{"limits":[{"type":"TOKENS_LIMIT","unit":3},{"type":"CREDIT_LIMIT","unit":6,"percentage":99}]}`)
+	require.Empty(t, parseZhipuTokenTiers(zhipu))
 }
 
 func TestKimiSchedulingUsesIndependentMonthlyResets(t *testing.T) {

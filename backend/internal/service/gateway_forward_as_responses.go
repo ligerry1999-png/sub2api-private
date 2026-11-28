@@ -343,7 +343,7 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		}
 	}
 	explicitZeroHit := src.PromptCacheMissTokens != nil && src.PromptCacheHitTokens != nil && *src.PromptCacheHitTokens == 0
-	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0 || explicitZeroHit) {
+	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0 || explicitZeroHit || src.PromptTokens > 0) {
 		dst.CacheReadInputTokens = cacheReadTokens
 	}
 	if !dst.promptTotalPresent && src.PromptTokens <= 0 && src.PromptCacheMissTokens == nil &&
@@ -793,6 +793,9 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		if toolNameRestorer == nil {
 			restored[0] = streamEventBytes(payload)
 		} else {
+			if anthropicStreamEventIsTerminal(eventType, payload) {
+				flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
+			}
 			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
 		}
 		for _, payload := range restored[:n] {

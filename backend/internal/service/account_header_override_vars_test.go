@@ -230,6 +230,10 @@ func TestNormalizeHeaderOverrideCredentialsValidatesVariables(t *testing.T) {
 		"x-meta":     `{"u":"{{user_id}}","k":"{{api_key_id}}"}`,
 	}, valid[credKeyHeaderOverrides])
 
+	nearLimit := strings.Repeat("x", maxHeaderOverrideValueLength-maxHeaderOverrideRequestIDLength)
+	require.NoError(t, validateHeaderOverrideTemplate("x-request", nearLimit+"{{request_id}}"))
+	require.ErrorContains(t, validateHeaderOverrideTemplate("x-request", nearLimit+"x{{request_id}}"), "after variable expansion")
+
 	for name, value := range map[string]string{
 		"unknown":       "{{user_email}}",
 		"typo":          "{{userid}}",

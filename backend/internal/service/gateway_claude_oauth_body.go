@@ -1248,19 +1248,10 @@ const claudeCodeCompactPreamble = "CRITICAL: Respond with TEXT ONLY. Do NOT call
 // prompt. When auto-compaction fires during a tool loop the prompt arrives as a text
 // block merged into the user message that carries the tool_result.
 func isClaudeCodeCompactionRequest(body []byte) bool {
-	return claudeLastUserTextHasPrefix(body, claudeCodeCompactPreamble)
-}
-
-// claudeLastUserTextHasPrefix reports whether a text block (or the string content) of
-// the last user message starts with any of prefixes.
-func claudeLastUserTextHasPrefix(body []byte, prefixes ...string) bool {
-	hasPrefix := func(s string) bool {
-		for _, p := range prefixes {
-			if strings.HasPrefix(s, p) {
-				return true
-			}
-		}
-		return false
+	isCompactPrompt := func(text string) bool {
+		instructions, ok := strings.CutPrefix(text, claudeCodeCompactPreamble)
+		return ok && (strings.HasPrefix(instructions, "Your task is to create a detailed summary") ||
+			strings.Contains(instructions, "\nYour task is to create a detailed summary"))
 	}
 	var last gjson.Result
 	gjson.GetBytes(body, "messages").ForEach(func(_, msg gjson.Result) bool {
@@ -1270,11 +1261,11 @@ func claudeLastUserTextHasPrefix(body []byte, prefixes ...string) bool {
 		return true
 	})
 	if last.Type == gjson.String {
-		return hasPrefix(last.Str)
+		return isCompactPrompt(last.Str)
 	}
 	found := false
 	last.ForEach(func(_, block gjson.Result) bool {
-		found = block.Get("type").String() == "text" && hasPrefix(block.Get("text").String())
+		found = block.Get("type").String() == "text" && isCompactPrompt(block.Get("text").String())
 		return !found
 	})
 	return found

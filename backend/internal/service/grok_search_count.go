@@ -39,13 +39,30 @@ func countGrokNativeSearchCallsFromSSEBody(body string) int {
 	if strings.TrimSpace(body) == "" {
 		return 0
 	}
-	seen := make(map[string]struct{})
-	total := 0
-	forEachOpenAISSEDataPayload(body, func(data []byte) {
-		total += countGrokNativeSearchCallsInSSEDataDedup(data, seen)
-		total = grokSearchCountWithTerminalUsage(total, data)
-	})
-	return total
+	var count grokStreamSearchCount
+	forEachOpenAISSEDataPayload(body, count.observe)
+	return count.total
+}
+
+type grokStreamSearchCount struct {
+	seen          map[string]struct{}
+	total         int
+	usageReported bool
+}
+
+func (c *grokStreamSearchCount) observe(data []byte) {
+	if count, ok := grokSearchCountFromTerminalUsage(data); ok {
+		c.total = count
+		c.usageReported = true
+		return
+	}
+	if c.usageReported {
+		return
+	}
+	if c.seen == nil {
+		c.seen = make(map[string]struct{})
+	}
+	c.total += countGrokNativeSearchCallsInSSEDataDedup(data, c.seen)
 }
 
 // grokSearchCountFromUsage reads xAI's per-class success counts from a usage
@@ -71,17 +88,14 @@ func grokSearchCountFromUsage(usage gjson.Result) (int, bool) {
 	return int(total), true
 }
 
-// grokSearchCountWithTerminalUsage returns xAI's usage-reported count when data
-// is a terminal stream event carrying server_side_tool_usage_details (the
-// request total per the xAI X Search docs), else keeps the running total.
-func grokSearchCountWithTerminalUsage(total int, data []byte) int {
+// grokSearchCountFromTerminalUsage returns the authoritative request total
+// from terminal server_side_tool_usage_details when present.
+func grokSearchCountFromTerminalUsage(data []byte) (int, bool) {
 	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
 	case "response.completed", "response.incomplete", "response.done":
-		if n, ok := grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage")); ok {
-			return n
-		}
+		return grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage"))
 	}
-	return total
+	return 0, false
 }
 
 // countGrokNativeSearchCallsInSSEData counts search tool calls in one SSE

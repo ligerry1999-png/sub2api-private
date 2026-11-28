@@ -2576,9 +2576,27 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 
 	var last map[string]any
 	var lastWithParts map[string]any
-	var collectedTextParts []string // Collect all text parts for aggregation
+	var collectedParts []any
+	var plainText strings.Builder
+	var retainedBytes int64
+	limit := resolveUpstreamResponseReadLimit(cfg)
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
+
+	flushText := func() {
+		if plainText.Len() > 0 {
+			collectedParts = append(collectedParts, map[string]any{"text": plainText.String()})
+			plainText.Reset()
+		}
+	}
+	finish := func() map[string]any {
+		if lastWithParts != nil {
+			flushText()
+			candidate := lastWithParts["candidates"].([]any)[0].(map[string]any)
+			candidate["content"].(map[string]any)["parts"] = collectedParts
+		}
+		return pickGeminiCollectResult(last, lastWithParts)
+	}
 
 	for {
 		line, err := reader.ReadLineString()
@@ -2593,7 +2611,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 				switch payload {
 				case "", "[DONE]":
 					if payload == "[DONE]" {
-						return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+						return finish(), usage, stats, nil
 					}
 				default:
 					var parsed map[string]any
@@ -2620,11 +2638,19 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 							usage = u
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
+							retainedBytes += int64(len(rawBytes))
+							if retainedBytes > limit {
+								return nil, nil, stats, fmt.Errorf("%w: limit=%d", ErrUpstreamResponseBodyTooLarge, limit)
+							}
 							lastWithParts = parsed
-							// Collect text from each part for aggregation
+							// Only combine adjacent plain text. Thought, tool, media
+							// and signed parts keep their metadata and order.
 							for _, part := range parts {
-								if text, ok := part["text"].(string); ok && text != "" && !isGeminiThoughtPart(part) {
-									collectedTextParts = append(collectedTextParts, text)
+								if text, ok := part["text"].(string); ok && len(part) == 1 && text != "" {
+									_, _ = plainText.WriteString(text)
+								} else {
+									flushText()
+									collectedParts = append(collectedParts, part)
 								}
 							}
 						}
@@ -2641,7 +2667,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		}
 	}
 
-	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+	return finish(), usage, stats, nil
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
@@ -2652,86 +2678,6 @@ func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) 
 		return last
 	}
 	return map[string]any{}
-}
-
-// mergeCollectedTextParts merges all collected text chunks into the final response.
-// This fixes the issue where non-streaming responses only returned the last chunk
-// instead of the complete aggregated text.
-func mergeCollectedTextParts(response map[string]any, textParts []string) map[string]any {
-	if len(textParts) == 0 {
-		return response
-	}
-
-	// Join all text parts
-	mergedText := strings.Join(textParts, "")
-
-	// Deep copy response
-	result := make(map[string]any)
-	for k, v := range response {
-		result[k] = v
-	}
-
-	// Get or create candidates
-	candidates, ok := result["candidates"].([]any)
-	if !ok || len(candidates) == 0 {
-		candidates = []any{map[string]any{}}
-	}
-
-	// Get first candidate
-	candidate, ok := candidates[0].(map[string]any)
-	if !ok {
-		candidate = make(map[string]any)
-		candidates[0] = candidate
-	}
-
-	// Get or create content
-	content, ok := candidate["content"].(map[string]any)
-	if !ok {
-		content = map[string]any{"role": "model"}
-		candidate["content"] = content
-	}
-
-	// Get existing parts
-	existingParts, ok := content["parts"].([]any)
-	if !ok {
-		existingParts = []any{}
-	}
-
-	// Find and update first text part, or create new one
-	newParts := make([]any, 0, len(existingParts)+1)
-	textUpdated := false
-
-	for _, p := range existingParts {
-		pm, ok := p.(map[string]any)
-		if !ok {
-			newParts = append(newParts, p)
-			continue
-		}
-		if _, hasText := pm["text"]; hasText && !isGeminiThoughtPart(pm) {
-			if textUpdated {
-				continue // The joined answer already contains this text.
-			}
-			// Replace with merged text
-			newPart := make(map[string]any)
-			for k, v := range pm {
-				newPart[k] = v
-			}
-			newPart["text"] = mergedText
-			newParts = append(newParts, newPart)
-			textUpdated = true
-		} else {
-			newParts = append(newParts, pm)
-		}
-	}
-
-	if !textUpdated {
-		newParts = append([]any{map[string]any{"text": mergedText}}, newParts...)
-	}
-
-	content["parts"] = newParts
-	result["candidates"] = candidates
-
-	return result
 }
 
 type geminiNativeStreamResult struct {

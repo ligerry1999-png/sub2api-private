@@ -110,6 +110,21 @@ func TestHandleStreamingResponse_RestoresToolNameSplitAcrossTextDeltas(t *testin
 	require.NotContains(t, rec.Body.String(), "analyze_")
 }
 
+func TestHandleStreamingResponse_FlushesToolNameTailBeforeTerminal(t *testing.T) {
+	for _, terminal := range []string{tnSSEEvent(`{"type":"message_stop"}`), "data: [DONE]\n\n"} {
+		t.Run(terminal, func(t *testing.T) {
+			c, rec, _ := newToolNameSplitContext(t)
+			svc := newToolNameSplitGatewayService()
+			body := tnSSEEvent(tnSSEDelta(t, 0, "text_delta", "text", "first "+toolNameSplitFake[:9])) + terminal
+			resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+			_, err := svc.handleStreamingResponse(t.Context(), resp, c, &Account{ID: 1}, time.Now(), "claude-sonnet-4", "claude-sonnet-4", false)
+			require.NoError(t, err)
+			require.True(t, strings.HasSuffix(rec.Body.String(), terminal), rec.Body.String())
+			require.Equal(t, "first "+toolNameSplitFake[:9], tnClientJoined(rec.Body.String(), "delta.text"))
+		})
+	}
+}
+
 func TestHandleStreamingResponse_RestoresToolNameSplitAcrossInputJSONDeltas(t *testing.T) {
 	svc := newToolNameSplitGatewayService()
 	c, rec, _ := newToolNameSplitContext(t)

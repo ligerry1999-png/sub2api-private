@@ -190,12 +190,21 @@ func TestSyncActiveToPassiveClearsExhaustedFableLimit(t *testing.T) {
 
 	t.Run("api reports recovery", func(t *testing.T) {
 		account := newFableRecoveryAccount(anthropicFableWindowReason, nil)
-		usage := &UsageInfo{SevenDayFable: &UsageProgress{Utilization: 3}}
+		reset := time.Now().Add(7 * 24 * time.Hour)
+		usage := &UsageInfo{SevenDayFable: &UsageProgress{Utilization: 3, ResetsAt: &reset}}
 
 		svc.syncActiveToPassive(ctx, account, usage)
 
 		require.Equal(t, []string{anthropicFableRateLimitKey}, repo.clearedScopes)
 		require.False(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
+	})
+
+	t.Run("api does not identify the reset time", func(t *testing.T) {
+		repo.clearedScopes = nil
+		account := newFableRecoveryAccount(anthropicFableWindowReason, nil)
+		svc.syncActiveToPassive(ctx, account, &UsageInfo{SevenDayFable: &UsageProgress{Utilization: 3}})
+		require.Empty(t, repo.clearedScopes)
+		require.True(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
 	})
 
 	t.Run("api omits the fable window", func(t *testing.T) {
