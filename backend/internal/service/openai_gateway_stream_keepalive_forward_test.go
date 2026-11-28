@@ -104,20 +104,25 @@ func TestOpenAINativeStreamForwardsUpstreamKeepaliveBeforeFirstOutput(t *testing
 	}
 }
 
-func TestOpenAINativeStreamClassifiesKeepaliveAfterAllLeadingEventFields(t *testing.T) {
-	service := newKeepaliveForwardService(1)
-	c, rec := newKeepaliveForwardContext()
-	stream := "event: keepalive\nevent: response.output_text.delta\n" +
-		"data: {\"delta\":\"first words\"}\n\n" +
-		"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_same_attempt\"}}\n\n"
-	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(stream))}
-	result, err := service.handleStreamingResponse(c.Request.Context(), resp, c,
-		&Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
+func TestOpenAINativeStreamClassifiesKeepaliveAtEventBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, frame string }{
+		{"leading fields", "event: keepalive\nevent: response.output_text.delta\ndata: {\"delta\":\"first words\"}\n\n"},
+		{"trailing field", "event: keepalive\ndata: {\"delta\":\"first words\"}\nevent: response.output_text.delta\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := newKeepaliveForwardService(1)
+			c, rec := newKeepaliveForwardContext()
+			stream := tc.frame + "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_same_attempt\"}}\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(stream))}
+			result, err := service.handleStreamingResponse(c.Request.Context(), resp, c,
+				&Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
 
-	require.NoError(t, err)
-	require.NotNil(t, result.firstTokenMs)
-	require.Contains(t, rec.Body.String(), "first words")
-	require.Equal(t, rec.Body.Len(), OpenAICompactKeepaliveAdjustedWrittenSize(c))
+			require.NoError(t, err)
+			require.NotNil(t, result.firstTokenMs)
+			require.Contains(t, rec.Body.String(), "first words")
+			require.Equal(t, rec.Body.Len(), OpenAICompactKeepaliveAdjustedWrittenSize(c))
+		})
+	}
 }
 
 func TestOpenAINativeStreamKeepaliveRetainsTurnStateOnSuccess(t *testing.T) {

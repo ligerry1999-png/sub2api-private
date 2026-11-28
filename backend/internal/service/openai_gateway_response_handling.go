@@ -498,6 +498,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	// SSE events, while the attempt's lifecycle events and account headers stay
 	// private until semantic output. The bytes do not count as client output.
 	keepaliveEventDirect := false
+	replayingKeepaliveFrame := false
+	replayEventType := ""
 	guardedEventHasData := false
 	var keepaliveFrame strings.Builder
 	keepaliveFrameTooLarge := false
@@ -542,7 +544,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		}
 		return true
 	}
-	processSSELine := func(line string, queueDrained bool) {
+	var processSSELine func(string, bool)
+	processSSELine = func(line string, queueDrained bool) {
 		if streamEarlyErr != nil {
 			return
 		}
@@ -555,13 +558,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			eventType = strings.TrimSpace(eventType)
 			suppressCurrentEvent = codexFailureTerminal && (eventType == "error" || (sawBareError && !sawResponseFailed && eventType != "response.failed"))
 		}
-		// Classify keepalives only when the payload arrives, after preceding
-		// event fields have resolved to the last value.
+		// A keepalive candidate stays buffered until its SSE boundary.
 		// Extract data from SSE line (supports both "data: " and "data:" formats)
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
-			if !guardedEventHasData && forwardsKeepaliveDirect(eventType) {
+			if replayingKeepaliveFrame && replayEventType != "" {
+				eventType = replayEventType
+			}
+			if !replayingKeepaliveFrame && !guardedEventHasData && forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
 				holdKeepaliveLine(line)
@@ -823,16 +828,42 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if keepaliveEventDirect {
 				keepaliveEventDirect = false
 				eventInProgress = false
-				if !keepaliveFrameTooLarge {
-					_ = keepaliveFrame.WriteByte('\n')
-					writeKeepaliveDirect(keepaliveFrame.String())
+				if keepaliveFrameTooLarge {
+					keepaliveFrameTooLarge = false
+					handlePendingWriteError(errOpenAIFirstOutputStageLimit)
+					return
+				}
+				rawFrame := keepaliveFrame.String()
+				keepaliveFrame.Reset()
+				lines := strings.Split(strings.TrimSuffix(rawFrame, "\n"), "\n")
+				var parser openAICompatSSEFrameParser
+				for _, field := range lines {
+					parser.AddLine(field)
+				}
+				frame, present := parser.Finish()
+				name := strings.TrimSpace(frame.EventType)
+				finalType := effectiveOpenAISSEEventType([]byte(frame.Data), name)
+				if name != "" && name != "keepalive" {
+					finalType = name
+				}
+				if present && finalType == "keepalive" {
+					writeKeepaliveDirect(rawFrame + "\n")
 					if !clientDisconnected {
 						flusher.Flush()
 						lastDownstreamWriteAt = time.Now()
 					}
+					return
 				}
-				keepaliveFrame.Reset()
-				keepaliveFrameTooLarge = false
+				// SSE accepts event fields on either side of data. Replay a
+				// reclassified frame through the normal semantic output path.
+				replayingKeepaliveFrame = true
+				replayEventType = finalType
+				for _, field := range lines {
+					processSSELine(field, queueDrained)
+				}
+				processSSELine("", queueDrained)
+				replayingKeepaliveFrame = false
+				replayEventType = ""
 				return
 			}
 			if suppressCurrentEvent {

@@ -103,6 +103,21 @@ func TestForwardAsAnthropic_CompletedSearchResultCommitsBeforeEOF(t *testing.T) 
 	require.Contains(t, rec.Body.String(), "https://example.com/result")
 }
 
+func TestForwardAsAnthropic_CompletedEmptyToolCommitsBeforeEOF(t *testing.T) {
+	stream := preContentCreatedFrame +
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version"}}` + "\n\n" +
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version","arguments":"{ }","status":"completed"}}` + "\n\n"
+	rec, c, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(strings.NewReader(stream)))
+
+	require.ErrorContains(t, err, "missing terminal event")
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr))
+	require.True(t, c.Writer.Written())
+	require.Contains(t, rec.Body.String(), `"type":"tool_use"`)
+	require.Contains(t, rec.Body.String(), `"name":"get_version"`)
+	require.Contains(t, rec.Body.String(), "content_block_stop")
+}
+
 func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOver(t *testing.T) {
 	reader := &errAfterReader{data: strings.NewReader(preContentCreatedFrame), err: io.ErrUnexpectedEOF}
 	rec, _, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(reader))

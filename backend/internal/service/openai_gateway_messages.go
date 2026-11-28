@@ -1092,7 +1092,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		return out
 	}
 
-	// Until content or a complete search result arrives, the prelude is held, so a
+	// Until content or a complete tool output arrives, the prelude is held, so a
 	// failure before any content reaches the client still fails over and the
 	// next attempt starts a fresh message.
 	var held strings.Builder
@@ -1222,6 +1222,17 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			}
 		}
 
+		// A completed parameterless function can produce just a tool_use
+		// start and stop, without an input delta.
+		completedEmptyTool := false
+		if eventType == "response.output_item.done" && event.Item != nil && event.Item.Type == "function_call" &&
+			(event.Item.Status == "" || event.Item.Status == "completed") &&
+			state.ContentBlockOpen && state.CurrentBlockType == "tool_use" {
+			block, found := state.OutputIndexToBlockIdx[event.OutputIndex]
+			args := strings.TrimSpace(event.Item.Arguments)
+			completedEmptyTool = found && block == state.ContentBlockIndex && len(args) >= 2 &&
+				args[0] == '{' && args[len(args)-1] == '}' && strings.TrimSpace(args[1:len(args)-1]) == ""
+		}
 		// Convert to Anthropic events
 		events := apicompat.ResponsesEventToAnthropicEvents(&event, state)
 		if !clientDisconnected {
@@ -1243,6 +1254,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 					continue
 				}
 				visibleContent := evt.Type == "content_block_delta" ||
+					(completedEmptyTool && evt.Type == "content_block_stop") ||
 					(evt.Type == "content_block_start" && evt.ContentBlock != nil && evt.ContentBlock.Type == "web_search_tool_result")
 				if err := emit(sse, isTerminalEvent || visibleContent); err != nil {
 					clientDisconnected = true
