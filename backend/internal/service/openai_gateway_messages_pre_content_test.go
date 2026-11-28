@@ -104,18 +104,36 @@ func TestForwardAsAnthropic_CompletedSearchResultCommitsBeforeEOF(t *testing.T) 
 }
 
 func TestForwardAsAnthropic_CompletedEmptyToolCommitsBeforeEOF(t *testing.T) {
-	stream := preContentCreatedFrame +
-		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version"}}` + "\n\n" +
-		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version","arguments":"{ }","status":"completed"}}` + "\n\n"
-	rec, c, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(strings.NewReader(stream)))
+	added := `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version"}}` + "\n\n"
+	argsDone := `data: {"type":"response.function_call_arguments.done","output_index":0,"arguments":""}` + "\n\n"
+	itemDone := `data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"get_version","arguments":"{ }","status":"completed"}}` + "\n\n"
+	for _, test := range []struct {
+		name     string
+		tail     string
+		complete bool
+	}{
+		{name: "item done", tail: itemDone, complete: true},
+		{name: "args done then item done", tail: argsDone + itemDone, complete: true},
+		{name: "unconfirmed args done", tail: argsDone},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stream := preContentCreatedFrame + added + test.tail
+			rec, c, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(strings.NewReader(stream)))
 
-	require.ErrorContains(t, err, "missing terminal event")
-	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(err, &failoverErr))
-	require.True(t, c.Writer.Written())
-	require.Contains(t, rec.Body.String(), `"type":"tool_use"`)
-	require.Contains(t, rec.Body.String(), `"name":"get_version"`)
-	require.Contains(t, rec.Body.String(), "content_block_stop")
+			require.Error(t, err)
+			var failoverErr *UpstreamFailoverError
+			require.Equal(t, !test.complete, errors.As(err, &failoverErr))
+			require.Equal(t, test.complete, c.Writer.Written())
+			if !test.complete {
+				require.Empty(t, rec.Body.String())
+				return
+			}
+			require.ErrorContains(t, err, "missing terminal event")
+			require.Contains(t, rec.Body.String(), `"type":"tool_use"`)
+			require.Contains(t, rec.Body.String(), `"name":"get_version"`)
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "event: content_block_stop"))
+		})
+	}
 }
 
 func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOver(t *testing.T) {

@@ -1096,6 +1096,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// failure before any content reaches the client still fails over and the
 	// next attempt starts a fresh message.
 	var held strings.Builder
+	var heldClosedTools map[int]struct{}
 	emit := func(sse string, release bool) error {
 		if !clientOutputStarted && !release {
 			_, _ = held.WriteString(sse)
@@ -1115,9 +1116,14 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// A failure that does not fail over still shows the client the prelude it
 	// would have seen without holding.
 	releaseHeld := func() {
-		if held.Len() > 0 && !clientDisconnected && emit("", true) == nil {
-			c.Writer.Flush()
+		if held.Len() == 0 || clientDisconnected {
+			return
 		}
+		if err := emit("", true); err != nil {
+			clientDisconnected = true
+			return
+		}
+		c.Writer.Flush()
 	}
 
 	// processDataLine handles a single "data: ..." SSE line from upstream.
@@ -1224,14 +1230,21 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 
 		// A completed parameterless function can produce just a tool_use
 		// start and stop, without an input delta.
+		openTool := state.ContentBlockOpen && state.CurrentBlockType == "tool_use"
+		openBlock := state.ContentBlockIndex
 		completedEmptyTool := false
-		if eventType == "response.output_item.done" && event.Item != nil && event.Item.Type == "function_call" &&
-			(event.Item.Status == "" || event.Item.Status == "completed") &&
-			state.ContentBlockOpen && state.CurrentBlockType == "tool_use" {
+		if !clientOutputStarted && eventType == "response.output_item.done" && event.Item != nil && event.Item.Type == "function_call" &&
+			(event.Item.Status == "" || event.Item.Status == "completed") {
 			block, found := state.OutputIndexToBlockIdx[event.OutputIndex]
 			args := strings.TrimSpace(event.Item.Arguments)
-			completedEmptyTool = found && block == state.ContentBlockIndex && len(args) >= 2 &&
-				args[0] == '{' && args[len(args)-1] == '}' && strings.TrimSpace(args[1:len(args)-1]) == ""
+			if found && len(args) >= 2 && args[0] == '{' && args[len(args)-1] == '}' && strings.TrimSpace(args[1:len(args)-1]) == "" {
+				completedEmptyTool = openTool && block == openBlock
+				if _, closed := heldClosedTools[block]; closed {
+					// arguments.done may have rendered the stop before this
+					// event confirmed the parameterless call.
+					releaseHeld()
+				}
+			}
 		}
 		// Convert to Anthropic events
 		events := apicompat.ResponsesEventToAnthropicEvents(&event, state)
@@ -1262,6 +1275,12 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 						zap.String("request_id", requestID),
 					)
 					break
+				}
+				if !clientOutputStarted && openTool && evt.Type == "content_block_stop" && evt.Index != nil && *evt.Index == openBlock {
+					if heldClosedTools == nil {
+						heldClosedTools = make(map[int]struct{})
+					}
+					heldClosedTools[openBlock] = struct{}{}
 				}
 			}
 		}
