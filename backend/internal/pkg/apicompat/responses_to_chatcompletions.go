@@ -621,6 +621,15 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 		case "function_call":
 			if idx, ok := a.outputIndexToFuncIdx[event.OutputIndex]; ok {
 				call := &a.funcCalls[idx]
+				if call.CallID == "" {
+					call.CallID = event.Item.CallID
+				}
+				if call.Name == "" {
+					call.Name = event.Item.Name
+				}
+				if event.Item.Namespace != "" {
+					call.Namespace = event.Item.Namespace
+				}
 				if len(event.Item.EncryptedFunctionArgs) > 0 {
 					call.EncryptedFunctionArgs = event.Item.EncryptedFunctionArgs
 				}
@@ -743,28 +752,34 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 		if item.Type != "function_call" {
 			continue
 		}
+		var source *bufferedFuncCall
 		for funcIndex := range a.funcCalls {
 			call := &a.funcCalls[funcIndex]
-			matches := call.OutputIndex == outputIndex
 			if item.CallID != "" && call.CallID != "" {
-				matches = item.CallID == call.CallID
-			}
-			if !matches {
+				if item.CallID == call.CallID {
+					source = call
+					break
+				}
 				continue
 			}
-			if item.Arguments == "" && call.Args.Len() > 0 {
-				item.Arguments = call.Args.String()
+			if source == nil && call.OutputIndex == outputIndex {
+				source = call
 			}
-			if item.Namespace == "" {
-				item.Namespace = call.Namespace
-			}
-			if len(item.EncryptedFunctionArgs) == 0 {
-				item.EncryptedFunctionArgs = call.EncryptedFunctionArgs
-			}
-			if item.EncryptedContent == "" {
-				item.EncryptedContent = call.EncryptedContent
-			}
-			break
+		}
+		if source == nil {
+			continue
+		}
+		if item.Arguments == "" && source.Args.Len() > 0 {
+			item.Arguments = source.Args.String()
+		}
+		if item.Namespace == "" {
+			item.Namespace = source.Namespace
+		}
+		if len(item.EncryptedFunctionArgs) == 0 {
+			item.EncryptedFunctionArgs = source.EncryptedFunctionArgs
+		}
+		if item.EncryptedContent == "" {
+			item.EncryptedContent = source.EncryptedContent
 		}
 	}
 	a.supplementWebSearchOutput(resp)

@@ -66,7 +66,7 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Input: anthropicToolUseInput(item.Type, item.Name, item.Input),
 			})
 		case "tool_search_call":
-			if item.Execution == "server" {
+			if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
 				continue
 			}
 			if resp.Status != "incomplete" || (item.Status == "completed" && item.Arguments != "") {
@@ -854,7 +854,11 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			if item.Type != "tool_search_call" {
 				continue
 			}
-			pendingMatch := sameToolSearchOutput(state.toolSearchPending[index], item)
+			pending := state.toolSearchPending[index]
+			pendingMatch := sameToolSearchOutput(pending, item)
+			if evt.Response.Status == "incomplete" && item.Status == "" && pendingMatch {
+				item.Status = pending.Status
+			}
 			completedCall := item.Status == "completed" && (item.Arguments != "" || pendingMatch)
 			if evt.Response.Status == "incomplete" && pendingMatch && item.Status != "" && item.Status != "completed" {
 				delete(state.toolSearchPending, index)

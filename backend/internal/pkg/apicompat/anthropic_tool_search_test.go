@@ -246,11 +246,48 @@ func TestToolSearchWaitsWhenDoneOmitsArguments(t *testing.T) {
 	require.JSONEq(t, item.Arguments, events[1].Delta.PartialJSON)
 }
 
+func TestIncompleteToolSearchUsesTerminalCallIDForCompletedPendingItem(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	item := ResponsesOutput{Type: "tool_search_call", ID: "search_item", Status: "completed", Execution: "client", Arguments: `{"query":"docs"}`}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state))
+	terminalItem := ResponsesOutput{Type: "tool_search_call", ID: "search_item", CallID: "call_search"}
+	terminal := &ResponsesStreamEvent{Type: "response.incomplete", Response: &ResponsesResponse{Status: "incomplete", Output: []ResponsesOutput{terminalItem}}}
+	events := ResponsesEventToAnthropicEvents(terminal, state)
+	require.NotNil(t, events[0].ContentBlock)
+	require.Equal(t, "call_search", events[0].ContentBlock.ID)
+	require.JSONEq(t, item.Arguments, events[1].Delta.PartialJSON)
+}
+
+func TestToolSearchBufferedResponseSkipsExplicitlyUnfinishedItems(t *testing.T) {
+	failed := ResponsesOutput{Type: "tool_search_call", CallID: "failed", Status: "failed", Execution: "client", Arguments: `{"query":"failed"}`}
+	pending := ResponsesOutput{Type: "tool_search_call", CallID: "pending", Status: "in_progress", Execution: "client", Arguments: `{"query":"pending"}`}
+	completed := ResponsesOutput{Type: "tool_search_call", CallID: "complete", Status: "completed", Execution: "client", Arguments: `{"query":"docs"}`}
+	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{failed, pending, completed}}
+	out := ResponsesToAnthropic(resp, "test")
+	require.Len(t, out.Content, 1)
+	require.Equal(t, "complete", out.Content[0].ID)
+	require.Equal(t, "tool_use", AnthropicStopReasonString(out.StopReason))
+}
+
+func TestBufferedFunctionPrefersExactCallIDOverPositionalFallback(t *testing.T) {
+	acc := NewBufferedResponseAccumulator()
+	a := ResponsesOutput{Type: "function_call", Name: "read", Namespace: "other", EncryptedContent: "other-marker"}
+	b := ResponsesOutput{Type: "function_call", CallID: "wanted", Name: "read", Namespace: "right", EncryptedContent: "right-marker"}
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.added", Item: &a, OutputIndex: 0})
+	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.added", Item: &b, OutputIndex: 1})
+	response := &ResponsesResponse{Output: []ResponsesOutput{{Type: "function_call", CallID: b.CallID}}}
+	acc.SupplementResponseOutput(response)
+	require.Equal(t, b.Namespace, response.Output[0].Namespace)
+	require.Equal(t, b.EncryptedContent, response.Output[0].EncryptedContent)
+}
+
 func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
-	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture", Namespace: "tools"}
+	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture"}
 	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.added", Item: &call})
 	done := call
+	done.Namespace = "tools"
 	done.Arguments = `{"key":1}`
 	done.EncryptedFunctionArgs = json.RawMessage(`["key"]`)
 	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &done})
