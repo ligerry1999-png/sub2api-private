@@ -196,7 +196,14 @@ func TestCgroupMemoryLimit(t *testing.T) {
 
 		writeFile(t, filepath.Join(proc, "mountinfo"), inherited+"42 31 0:29 / "+localMount+" rw - cgroup2 cgroup rw\n")
 		writeFile(t, filepath.Join(localMount, "relay", "memory.max"), "536870912\n")
-		require.Equal(t, uint64(512<<20), cgroupMemoryLimit(root, self).limit)
+		require.Equal(t, cgroupMemoryBound{limit: 512 << 20, unresolved: true}, cgroupMemoryLimit(root, self))
+
+		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+		writeFile(t, filepath.Join(localMount, "relay", "memory.max"), "max\n")
+		writeFile(t, filepath.Join(localMount, "memory.max"), "max\n")
+		noVisibleBound := cgroupMemoryLimit(root, self)
+		require.Equal(t, cgroupMemoryBound{limit: noCgroupMemoryLimit, unresolved: true}, noVisibleBound)
+		require.Zero(t, memoryLimitFromSources(16<<30, 0, noVisibleBound))
 	})
 
 	t.Run("host path not visible in container mount falls back to root", func(t *testing.T) {
