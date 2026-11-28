@@ -125,6 +125,17 @@ func TestGrokSearchCountIncludesCompletedItemsInIncompleteResponse(t *testing.T)
 	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes([]byte(`{"status":"incomplete","output":`+output+`}`)))
 }
 
+func TestGrokIncompleteSearchCountUsesOneOutputAndRequiresCompletion(t *testing.T) {
+	const completed = `{"type":"web_search_call","status":"completed"}`
+	const pending = `{"type":"custom_tool_call","call_id":"xs_pending","status":"in_progress"}`
+	incomplete := `{"type":"response.incomplete","response":{"status":"incomplete","output":[` + completed + "," + pending +
+		`]},"output":[` + completed + "," + pending + `]}`
+	done := strings.Replace(incomplete, "response.incomplete", "response.done", 1)
+	require.Equal(t, 1, countGrokNativeSearchCallsFromJSONBytes([]byte(incomplete)))
+	require.Equal(t, 1, countGrokNativeSearchCallsInSSEData([]byte(done)))
+	require.Equal(t, 1, countGrokNativeSearchCallsFromSSEBody("data: "+incomplete+"\n\ndata: "+done+"\n\n"))
+}
+
 func TestGrokSearchCountFromUsageAcrossEndpoints(t *testing.T) {
 	account := healthyGrokOAuthGatewayTestAccount(4243, "access-token")
 	for _, tc := range grokUsageCases() {
