@@ -66,6 +66,16 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
+	return conflictingField(contentType, body, true)
+}
+
+// ConflictingOpenAIField keeps metadata keys case-sensitive on native OpenAI
+// routes, which treat metadata as a string map.
+func ConflictingOpenAIField(contentType string, body []byte) (string, bool) {
+	return conflictingField(contentType, body, false)
+}
+
+func conflictingField(contentType string, body []byte, foldMetadataUserID bool) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
@@ -73,12 +83,12 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 	looksJSON := LooksLikeJSON(doc)
 	if !isMultipartContentType(contentType) {
 		if looksJSON {
-			return scanDuplicateMember(doc)
+			return scanDuplicateMember(doc, foldMetadataUserID)
 		}
 		return "", false
 	}
 
-	field, conflict, parts := multipartConflictingField(contentType, body)
+	field, conflict, parts := multipartConflictingField(contentType, body, foldMetadataUserID)
 	if !looksJSON {
 		return field, conflict
 	}
@@ -91,7 +101,7 @@ func ConflictingField(contentType string, body []byte) (string, bool) {
 		}
 		doc = firstValue
 	}
-	if jsonField, jsonConflict := scanDuplicateMember(doc); jsonConflict {
+	if jsonField, jsonConflict := scanDuplicateMember(doc, foldMetadataUserID); jsonConflict {
 		return jsonField, true
 	}
 	if conflict || parts == 0 {
@@ -130,16 +140,17 @@ type scanFrame struct {
 }
 
 type duplicateScanner struct {
-	body   []byte
-	stack  []scanFrame
-	hashes []uint64
-	hash   maphash.Hash
-	runes  []byte
-	names  []byte
+	body               []byte
+	foldMetadataUserID bool
+	stack              []scanFrame
+	hashes             []uint64
+	hash               maphash.Hash
+	runes              []byte
+	names              []byte
 }
 
-func scanDuplicateMember(body []byte) (string, bool) {
-	s := duplicateScanner{body: body}
+func scanDuplicateMember(body []byte, foldMetadataUserID bool) (string, bool) {
+	s := duplicateScanner{body: body, foldMetadataUserID: foldMetadataUserID}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
 	for i := 0; i < len(body); {
@@ -210,7 +221,7 @@ func (s *duplicateScanner) push(object bool) {
 func (s *duplicateScanner) repeated(top *scanFrame) bool {
 	s.hash.Reset()
 	s.runes = appendMemberName(s.runes[:0], s.body[top.keyStart:top.keyEnd], top.keyEscaped, top.fold)
-	if top.metadata && bytes.EqualFold(s.runes, []byte("user_id")) {
+	if s.foldMetadataUserID && top.metadata && bytes.EqualFold(s.runes, []byte("user_id")) {
 		// Antigravity decodes user_id with case-insensitive struct binding.
 		s.runes = append(s.runes[:0], "user_id"...)
 	}
@@ -448,7 +459,7 @@ func isRepeatableMultipartField(name string) bool {
 // （各解析器可能取不同的名字）；session 字段的 JSON 值内部按 JSON 规则检查。
 //
 // parts 返回成功解析出的 part 数，供调用方判断请求体是否同时含 multipart 内容。
-func multipartConflictingField(contentType string, body []byte) (field string, conflict bool, parts int) {
+func multipartConflictingField(contentType string, body []byte, foldMetadataUserID bool) (field string, conflict bool, parts int) {
 	_, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
 	if err != nil {
 		return "", false, 0
@@ -489,7 +500,7 @@ func multipartConflictingField(contentType string, body []byte) (field string, c
 			continue
 		}
 		if doc := TrimUTF8BOM(data); LooksLikeJSON(doc) {
-			if field, conflict := scanDuplicateMember(doc); conflict {
+			if field, conflict := scanDuplicateMember(doc, foldMetadataUserID); conflict {
 				return "session." + field, true, parts
 			}
 		}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -57,7 +58,16 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
-		field, conflict := requestmodel.ConflictingField(c.GetHeader("Content-Type"), body)
+		scan := requestmodel.ConflictingField
+		if key, ok := GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil &&
+			key.Group.Platform == service.PlatformOpenAI && c.Request.URL != nil {
+			path := c.Request.URL.Path
+			if strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact") ||
+				strings.HasSuffix(path, "/chat/completions") {
+				scan = requestmodel.ConflictingOpenAIField
+			}
+		}
+		field, conflict := scan(c.GetHeader("Content-Type"), body)
 		if !conflict {
 			c.Next()
 			return

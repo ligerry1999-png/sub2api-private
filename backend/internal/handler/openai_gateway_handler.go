@@ -2683,7 +2683,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 放行，因为网关的 sjson 改写只动首个（GHSA-p3r4-jcm3-2hph）。与 HTTP 入口
 	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
 	// 之后，白名单的拒绝原因保持不变。
-	if field, conflict := requestmodel.ConflictingField("application/json", firstMessage); conflict {
+	scanFields := requestmodel.ConflictingField
+	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformOpenAI {
+		scanFields = requestmodel.ConflictingOpenAIField
+	}
+	if field, conflict := scanFields("application/json", firstMessage); conflict {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
 		return
@@ -3168,7 +3172,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				}
 				// 后续 turn 同首帧：帧内有重复字段即关闭连接，避免计费/策略读到的
 				// 值与上游实际绑定的值分叉。
-				if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
+				if field, conflict := scanFields("application/json", payload); conflict {
 					middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 					return service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 				}

@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 // newRequestFieldConflictTestRouter 按网关链的顺序挂载：白名单准入在前，
@@ -279,4 +280,25 @@ func TestRejectConflictingRequestFieldsMarksIngressReject(t *testing.T) {
 	if w.Code != http.StatusBadRequest || reason != IngressRejectConflictingRequestFields {
 		t.Fatalf("expected 400 with ingress reason %q, got %d reason=%v", IngressRejectConflictingRequestFields, w.Code, reason)
 	}
+}
+
+func TestRequestFieldConflictUsesNativeOpenAIMetadataKeySemantics(t *testing.T) {
+	const body = `{"model":"gpt-6.1-sol","input":"hello","metadata":{"user_id":"owner","USER_ID":"display"}}`
+	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			key := allowlistAPIKey(false)
+			key.Group.Platform = service.PlatformOpenAI
+			router, handlerBodies := newRequestFieldConflictTestRouter(key)
+			res := doJSON(t, router, http.MethodPost, path, body)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			require.Equal(t, []string{body}, *handlerBodies)
+		})
+	}
+
+	key := allowlistAPIKey(false)
+	key.Group.Platform = service.PlatformAntigravity
+	router, handlerBodies := newRequestFieldConflictTestRouter(key)
+	res := doJSON(t, router, http.MethodPost, "/v1/messages", body)
+	require.Equal(t, http.StatusBadRequest, res.Code)
+	require.Empty(t, *handlerBodies)
 }
