@@ -199,6 +199,34 @@ func TestUsageBillingRepositoryApplyBatch_MatchesSequentialApply(t *testing.T) {
 	require.Equal(t, service.StatusAPIKeyQuotaExhausted, batchState.keyAStatus)
 }
 
+func TestUsageBillingBatchRateWindowExpiresInsideTransaction(t *testing.T) {
+	ctx := t.Context()
+	fixture := newBatchBillingFixture(t, testEntClient(t), 10)
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	_, err = tx.ExecContext(ctx, `
+		UPDATE api_keys SET usage_5h = 4,
+			window_5h_start = NOW() - INTERVAL '5 hours' + INTERVAL '100 milliseconds'
+		WHERE id IN ($1, $2)
+	`, fixture.keyA, fixture.keyB)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, `SELECT pg_sleep(0.12)`)
+	require.NoError(t, err)
+
+	const cost = 1.25
+	cmds := fixture.commands("rate-window", []batchBillingStep{{key: 'A', keyRate: cost}})
+	require.NoError(t, applyUsageBillingBatchAPIKeys(ctx, tx, cmds, []bool{true}, make([]service.UsageBillingBatchOutcome, 1)))
+	require.NoError(t, incrementUsageBillingAPIKeyRateLimit(ctx, tx, fixture.keyB, cost, false))
+
+	var batchWindow, directWindow float64
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT usage_5h FROM api_keys WHERE id = $1", fixture.keyA).Scan(&batchWindow))
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT usage_5h FROM api_keys WHERE id = $1", fixture.keyB).Scan(&directWindow))
+	require.Equal(t, cost, batchWindow)
+	require.Equal(t, 4+cost, directWindow)
+}
+
 func TestUsageBillingRepositoryApplyBatch_PreservesSubscriptionDecimalPrecision(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)

@@ -35,7 +35,7 @@ type usageBillingRequestKey struct {
 //   - 认领用一条多行 INSERT，未认领的命令按已有指纹判定为重复（Applied=false）或指纹冲突；
 //     认领后在归档表命中的命令同样判定，并删除本事务插入的认领行。
 //   - 同一行的余额和配额累加尽量合并为一条语句。API Key 限速仍按命令顺序执行，
-//     以保留时区变换时的窗口重置行为。
+//     每笔使用该语句开始的时间，使长事务中途过期的窗口也能重置。
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
@@ -393,7 +393,9 @@ func applyUsageBillingBatchAPIKeys(ctx context.Context, tx *sql.Tx, cmds []*serv
 		}
 		if group := rateGroups[id]; group != nil {
 			for _, index := range group.indexes {
-				err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, id, cmds[index].APIKeyRateLimitCost)
+				// A later command can cross a window boundary while the
+				// batch transaction is still open.
+				err := incrementUsageBillingAPIKeyRateLimit(ctx, tx, id, cmds[index].APIKeyRateLimitCost, true)
 				if errors.Is(err, service.ErrAPIKeyNotFound) {
 					break
 				}
