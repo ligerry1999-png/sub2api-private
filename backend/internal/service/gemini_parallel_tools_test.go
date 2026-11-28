@@ -52,6 +52,18 @@ func TestGeminiParallelToolStreams(t *testing.T) {
 			{`{"name":"read_file","args":{"path":"b"}}`},
 			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
 		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"completed_interleaved_call_ignores_later_snapshot", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+			{`{"id":"a","name":"read_file","args":{"path":"a"}}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"different_tools_use_unique_names_for_idless_continuations", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_other","args":"{\"path\":"}`},
+			{`{"name":"read_other","args":"\"b\"}"}`},
+			{`{"name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
 		{"two_interleaved_calls_finish_out_of_order", [][]string{
 			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
 			{`{"id":"b","name":"read_file","args":"{\"path\":"}`},

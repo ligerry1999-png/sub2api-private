@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -87,12 +88,21 @@ type geminiDeferredToolPart struct {
 }
 
 type geminiToolPartQueue struct {
-	queued  []*geminiDeferredToolPart
-	waiting map[string]*geminiDeferredToolPart
-	bytes   int64
+	queued    []*geminiDeferredToolPart
+	waiting   map[string]*geminiDeferredToolPart
+	completed map[string]struct{}
+	bytes     int64
 }
 
 func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit int64) ([]map[string]any, error) {
+	if len(q.completed) > 0 {
+		parts = slices.DeleteFunc(parts, func(part map[string]any) bool {
+			call, _ := part["functionCall"].(map[string]any)
+			id, _ := call["id"].(string)
+			_, completed := q.completed[id]
+			return completed
+		})
+	}
 	if len(parts) == 0 {
 		return nil, nil
 	}
@@ -120,14 +130,21 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 		call, _ := part["functionCall"].(map[string]any)
 		id, _ := call["id"].(string)
 		_, stringArgs := call["args"].(string)
-		if id == "" && stringArgs && len(q.waiting) == 1 {
+		if _, completed := q.completed[id]; completed {
+			continue
+		}
+		if id == "" && stringArgs {
 			// A provider can omit the ID on later string fragments. An
 			// anonymous object is a separate native call without that ID.
+			name, _ := call["name"].(string)
 			for pendingID, pending := range q.waiting {
 				start, _ := pending.part["functionCall"].(map[string]any)
-				name, _ := call["name"].(string)
 				initialName, _ := start["name"].(string)
 				if name == initialName {
+					if id != "" {
+						id = "" // ambiguous among still-pending calls
+						break
+					}
 					id = pendingID
 				}
 			}
@@ -146,6 +163,10 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 				start["args"] = args
 				entry.waiting = false
 				delete(q.waiting, id)
+				if q.completed == nil {
+					q.completed = make(map[string]struct{})
+				}
+				q.completed[id] = struct{}{}
 			}
 			continue
 		}
