@@ -816,7 +816,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		}
 	}
 
-	if len(toolParts.waiting) > 0 {
+	if len(toolParts.queued) > 0 {
 		finishReason = ""
 		return streamResult(), errors.New("upstream ended before completing Gemini tool arguments")
 	}

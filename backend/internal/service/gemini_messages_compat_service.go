@@ -2464,7 +2464,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 		}
 	}
 
-	if len(toolParts.waiting) > 0 {
+	if len(toolParts.queued) > 0 {
 		return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs}, errors.New("upstream ended before completing Gemini tool arguments")
 	}
 	if openBlockIndex >= 0 {

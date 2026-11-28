@@ -29,6 +29,29 @@ func TestGeminiToolPartQueueRetainsLateThoughtSignature(t *testing.T) {
 	require.Equal(t, `{"q":"a"}`, call["args"])
 }
 
+func TestGeminiReadyToolRetainsSignatureWhileWaitingForEarlierOutput(t *testing.T) {
+	queue := geminiToolPartQueue{}
+	add := func(data string) []map[string]any {
+		t.Helper()
+		var part map[string]any
+		require.NoError(t, json.Unmarshal([]byte(data), &part))
+		ready, err := queue.add([]map[string]any{part}, len(data), 4096)
+		require.NoError(t, err)
+		return ready
+	}
+	require.Empty(t, add(`{"functionCall":{"id":"a","name":"lookup","args":"{\"q\":"}}`))
+	require.Empty(t, add(`{"functionCall":{"id":"b","args":"{\"q\":"}}`))
+	require.Empty(t, add(`{"functionCall":{"id":"b","args":"\"b\"}"}}`))
+	require.Empty(t, add(`{"functionCall":{"id":"b","name":"lookup"},"thoughtSignature":"verified"}`))
+	ready := add(`{"functionCall":{"id":"a","args":"\"a\"}"}}`)
+	require.Len(t, ready, 2)
+	require.Equal(t, "a", ready[0]["functionCall"].(map[string]any)["id"])
+	require.Equal(t, "b", ready[1]["functionCall"].(map[string]any)["id"])
+	require.Equal(t, "lookup", ready[1]["functionCall"].(map[string]any)["name"])
+	require.Equal(t, "verified", ready[1]["thoughtSignature"])
+	require.Empty(t, add(`{"functionCall":{"id":"b","name":"lookup","args":{"q":"b"}}}`))
+}
+
 func TestGeminiParallelToolStreams(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	tests := []struct {
@@ -52,6 +75,18 @@ func TestGeminiParallelToolStreams(t *testing.T) {
 			{`{"name":"read_file","args":{"path":"b"}}`},
 			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
 		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"identified_fragments_with_distinct_anonymous_string_call", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"name":"read_file","args":"{\"path\":\"b\"}"}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"queued_complete_identified_snapshot_is_not_replayed", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"c","name":"read_file","args":{"path":"c"}}`},
+			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`, `{"path":"c"}`}},
 		{"completed_interleaved_call_ignores_later_snapshot", [][]string{
 			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
 			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},

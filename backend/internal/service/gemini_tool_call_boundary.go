@@ -82,16 +82,17 @@ func (b *geminiToolCallBoundary) argumentsJSON(seenJSON string, args any) string
 // Identified argument fragments may arrive interleaved, but the downstream
 // Messages converter can only have one content block open at a time.
 type geminiDeferredToolPart struct {
-	part      map[string]any
-	arguments geminiTextDelta
-	waiting   bool
+	part       map[string]any
+	arguments  geminiTextDelta
+	upstreamID string
+	waiting    bool
 }
 
 type geminiToolPartQueue struct {
-	queued    []*geminiDeferredToolPart
-	waiting   map[string]*geminiDeferredToolPart
-	completed map[string]struct{}
-	bytes     int64
+	queued       []*geminiDeferredToolPart
+	deferredByID map[string]*geminiDeferredToolPart
+	completed    map[string]struct{}
+	bytes        int64
 }
 
 func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit int64) ([]map[string]any, error) {
@@ -129,18 +130,18 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 	for _, part := range parts {
 		call, _ := part["functionCall"].(map[string]any)
 		id, _ := call["id"].(string)
-		_, stringArgs := call["args"].(string)
+		textArgs, stringArgs := call["args"].(string)
 		if _, completed := q.completed[id]; completed {
 			continue
 		}
-		if id == "" && stringArgs {
-			// A provider can omit the ID on later string fragments. An
-			// anonymous object is a separate native call without that ID.
+		if id == "" && stringArgs && !geminiStartsArgumentContainer(textArgs) {
+			// Only a suffix can continue a uniquely named pending call
+			// without an ID. A separately started object can be another call.
 			name, _ := call["name"].(string)
-			for pendingID, pending := range q.waiting {
+			for pendingID, pending := range q.deferredByID {
 				start, _ := pending.part["functionCall"].(map[string]any)
 				initialName, _ := start["name"].(string)
-				if name == initialName {
+				if pending.waiting && name == initialName {
 					if id != "" {
 						id = "" // ambiguous among still-pending calls
 						break
@@ -149,9 +150,18 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 				}
 			}
 		}
-		if entry := q.waiting[id]; entry != nil {
+		if entry := q.deferredByID[id]; entry != nil {
+			start, _ := entry.part["functionCall"].(map[string]any)
+			name, _ := call["name"].(string)
+			priorName, _ := start["name"].(string)
+			if strings.TrimSpace(priorName) == "" && strings.TrimSpace(name) != "" {
+				start["name"] = name
+			}
 			if signature, ok := part["thoughtSignature"].(string); ok && signature != "" {
 				entry.part["thoughtSignature"] = signature
+			}
+			if !entry.waiting {
+				continue
 			}
 			args := call["args"]
 			if text, ok := args.(string); ok {
@@ -159,31 +169,36 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 				args = entry.arguments.seen.String()
 			}
 			if args != nil && !geminiIncompleteArguments(args) {
-				start, _ := entry.part["functionCall"].(map[string]any)
 				start["args"] = args
 				entry.waiting = false
-				delete(q.waiting, id)
-				if q.completed == nil {
-					q.completed = make(map[string]struct{})
-				}
-				q.completed[id] = struct{}{}
 			}
 			continue
 		}
-		entry := &geminiDeferredToolPart{part: part}
-		if id != "" && geminiStartsIncompleteArguments(call["args"]) {
-			text, _ := call["args"].(string)
-			entry.arguments.next(text)
-			entry.waiting = true
-			if q.waiting == nil {
-				q.waiting = make(map[string]*geminiDeferredToolPart)
+		entry := &geminiDeferredToolPart{part: part, upstreamID: id}
+		if id != "" {
+			if geminiStartsIncompleteArguments(call["args"]) {
+				entry.arguments.next(textArgs)
+				entry.waiting = true
 			}
-			q.waiting[id] = entry
+			if q.deferredByID == nil {
+				q.deferredByID = make(map[string]*geminiDeferredToolPart)
+			}
+			q.deferredByID[id] = entry
 		}
 		q.queued = append(q.queued, entry)
 	}
 	for len(q.queued) > 0 && !q.queued[0].waiting {
-		ready = append(ready, q.queued[0].part)
+		entry := q.queued[0]
+		ready = append(ready, entry.part)
+		if entry.upstreamID != "" {
+			// A ready call can still gain a signature while an earlier
+			// pending call blocks its position in the output queue.
+			delete(q.deferredByID, entry.upstreamID)
+			if q.completed == nil {
+				q.completed = make(map[string]struct{})
+			}
+			q.completed[entry.upstreamID] = struct{}{}
+		}
 		q.queued[0] = nil
 		q.queued = q.queued[1:]
 	}
@@ -202,8 +217,12 @@ func geminiIncompleteArguments(value any) bool {
 
 func geminiStartsIncompleteArguments(value any) bool {
 	text, _ := value.(string)
-	text = strings.TrimSpace(text)
 	// A suffix with a newly revealed call ID may belong to the already
 	// emitted anonymous call. Queue only fragments that start a new value.
-	return (strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[")) && geminiIncompleteArguments(value)
+	return geminiStartsArgumentContainer(text) && geminiIncompleteArguments(value)
+}
+
+func geminiStartsArgumentContainer(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[")
 }
