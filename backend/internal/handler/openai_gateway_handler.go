@@ -984,6 +984,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if c.Writer.Written() {
 						streamStarted = true
 					}
+					if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason {
+						// No upstream attempt was made. Exclude this account from
+						// further selection and retain any earlier upstream error.
+						failedAccountIDs[account.ID] = struct{}{}
+						if lastFailoverErr == nil {
+							lastFailoverErr = failoverErr
+						}
+						reqLog.Debug("openai.account_skipped_responses_tools_unsupported", zap.Int64("account_id", account.ID))
+						continue
+					}
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
@@ -1018,13 +1028,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					// A local capability skip should not mask an upstream
-					// failure from an account that could serve the request.
-					if lastFailoverErr == nil || failoverErr.Reason != service.OpenAIResponsesToolsUnsupportedReason {
-						lastFailoverErr = failoverErr
-					}
+					lastFailoverErr = failoverErr
 					if switchCount >= maxAccountSwitches {
-						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}
 					switchCount++

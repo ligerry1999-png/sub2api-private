@@ -64,6 +64,24 @@ func TestResponsesSolToolsSwitchAccount(t *testing.T) {
 	}
 }
 
+func TestResponsesSolToolsSkipIncompatibleAccountsWithoutSpendingUpstreamSwitches(t *testing.T) {
+	upstream := newAstraProCapturedUpstream(&http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(solToolsTestResponse)),
+	})
+	h, repo := newSolToolsFailoverHandler(t, solToolsTestAccounts(false, false, true), upstream)
+	h.maxAccountSwitches = 1
+	c, rec := newAstraProFailoverContext(t, solToolsTestRequest(false))
+
+	h.Responses(c)
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{3}, accountIDs)
+	require.Equal(t, 3, repo.selectorCalls())
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+}
+
 func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, tc := range []struct {
@@ -76,7 +94,7 @@ func TestResponsesSolToolsFailoverExhausted(t *testing.T) {
 		{"json", false, false, 10, 3},
 		{"stream_not_started", true, false, 10, 3},
 		{"stream_keepalive", true, true, 10, 3},
-		{"bounded", false, false, 0, 1},
+		{"no upstream switches", false, false, 0, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := newAstraProCapturedUpstream()
