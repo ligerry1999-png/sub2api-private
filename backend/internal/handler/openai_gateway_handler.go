@@ -2684,22 +2684,39 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// （RejectConflictingRequestFields）同一规则，对所有分组生效。放在白名单
 	// 之后，白名单的拒绝原因保持不变。
 	scanFields := requestmodel.ConflictingField
+	compositeGroup := apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite
 	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformOpenAI {
 		scanFields = requestmodel.ConflictingOpenAIField
 	}
-	if field, conflict := scanFields("application/json", firstMessage); conflict {
+	rejectField := func(field string) {
 		middleware2.MarkIngressRejected(c, middleware2.IngressRejectConflictingRequestFields)
 		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, fmt.Sprintf("response.create payload declares field %.64q more than once", field))
+	}
+	field, conflict := scanFields("application/json", firstMessage)
+	metadataField := ""
+	if conflict && compositeGroup {
+		strictField := field
+		field, conflict = requestmodel.ConflictingOpenAIField("application/json", firstMessage)
+		if !conflict {
+			metadataField = strictField
+		}
+	}
+	if conflict {
+		rejectField(field)
 		return
 	}
 	// Keep the client model in the frame for admission, response identity and usage.
 	// Apply the resolved upstream model through MapRequestModel on every turn.
 	wsRouteModel := reqModel
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+	if compositeGroup {
 		decision, resolveErr := h.compositeResolver.Resolve(c.Request.Context(), apiKey.Group.ID, reqModel, service.CompositeRouteEndpointResponses)
 		if resolveErr != nil {
 			reqLog.Error("openai.websocket_composite_route_failed", zap.Error(resolveErr))
 			closeOpenAIClientWS(wsConn, coderws.StatusInternalError, "Failed to resolve composite model route")
+			return
+		}
+		if metadataField != "" && (!decision.Matched || decision.TargetPlatform != service.PlatformOpenAI) {
+			rejectField(metadataField)
 			return
 		}
 		if decision.OAuthAmbiguous() {
@@ -2713,7 +2730,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 	}
 	ctx = c.Request.Context()
-	if apiKey.Group != nil && apiKey.Group.Platform == service.PlatformComposite {
+	if compositeGroup {
 		platform, ok := service.ResolvedTargetPlatformFromContext(ctx)
 		if !ok || !isResponsesWebSocketCompositePlatform(platform) {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Responses WebSocket API only supports OpenAI-compatible models for composite groups")

@@ -35,7 +35,7 @@ func newRequestFieldConflictTestRouter(apiKey *service.APIKey) (*gin.Engine, *[]
 		c.Status(http.StatusOK)
 	}
 	for _, path := range []string{
-		"/v1/messages", "/v1/responses", "/v1/chat/completions", "/v1/images/edits", "/v1/live",
+		"/v1/messages", "/v1/responses", "/v1/responses/*subpath", "/v1/chat/completions", "/v1/images/edits", "/v1/live",
 		"/v1beta/models/*modelAction",
 	} {
 		router.POST(path, handler)
@@ -162,6 +162,24 @@ func TestRejectConflictingRequestFieldsMultipart(t *testing.T) {
 	}
 }
 
+func TestImageEditMultipartModelComesFromForm(t *testing.T) {
+	apiKey := allowlistAPIKey(true, "gpt-image-2")
+	apiKey.Group.Platform = service.PlatformOpenAI
+	router, bodies := newRequestFieldConflictTestRouter(apiKey)
+	var body bytes.Buffer
+	body.WriteString(`{"model":"preamble-only"}` + "\r\n")
+	writer := multipart.NewWriter(&body)
+	require.NoError(t, writer.WriteField("model", "gpt-image-2"))
+	require.NoError(t, writer.WriteField("prompt", "A blue circle"))
+	require.NoError(t, writer.Close())
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", bytes.NewReader(body.Bytes()))
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{body.String()}, *bodies)
+}
+
 func TestRejectConflictingRequestFieldsLiveSessionModel(t *testing.T) {
 	router, _ := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
 
@@ -284,7 +302,7 @@ func TestRejectConflictingRequestFieldsMarksIngressReject(t *testing.T) {
 
 func TestRequestFieldConflictUsesNativeOpenAIMetadataKeySemantics(t *testing.T) {
 	const body = `{"model":"gpt-6.1-sol","input":"hello","metadata":{"user_id":"owner","USER_ID":"display"}}`
-	for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
+	for _, path := range []string{"/v1/responses", "/v1/responses/compact", "/v1/responses/input_tokens", "/v1/chat/completions"} {
 		t.Run(path, func(t *testing.T) {
 			key := allowlistAPIKey(false)
 			key.Group.Platform = service.PlatformOpenAI

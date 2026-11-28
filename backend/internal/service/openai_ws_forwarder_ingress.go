@@ -229,6 +229,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return rebuilt, nil
 	}
 
+	scanFields := requestmodel.ConflictingField
+	if account.IsOpenAI() {
+		scanFields = requestmodel.ConflictingOpenAIField
+	}
 	parseClientPayload := func(turn int, raw []byte) (openAIWSClientPayload, error) {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
@@ -239,7 +243,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		// 帧内重复字段会让这里 gjson 读到的首个值与后续重编码/上游读到的值分叉
 		// （GHSA-p3r4-jcm3-2hph），在读取任何字段之前拒绝。
-		if field, conflict := requestmodel.ConflictingField("application/json", trimmed); conflict {
+		if field, conflict := scanFields("application/json", trimmed); conflict {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 		}
 

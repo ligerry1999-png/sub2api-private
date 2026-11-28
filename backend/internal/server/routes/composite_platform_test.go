@@ -134,6 +134,51 @@ func TestCompositeTargetPlatformMiddlewareUsesExplicitRouteAndRewritesBody(t *te
 	require.Equal(t, http.StatusNoContent, w.Code)
 }
 
+func TestCompositeMetadataFollowsResolvedProtocol(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const (
+		path     = "/backend-api/codex/responses"
+		metadata = `{"user_id":"owner","USER_ID":"label"}`
+	)
+	for _, platform := range []string{service.PlatformOpenAI, service.PlatformAnthropic} {
+		t.Run(platform, func(t *testing.T) {
+			const groupID = int64(1)
+			resolver := service.NewCompositeRouteResolver(compositeRouteRepoStub{
+				routes: []service.CompositeModelRoute{{
+					GroupID: groupID, PublicModel: "public-alias", MatchType: service.CompositeRouteMatchExact,
+					TargetPlatform: platform, UpstreamModel: "upstream-model", Endpoint: service.CompositeRouteEndpointAny, Enabled: true,
+				}},
+			})
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+					Group: &service.Group{ID: groupID, Platform: service.PlatformComposite},
+				})
+				c.Next()
+			})
+			router.Use(servermiddleware.GroupModelAllowlist(), servermiddleware.RejectConflictingRequestFields(), compositeTargetPlatformMiddleware(resolver))
+			router.POST(path, func(c *gin.Context) {
+				require.Equal(t, service.PlatformOpenAI, getGroupPlatform(c))
+				body, err := io.ReadAll(c.Request.Body)
+				require.NoError(t, err)
+				require.JSONEq(t, `{"model":"upstream-model","metadata":`+metadata+`}`, string(body))
+				c.Status(http.StatusNoContent)
+			})
+
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"public-alias","metadata":`+metadata+`}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if platform == service.PlatformOpenAI {
+				require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+			} else {
+				require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+				require.Contains(t, w.Body.String(), "metadata.USER_ID")
+			}
+		})
+	}
+}
+
 func TestCompositeTargetPlatformMiddlewareRewritesNestedLiveModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

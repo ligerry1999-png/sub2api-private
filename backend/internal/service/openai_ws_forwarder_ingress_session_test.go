@@ -597,7 +597,7 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_FollowupCreateCa
 	require.Equal(t, "resp_omit_model_1", gjson.GetBytes(firstEvent, "response.id").String())
 
 	writeCtx, cancelWrite = context.WithTimeout(context.Background(), 3*time.Second)
-	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","stream":false,"previous_response_id":"resp_omit_model_1"}`))
+	err = clientConn.Write(writeCtx, coderws.MessageText, []byte(`{"type":"response.create","stream":false,"previous_response_id":"resp_omit_model_1","metadata":{"user_id":"owner","USER_ID":"label"}}`))
 	cancelWrite()
 	require.NoError(t, err)
 
@@ -619,6 +619,37 @@ func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_FollowupCreateCa
 	require.Equal(t, "gpt-5.1", gjson.Get(requestToJSONString(captureConn.writes[0]), "model").String())
 	require.Equal(t, "gpt-5.1", gjson.Get(requestToJSONString(captureConn.writes[1]), "model").String())
 	require.Equal(t, "resp_omit_model_1", gjson.Get(requestToJSONString(captureConn.writes[1]), "previous_response_id").String())
+	require.JSONEq(t, `{"user_id":"owner","USER_ID":"label"}`, gjson.Get(requestToJSONString(captureConn.writes[1]), "metadata").Raw)
+}
+
+func TestPassthroughWebSocketPreservesCaseSensitiveMetadata(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	upstream := newStagedPassthroughConn()
+	svc := newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream)
+	server, serverErr := startPassthroughLifecycleServer(t, ctx, svc, passthroughLifecycleAccount())
+	defer server.Close()
+	client := dialPassthroughLifecycleClient(t, server)
+	defer func() { _ = client.CloseNow() }()
+	require.NotEmpty(t, requirePassthroughUpstreamWrite(t, upstream, time.Second))
+	upstream.Send(`{"type":"response.completed","response":{"id":"resp_metadata_1","model":"gpt-5.1"}}`)
+	_, err := readPassthroughLifecycleFrame(t, client, time.Second)
+	require.NoError(t, err)
+
+	const metadata = `{"user_id":"owner","USER_ID":"label"}`
+	require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.1","metadata":`+metadata+`}`)))
+	frame := requirePassthroughUpstreamWrite(t, upstream, time.Second)
+	require.JSONEq(t, metadata, gjson.GetBytes(frame, "metadata").Raw)
+	_ = client.Close(coderws.StatusNormalClosure, "done")
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			require.Contains(t, err.Error(), "StatusNormalClosure")
+		}
+	case <-ctx.Done():
+		t.Fatal("passthrough session did not close")
+	}
 }
 
 func TestOpenAIGatewayService_ProxyResponsesWebSocketFromClient_CodexImageBridgeRespectsResponsesLite(t *testing.T) {

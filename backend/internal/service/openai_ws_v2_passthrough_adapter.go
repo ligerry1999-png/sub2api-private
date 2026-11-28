@@ -971,6 +971,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return restoreCodexToolNamesFromContext(c, payload)
 		},
 	}
+	scanFields := requestmodel.ConflictingField
+	if account.IsOpenAI() {
+		scanFields = requestmodel.ConflictingOpenAIField
+	}
 	policyClientConn := &openAIWSPolicyEnforcingFrameConn{
 		inner: clientFrameConn,
 		// 注意线程安全：filter 仅在 runClientToUpstream 这一条
@@ -984,7 +988,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			// passthrough 原样转发 session.update 等所有客户端事件；任何帧内的重复
 			// 字段都会让网关（gjson 取首个、sjson 只改首个）与上游读到不同的值
 			// （GHSA-p3r4-jcm3-2hph），在读取任何字段之前拒绝。
-			if field, conflict := requestmodel.ConflictingField("application/json", payload); conflict {
+			if field, conflict := scanFields("application/json", payload); conflict {
 				return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, fmt.Sprintf("websocket request payload declares field %.64q more than once", field), nil)
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())

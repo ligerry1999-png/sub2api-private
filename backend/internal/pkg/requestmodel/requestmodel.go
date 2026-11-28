@@ -39,6 +39,15 @@ func IsLiveRequestRoute(routePath string) bool {
 	return liveRequestRoutes[strings.TrimSpace(routePath)]
 }
 
+func usesMultipartImageEditBody(routePath string) bool {
+	switch routePath {
+	case "/v1/images/edits", "/images/edits", "/v1/image-jobs/images/edits", "/image-jobs/images/edits":
+		return true
+	default:
+		return false
+	}
+}
+
 // FromBodyCandidates 按入口返回所有可被下游解析器绑定的模型值：
 // Live 入口取 session 候选（为空回落顶层候选），其余入口取顶层候选
 // （为空回落 session 候选）。候选包含重复键、大小写变体的全部出现。
@@ -47,9 +56,13 @@ func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 	models, sessions, hasParts := multipartModelCandidates(contentType, body)
 	doc := TrimUTF8BOM(body)
 	if hasParts && LooksLikeJSON(doc) {
-		// A form can have a text preamble. Only valid leading JSON can supply
-		// an additional interpretation of an otherwise parseable form.
-		doc = leadingJSONValue(doc)
+		if usesMultipartImageEditBody(routePath) {
+			doc = nil
+		} else {
+			// Only valid leading JSON can supply an additional interpretation
+			// when the route can pass the body to a JSON handler.
+			doc = leadingJSONValue(doc)
+		}
 	}
 	if LooksLikeJSON(doc) {
 		// 按内容识别 JSON，不看 Content-Type：JSON handler 不校验请求头，且宽容

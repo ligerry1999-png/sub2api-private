@@ -12,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const compositeMetadataConflictKey = "gateway_composite_metadata_conflict"
+
 // RejectConflictingRequestFields 拒绝「同名字段重复声明」的网关请求。
 //
 // 挂载位置：每条网关链的 GroupModelAllowlist 之后、compositeTarget 之前，
@@ -58,25 +60,62 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		}
 		requestmodel.ResetRequestBody(c.Request, body)
 
-		scan := requestmodel.ConflictingField
-		if key, ok := GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil &&
-			key.Group.Platform == service.PlatformOpenAI && c.Request.URL != nil {
-			path := c.Request.URL.Path
-			if strings.HasSuffix(path, "/responses") || strings.HasSuffix(path, "/responses/compact") ||
-				strings.HasSuffix(path, "/chat/completions") {
-				scan = requestmodel.ConflictingOpenAIField
+		platform := ""
+		if key, ok := GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil {
+			platform = key.Group.Platform
+		}
+		checkOpenAIMetadata := (platform == service.PlatformOpenAI || platform == service.PlatformComposite) && openAIMetadataRoute(c)
+		contentType := c.GetHeader("Content-Type")
+		var field string
+		var conflict bool
+		if checkOpenAIMetadata && platform == service.PlatformOpenAI {
+			field, conflict = requestmodel.ConflictingOpenAIField(contentType, body)
+		} else {
+			field, conflict = requestmodel.ConflictingFieldForRoute(c.FullPath(), contentType, body)
+		}
+		if conflict && checkOpenAIMetadata && platform == service.PlatformComposite {
+			strictField := field
+			field, conflict = requestmodel.ConflictingOpenAIField(contentType, body)
+			if !conflict {
+				// Only case variations of a metadata key depend on the target.
+				c.Set(compositeMetadataConflictKey, strictField)
 			}
 		}
-		field, conflict := scan(c.GetHeader("Content-Type"), body)
 		if !conflict {
 			c.Next()
 			return
 		}
-		MarkIngressRejected(c, IngressRejectConflictingRequestFields)
-		// 字段名来自客户端请求体，回显时加引号并限制在 64 个字符以内。
-		writeGatewayInvalidRequest(c, http.StatusBadRequest, fmt.Sprintf("Request body declares field %.64q more than once", field))
-		c.Abort()
+		abortConflictingRequestField(c, field)
 	}
+}
+
+func openAIMetadataRoute(c *gin.Context) bool {
+	switch c.FullPath() {
+	case "/responses", "/v1/responses", "/backend-api/codex/responses", "/chat/completions", "/v1/chat/completions":
+		return true
+	case "/responses/*subpath", "/v1/responses/*subpath", "/backend-api/codex/responses/*subpath":
+		switch c.Param("subpath") {
+		case "/compact", "/input_tokens":
+			return true
+		}
+	}
+	return false
+}
+
+// RejectCompositeMetadataConflict checks target-dependent metadata before model rewriting.
+func RejectCompositeMetadataConflict(c *gin.Context, decision service.CompositeRouteDecision) bool {
+	if field := c.GetString(compositeMetadataConflictKey); field != "" && (!decision.Matched || decision.TargetPlatform != service.PlatformOpenAI) {
+		abortConflictingRequestField(c, field)
+		return true
+	}
+	return false
+}
+
+func abortConflictingRequestField(c *gin.Context, field string) {
+	MarkIngressRejected(c, IngressRejectConflictingRequestFields)
+	// 字段名来自客户端请求体，回显时加引号并限制在 64 个字符以内。
+	writeGatewayInvalidRequest(c, http.StatusBadRequest, fmt.Sprintf("Request body declares field %.64q more than once", field))
+	c.Abort()
 }
 
 // writeGatewayInvalidRequest 按入口协议输出 invalid_request_error：

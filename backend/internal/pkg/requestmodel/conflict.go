@@ -66,16 +66,21 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, true)
+	return conflictingField(contentType, body, true, false)
+}
+
+// ConflictingFieldForRoute follows the multipart parser used by image edits.
+func ConflictingFieldForRoute(routePath, contentType string, body []byte) (string, bool) {
+	return conflictingField(contentType, body, true, usesMultipartImageEditBody(routePath))
 }
 
 // ConflictingOpenAIField keeps metadata keys case-sensitive on native OpenAI
 // routes, which treat metadata as a string map.
 func ConflictingOpenAIField(contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, false)
+	return conflictingField(contentType, body, false, false)
 }
 
-func conflictingField(contentType string, body []byte, foldMetadataUserID bool) (string, bool) {
+func conflictingField(contentType string, body []byte, foldMetadataUserID, multipartImageEdit bool) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
@@ -89,7 +94,7 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID bool) 
 	}
 
 	field, conflict, parts := multipartConflictingField(contentType, body, foldMetadataUserID)
-	if !looksJSON {
+	if !looksJSON || (multipartImageEdit && parts > 0) {
 		return field, conflict
 	}
 	if parts > 0 {

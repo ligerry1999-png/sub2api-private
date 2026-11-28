@@ -663,27 +663,31 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 		// 解析保持一致），避免顶层 model 别名与 session 模型不一致时改错对象。
 		routePath := c.FullPath()
 		model := requestmodel.FromBodyForRoute(routePath, c.GetHeader("Content-Type"), body)
+		var decision service.CompositeRouteDecision
 		if model != "" {
-			decision, err := resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
+			decision, err = resolver.Resolve(c.Request.Context(), apiKey.Group.ID, model, compositeRouteEndpointForPath(c.Request.URL.Path))
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"type": "server_error", "message": "Failed to resolve composite model route"}})
 				c.Abort()
 				return
 			}
-			// 含 OAuth 账号的跨平台歧义是分组配置错误：拒绝而不是放行。否则未解析的
-			// 请求落到默认 Anthropic handler，handler 再按模型名前缀另猜平台，
-			// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
-			if decision.OAuthAmbiguous() {
-				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
-				c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": decision.AmbiguousMessage()}})
-				return
-			}
-			if decision.Matched {
-				c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
-				if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
-					if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
-						body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
-					}
+		}
+		if middleware.RejectCompositeMetadataConflict(c, decision) {
+			return
+		}
+		// 含 OAuth 账号的跨平台歧义是分组配置错误：拒绝而不是放行。否则未解析的
+		// 请求落到默认 Anthropic handler，handler 再按模型名前缀另猜平台，
+		// OAuth 凭据被送进不匹配的协议管线（如 ChatGPT token 发往 Anthropic）。
+		if decision.OAuthAmbiguous() {
+			service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"type": "invalid_request_error", "message": decision.AmbiguousMessage()}})
+			return
+		}
+		if decision.Matched {
+			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
+			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
+				if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
+					body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
 				}
 			}
 		}
