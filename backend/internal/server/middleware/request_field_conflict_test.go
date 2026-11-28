@@ -36,7 +36,7 @@ func newRequestFieldConflictTestRouter(apiKey *service.APIKey) (*gin.Engine, *[]
 		c.Status(http.StatusOK)
 	}
 	for _, path := range []string{
-		"/v1/messages", "/v1/responses", "/v1/responses/*subpath", "/v1/chat/completions", "/v1/live",
+		"/v1/messages", "/v1/responses", "/v1/responses/*subpath", "/v1/chat/completions", "/v1/live", "/v1/systemone",
 		"/v1/images/edits", "/v1/images/generations", "/v1/images/edits/async", "/v1/images/generations/async",
 		"/v1/image-jobs/images/edits", "/v1/image-jobs/images/generations",
 		"/v1beta/models/*modelAction",
@@ -196,6 +196,20 @@ func TestRejectConflictingRequestFieldsLiveSessionModel(t *testing.T) {
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "session.model") {
 		t.Fatalf("conflicting session.model must be rejected, got %d: %s", w.Code, w.Body.String())
 	}
+}
+
+func TestRejectConflictingRequestFieldsKeepsSystemOneQuestionIDs(t *testing.T) {
+	router, bodies := newRequestFieldConflictTestRouter(allowlistAPIKey(false))
+	const body = `{"model":"jev-latest","state":{"x":"one","X":"two"},"questions":{"q":{"type":"noul"},"Q":{"type":"noul"}}}`
+	w := doJSON(t, router, http.MethodPost, "/v1/systemone", body)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, []string{body}, *bodies)
+
+	duplicate := strings.Replace(body, `"Q"`, `"q"`, 1)
+	w = doJSON(t, router, http.MethodPost, "/v1/systemone", duplicate)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "questions.q")
+	require.Len(t, *bodies, 1)
 }
 
 // GET/DELETE 不带需要检查的请求体：中间件不读取，直接放行。

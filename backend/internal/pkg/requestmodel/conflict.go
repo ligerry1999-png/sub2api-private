@@ -66,21 +66,21 @@ func LooksLikeJSON(body []byte) bool {
 // 本身拒绝这种深度），其后的同层成员仍继续检查。扫描在首个顶层值结束时停止，
 // 与 gjson 读取的范围一致（其后的内容 encoding/json 会拒绝）。
 func ConflictingField(contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, true, false)
+	return conflictingField(contentType, body, true, false, false)
 }
 
-// ConflictingFieldForRoute follows the multipart parser used by image requests.
+// ConflictingFieldForRoute follows the request format accepted by each gateway.
 func ConflictingFieldForRoute(routePath, contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, true, usesMultipartImageBody(routePath))
+	return conflictingField(contentType, body, true, usesMultipartImageBody(routePath), routePath == "/v1/systemone")
 }
 
 // ConflictingOpenAIField keeps metadata keys case-sensitive on native OpenAI
 // routes, which treat metadata as a string map.
 func ConflictingOpenAIField(contentType string, body []byte) (string, bool) {
-	return conflictingField(contentType, body, false, false)
+	return conflictingField(contentType, body, false, false, false)
 }
 
-func conflictingField(contentType string, body []byte, foldMetadataUserID, multipartImage bool) (string, bool) {
+func conflictingField(contentType string, body []byte, foldMetadataUserID, multipartImage, systemOne bool) (string, bool) {
 	// 两种解读都要检查：JSON handler 不看请求头，按 JSON 读首个值；multipart
 	// handler 按 boundary 解析，并跳过首个 boundary 之前的前导内容（RFC 2046
 	// preamble），前导内容可以是任意 JSON。
@@ -88,7 +88,7 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID, multi
 	looksJSON := LooksLikeJSON(doc)
 	if !isMultipartContentType(contentType) {
 		if looksJSON {
-			return scanDuplicateMember(doc, foldMetadataUserID)
+			return scanDuplicateMember(doc, foldMetadataUserID, systemOne)
 		}
 		return "", false
 	}
@@ -105,7 +105,7 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID, multi
 			return field, conflict
 		}
 	}
-	if jsonField, jsonConflict := scanDuplicateMember(doc, foldMetadataUserID); jsonConflict {
+	if jsonField, jsonConflict := scanDuplicateMember(doc, foldMetadataUserID, systemOne); jsonConflict {
 		return jsonField, true
 	}
 	if conflict || parts == 0 {
@@ -154,6 +154,7 @@ type scanFrame struct {
 type duplicateScanner struct {
 	body               []byte
 	foldMetadataUserID bool
+	systemOne          bool
 	stack              []scanFrame
 	hashes             []uint64
 	hash               maphash.Hash
@@ -161,8 +162,8 @@ type duplicateScanner struct {
 	names              []byte
 }
 
-func scanDuplicateMember(body []byte, foldMetadataUserID bool) (string, bool) {
-	s := duplicateScanner{body: body, foldMetadataUserID: foldMetadataUserID}
+func scanDuplicateMember(body []byte, foldMetadataUserID, systemOne bool) (string, bool) {
+	s := duplicateScanner{body: body, foldMetadataUserID: foldMetadataUserID, systemOne: systemOne}
 	s.hash.SetSeed(conflictHashSeed)
 	overflow := 0 // 超过 maxConflictDepth 后未闭合的括号数
 	for i := 0; i < len(body); {
@@ -224,6 +225,11 @@ func (s *duplicateScanner) push(object bool) {
 			s.names = appendMemberName(s.names[:0], s.body[parent.keyStart:parent.keyEnd], parent.keyEscaped, false)
 			metadata = bytes.EqualFold(s.names, []byte("metadata"))
 			fold = !metadata && !isFreeformMember(s.names, n > 1)
+			if s.systemOne && n == 1 && (bytes.EqualFold(s.names, []byte("questions")) || bytes.EqualFold(s.names, []byte("state"))) {
+				// System One treats these maps as case-sensitive. Its own
+				// request validator also checks each typed question.
+				fold = false
+			}
 		}
 	}
 	s.stack = append(s.stack, scanFrame{object: object, fold: fold, metadata: metadata, wantKey: object, hashStart: len(s.hashes)})
@@ -512,7 +518,7 @@ func multipartConflictingField(contentType string, body []byte, foldMetadataUser
 			continue
 		}
 		if doc := TrimUTF8BOM(data); LooksLikeJSON(doc) {
-			if field, conflict := scanDuplicateMember(doc, foldMetadataUserID); conflict {
+			if field, conflict := scanDuplicateMember(doc, foldMetadataUserID, false); conflict {
 				return "session." + field, true, parts
 			}
 		}
