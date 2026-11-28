@@ -177,6 +177,43 @@ func TestOpenAINativeStreamKeepaliveThenFailoverContinuesWithNextAccount(t *test
 	require.Empty(t, rec.Result().Header.Values("X-Request-Id"), "headers were committed by the keepalive, not the second account")
 }
 
+func TestCodexKeepaliveDoesNotCommitHeadersBeforeFailover(t *testing.T) {
+	for _, tc := range []struct {
+		accountType string
+		clientUA    string
+	}{
+		{accountType: AccountTypeOAuth},
+		{accountType: AccountTypeAPIKey, clientUA: "codex_cli_rs/0.146.0"},
+	} {
+		t.Run(tc.accountType, func(t *testing.T) {
+			service := newKeepaliveForwardService(1)
+			c, rec := newKeepaliveForwardContext()
+			c.Request.Header.Set("User-Agent", tc.clientUA)
+			_, err := service.handleStreamingResponse(c.Request.Context(), stalledKeepaliveResponse(upstreamKeepaliveEvent), c,
+				&Account{ID: 1, Platform: PlatformOpenAI, Type: tc.accountType}, time.Now(), "model", "model")
+			var failover *UpstreamFailoverError
+			require.ErrorAs(t, err, &failover)
+			require.False(t, c.Writer.Written())
+			require.Empty(t, rec.Body.String())
+
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body: io.NopCloser(strings.NewReader(
+					`data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n" +
+						`data: {"type":"response.completed","response":{"id":"resp_next","usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n")),
+			}
+			resp.Header.Set(openAICodexTurnStateHeader, "turn-state-next")
+			_, err = service.handleStreamingResponse(c.Request.Context(), resp, c,
+				&Account{ID: 2, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, time.Now(), "model", "model")
+			require.NoError(t, err)
+			require.Equal(t, "turn-state-next", rec.Result().Header.Get(openAICodexTurnStateHeader))
+			require.Contains(t, rec.Body.String(), `"delta":"hello"`)
+			require.NotContains(t, rec.Body.String(), "resp_stalled")
+		})
+	}
+}
+
 // Keepalive events after output started keep their place in the stream: not dropped, not repeated.
 func TestOpenAINativeStreamKeepaliveAfterOutputStaysInOrder(t *testing.T) {
 	svc := newKeepaliveForwardService(0)

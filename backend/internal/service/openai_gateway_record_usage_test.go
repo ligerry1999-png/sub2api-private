@@ -1177,46 +1177,54 @@ func TestOpenAIGatewayServiceRecordUsage_ClampsActualInputTokensToZero(t *testin
 }
 
 func TestOpenAIGatewayServiceRecordUsage_GPT56SeparatesCacheWriteForBillingAndStats(t *testing.T) {
-	usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
-	userRepo := &openAIRecordUsageUserRepoStub{}
-	subRepo := &openAIRecordUsageSubRepoStub{}
-	svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
-	svc.billingService = NewBillingService(svc.cfg, &PricingService{pricingData: map[string]*LiteLLMModelPricing{
-		"gpt-5.6-sol": {
-			InputCostPerToken:       5e-6,
-			OutputCostPerToken:      30e-6,
-			CacheReadInputTokenCost: 0.5e-6,
-		},
-	}})
+	for name, cacheCreation := range map[string]struct{ aggregate, fiveMinute int }{
+		"aggregate":               {aggregate: 200},
+		"lifetime breakdown only": {fiveMinute: 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+			userRepo := &openAIRecordUsageUserRepoStub{}
+			subRepo := &openAIRecordUsageSubRepoStub{}
+			svc := newOpenAIRecordUsageServiceForTest(usageRepo, userRepo, subRepo, nil)
+			svc.billingService = NewBillingService(svc.cfg, &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+				"gpt-5.6-sol": {
+					InputCostPerToken:       5e-6,
+					OutputCostPerToken:      30e-6,
+					CacheReadInputTokenCost: 0.5e-6,
+				},
+			}})
 
-	err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
-		Result: &OpenAIForwardResult{
-			RequestID: "resp_gpt56_cache_write",
-			Usage: OpenAIUsage{
-				InputTokens:              1000,
-				OutputTokens:             50,
-				CacheCreationInputTokens: 200,
-				CacheReadInputTokens:     100,
-			},
-			Model:    "gpt-5.6-sol",
-			Duration: time.Second,
-		},
-		APIKey:  &APIKey{ID: 1056},
-		User:    &User{ID: 2056},
-		Account: &Account{ID: 3056},
-	})
+			err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+				Result: &OpenAIForwardResult{
+					RequestID: "resp_gpt56_cache_write",
+					Usage: OpenAIUsage{
+						InputTokens:              1000,
+						OutputTokens:             50,
+						CacheCreationInputTokens: cacheCreation.aggregate,
+						CacheCreation5mTokens:    cacheCreation.fiveMinute,
+						CacheReadInputTokens:     100,
+					},
+					Model:    "gpt-5.6-sol",
+					Duration: time.Second,
+				},
+				APIKey:  &APIKey{ID: 1056},
+				User:    &User{ID: 2056},
+				Account: &Account{ID: 3056},
+			})
 
-	require.NoError(t, err)
-	require.NotNil(t, usageRepo.lastLog)
-	require.Equal(t, 700, usageRepo.lastLog.InputTokens)
-	require.Equal(t, 200, usageRepo.lastLog.CacheCreationTokens)
-	require.Equal(t, 100, usageRepo.lastLog.CacheReadTokens)
-	require.Equal(t, 1050, usageRepo.lastLog.TotalTokens())
-	require.InDelta(t, 700*5e-6, usageRepo.lastLog.InputCost, 1e-12)
-	require.InDelta(t, 200*6.25e-6, usageRepo.lastLog.CacheCreationCost, 1e-12)
-	require.InDelta(t, 100*0.5e-6, usageRepo.lastLog.CacheReadCost, 1e-12)
-	require.InDelta(t, 50*30e-6, usageRepo.lastLog.OutputCost, 1e-12)
-	require.InDelta(t, usageRepo.lastLog.TotalCost*1.1, usageRepo.lastLog.ActualCost, 1e-12)
+			require.NoError(t, err)
+			require.NotNil(t, usageRepo.lastLog)
+			require.Equal(t, 700, usageRepo.lastLog.InputTokens)
+			require.Equal(t, 200, usageRepo.lastLog.CacheCreationTokens)
+			require.Equal(t, 100, usageRepo.lastLog.CacheReadTokens)
+			require.Equal(t, 1050, usageRepo.lastLog.TotalTokens())
+			require.InDelta(t, 700*5e-6, usageRepo.lastLog.InputCost, 1e-12)
+			require.InDelta(t, 200*6.25e-6, usageRepo.lastLog.CacheCreationCost, 1e-12)
+			require.InDelta(t, 100*0.5e-6, usageRepo.lastLog.CacheReadCost, 1e-12)
+			require.InDelta(t, 50*30e-6, usageRepo.lastLog.OutputCost, 1e-12)
+			require.InDelta(t, usageRepo.lastLog.TotalCost*1.1, usageRepo.lastLog.ActualCost, 1e-12)
+		})
+	}
 }
 
 func TestOpenAIGatewayServiceRecordUsage_Gpt54LongContextBillingDisabledWhenGroupAndAccountOff(t *testing.T) {

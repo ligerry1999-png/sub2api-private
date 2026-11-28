@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -79,9 +80,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	} else {
 		s.relayOpenAICodexTurnState(c, account, resp.Header)
 	}
-	// The turn-state belongs to this attempt. Preserve it on successful responses
-	// without sending a failed attempt's state on an early heartbeat.
-	turnStatePending := strings.TrimSpace(attemptResponseHeaders.Get(openAICodexTurnStateHeader)) != "" && !c.Writer.Written()
+	// A failed attempt may omit turn state even when the next Codex account
+	// will supply it. Keep the response headers writable for the winning attempt.
+	codexRequest := openai.IsCodexOfficialClientByHeaders(c.GetHeader("User-Agent"), c.GetHeader("originator")) ||
+		strings.TrimSpace(c.GetHeader(openAICodexTurnStateHeader)) != "" ||
+		(s.cfg != nil && s.cfg.Gateway.ForceCodexCLI)
+	turnStatePending := !c.Writer.Written() && (account.IsOpenAIOAuthLike() || codexRequest ||
+		strings.TrimSpace(attemptResponseHeaders.Get(openAICodexTurnStateHeader)) != "")
 
 	// Set SSE response headers
 	c.Header("Content-Type", "text/event-stream")

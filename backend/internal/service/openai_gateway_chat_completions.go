@@ -966,7 +966,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
-			updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload))
+			updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload), false)
 		}
 		if strings.TrimSpace(event.Type) == "response.failed" || strings.TrimSpace(event.Type) == "error" {
 			payloadBytes := []byte(payload)

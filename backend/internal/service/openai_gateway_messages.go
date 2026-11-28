@@ -950,7 +950,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 						acc.ProcessEvent(&event)
 						recordPrior(&event)
 						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
-							updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload))
+							updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload), false)
 							if response.Usage == nil {
 								response.Usage = event.Usage
 							}
@@ -997,7 +997,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			recordPrior(&event)
 
 			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
-				updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload))
+				updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload), false)
 				if response.Usage == nil {
 					response.Usage = event.Usage
 				}
@@ -1148,7 +1148,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(eventType) || isBareErrorEvent
 		if isTerminalEvent {
 			terminalEventType = eventType
-			updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload))
+			updateOpenAICompatTerminalUsage(&usage, &event, []byte(payload), true)
 			if event.Response != nil {
 				if id := strings.TrimSpace(event.Response.ID); id != "" {
 					responseID = id
@@ -1518,9 +1518,9 @@ func buildAnthropicStreamErrorSSE(errType, message string) string {
 	return "event: error\ndata: " + string(payload) + "\n\n"
 }
 
-func updateOpenAICompatTerminalUsage(usage *OpenAIUsage, event *apicompat.ResponsesStreamEvent, payload []byte) {
+func updateOpenAICompatTerminalUsage(usage *OpenAIUsage, event *apicompat.ResponsesStreamEvent, payload []byte, preferTopLevel bool) {
 	typed, path := event.Usage, "usage"
-	if event.Response != nil && event.Response.Usage != nil {
+	if event.Response != nil && event.Response.Usage != nil && (!preferTopLevel || typed == nil) {
 		typed, path = event.Response.Usage, "response.usage"
 	}
 	if typed == nil {
