@@ -33,6 +33,8 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		nextPrevious      string
 		store             bool
 		firstTurnUnstored bool
+		middleTurn        bool
+		middleTurnStored  bool
 		nextTurnUnstored  bool
 		independent       bool
 		wantReconnect     bool
@@ -58,6 +60,12 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			nextFields: search, nextInput: toolOutput, wantReconnect: true, wantTypes: []string{"function_call_output"}},
 		{name: "unstored search keeps provider-resolved stored parent", accountType: AccountTypeOAuth, store: true, nextTurnUnstored: true,
 			nextPrevious: "resp_external_stored", nextFields: search, nextInput: userInput, wantReconnect: true, wantTypes: []string{"message"}},
+		{name: "older unstored local parent needs full history", accountType: AccountTypeOAuth, store: true, firstTurnUnstored: true,
+			middleTurn: true, nextTurnUnstored: true, firstOutput: firstOutput,
+			nextFields: search, nextInput: toolOutput, wantFailClose: true},
+		{name: "intervening stored turn cannot persist older local parent", accountType: AccountTypeOAuth, store: true, firstTurnUnstored: true,
+			middleTurn: true, middleTurnStored: true, nextTurnUnstored: true, firstOutput: firstOutput,
+			nextFields: search, nextInput: toolOutput, wantFailClose: true},
 		{name: "string input continuation becomes a user message", accountType: AccountTypeOAuth, nextFields: search, nextInput: `"continue"`, wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "independent string input keeps shorthand", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
 	} {
@@ -135,6 +143,12 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			}
 			write(tc.store && !tc.firstTurnUnstored, tc.firstFields, input)
 			read("resp_first")
+			writesBeforeSearch := 1
+			if tc.middleTurn {
+				write(tc.middleTurnStored, "", userInput)
+				read("resp_second")
+				writesBeforeSearch++
+			}
 			previous := tc.nextPrevious
 			if previous == "" {
 				previous = "resp_first"
@@ -147,8 +161,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			if tc.wantFailClose {
 				_, _, err := client.Read(ctx)
 				require.Error(t, err)
-				require.Error(t, <-serverErr)
-				require.Len(t, first.writes, 1, "unsafe continuation must not reach upstream")
+				require.ErrorContains(t, <-serverErr, "requires complete input history")
+				require.Equal(t, 1, dialer.DialCount())
+				require.Len(t, first.writes, writesBeforeSearch, "unsafe continuation must not reach upstream")
 				return
 			}
 			read("resp_second")
