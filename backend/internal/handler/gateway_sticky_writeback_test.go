@@ -510,3 +510,110 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 		}
 	}
 }
+
+type geminiConversationBindings struct {
+	service.GatewayCache
+	accounts map[string]int64
+}
+
+func (b *geminiConversationBindings) GetSessionAccountID(_ context.Context, _ int64, key string) (int64, error) {
+	if id := b.accounts[key]; id > 0 {
+		return id, nil
+	}
+	return 0, service.ErrStickySessionNotFound
+}
+
+func (b *geminiConversationBindings) SetSessionAccountID(_ context.Context, _ int64, key string, id int64, _ time.Duration) error {
+	b.accounts[key] = id
+	return nil
+}
+
+func (*geminiConversationBindings) RefreshSessionTTL(context.Context, int64, string, time.Duration) error {
+	return nil
+}
+
+func (b *geminiConversationBindings) DeleteSessionAccountID(_ context.Context, _ int64, key string) error {
+	delete(b.accounts, key)
+	return nil
+}
+
+func TestGeminiNativeToolContinuationUsesTheAccountThatAnsweredBeforeRecovery(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	group := &service.Group{
+		ID: 42, Hydrated: true, Platform: service.PlatformGemini, Status: service.StatusActive,
+		RateMultiplier: 1, SubscriptionType: service.SubscriptionTypeStandard,
+		ProfitControlEnabled: true, ProfitMinMargin: 0.5,
+	}
+	firstRate, secondRate := 0.1, 0.1
+	account := func(id int64, priority int, rate *float64) *service.Account {
+		return &service.Account{
+			ID: id, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: priority, RateMultiplier: rate,
+			Credentials:   map[string]any{"api_key": "test-key"},
+			AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: group.ID}},
+		}
+	}
+	first, second := account(43, 1, &firstRate), account(44, 2, &secondRate)
+	groups := &fakeGroupRepo{group: group}
+	const signature = "c2Vjb25kLWFjY291bnQ="
+	response := func(part string) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"candidates":[{"content":{"role":"model","parts":[` +
+				part + `]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"totalTokenCount":11}}`)),
+		}
+	}
+	upstream := &stickyWritebackUpstream{responses: map[int64]func() *http.Response{
+		first.ID: func() *http.Response { return response(`{"text":"Which city?"}`) },
+		second.ID: func() *http.Response {
+			return response(`{"functionCall":{"name":"weather","args":{"city":"Paris"}},"thoughtSignature":"` + signature + `"}`)
+		},
+	}}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Default.RateMultiplier = 1
+	accounts := &cachedBillingAccountRepo{accounts: map[int64]*service.Account{first.ID: first, second.ID: second}}
+	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{first, second}}, nil, nil, groups, nil)
+	cache := &geminiConversationBindings{accounts: make(map[string]int64)}
+	digests := service.NewDigestSessionStore()
+	t.Cleanup(digests.Close)
+	gateway := service.NewGatewayService(
+		accounts, groups, &cachedBillingUsageRepo{}, nil, nil, nil, nil, cache, cfg,
+		snapshot, nil, service.NewBillingService(cfg, nil), nil, nil, nil, upstream,
+		&service.DeferredService{}, nil, nil, nil, digests, nil, nil, nil, nil, nil, nil, nil,
+	)
+	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+	env := &cachedBillingEnv{
+		h: &GatewayHandler{
+			cfg: cfg, gatewayService: gateway, billingCacheService: billingCache, maxAccountSwitchesGemini: 1,
+			concurrencyHelper:   NewConcurrencyHelper(service.NewConcurrencyService(&fakeConcurrencyCache{}), SSEPingFormatNone, 0),
+			geminiCompatService: service.NewGeminiMessagesCompatService(accounts, nil, nil, nil, nil, nil, upstream, nil, cfg),
+		},
+		group: group,
+		apiKey: &service.APIKey{
+			ID: 7, UserID: 3, GroupID: &group.ID, Group: group, Status: service.StatusActive,
+			User: &service.User{ID: 3, Concurrency: 10, Balance: 100},
+		},
+	}
+	generate := func(contents string) string {
+		t.Helper()
+		const action = "/gemini-2.5-pro:generateContent"
+		body := `{"contents":[` + contents + `],"tools":[{"functionDeclarations":[{"name":"weather","parameters":{"type":"object"}}]}]}`
+		rec := env.serve(http.MethodPost, "/v1beta/models"+action, body,
+			gin.Params{{Key: "modelAction", Value: action}}, env.h.GeminiV1BetaModels)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		return rec.Body.String()
+	}
+
+	const initial = `{"role":"user","parts":[{"text":"What's the weather?"}]}`
+	const followup = initial + `,{"role":"model","parts":[{"text":"Which city?"}]},{"role":"user","parts":[{"text":"Paris"}]}`
+	generate(initial)
+	firstRate = 1
+	require.Contains(t, generate(followup), signature)
+	firstRate = 0.1
+	generate(followup + `,{"role":"model","parts":[{"functionCall":{"name":"weather","args":{"city":"Paris"}},"thoughtSignature":"` +
+		signature + `"}]},{"role":"user","parts":[{"functionResponse":{"name":"weather","response":{"temperature":15}}},{"text":"Continue"}]}`)
+
+	require.Equal(t, []int64{first.ID, second.ID, second.ID}, upstream.seen)
+}
