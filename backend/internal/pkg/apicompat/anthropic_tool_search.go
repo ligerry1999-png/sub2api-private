@@ -101,7 +101,7 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 				rewritten = append(rewritten, merged)
 			}
 		}
-		names, isSearch := revealed[item.CallID]
+		reveal, isSearch := revealed[item.CallID]
 		if !isSearch {
 			rewritten = append(rewritten, raw)
 			continue
@@ -117,8 +117,8 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 				"arguments": jsonObjectOrEmpty(item.Arguments),
 			}
 		case "function_call_output":
-			loaded := make([]any, 0, len(names))
-			for _, name := range names {
+			loaded := make([]any, 0, len(reveal.toolNames))
+			for _, name := range reveal.toolNames {
 				t, ok := schemas[name]
 				if !ok {
 					continue
@@ -139,7 +139,7 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 				"status":    "completed",
 				"tools":     loaded,
 			}
-			if item.Output != "" && item.Output != emptyToolResultOutput {
+			if item.Output != "" && (item.Output != emptyToolResultOutput || reveal.hasText) {
 				pendingText = append(pendingText, item.Output)
 			}
 		default:
@@ -205,10 +205,15 @@ func forcesHiddenTool(raw json.RawMessage, deferred map[string]bool) bool {
 	return choice.Type == "tool" && (choice.Name == ToolSearchToolName || deferred[choice.Name])
 }
 
-// toolSearchReveals maps each ToolSearch tool_use id in the history to the
-// tool names its tool_result referenced, first occurrence first.
-func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[string][]string, bool) {
-	reveals := make(map[string][]string)
+type nativeToolSearchReveal struct {
+	toolNames []string
+	hasText   bool
+}
+
+// toolSearchReveals maps each ToolSearch call to its referenced tools and the
+// presence of actual result text. The function bridge may synthesize "(empty)".
+func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[string]nativeToolSearchReveal, bool) {
+	reveals := make(map[string]nativeToolSearchReveal)
 	loaded := make(map[string]bool)
 	for _, m := range msgs {
 		var blocks []AnthropicContentBlock
@@ -218,24 +223,34 @@ func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[s
 		for _, b := range blocks {
 			switch {
 			case b.Type == "tool_use" && b.Name == ToolSearchToolName && b.ID != "":
-				reveals[toResponsesCallID(b.ID)] = nil
+				reveals[toResponsesCallID(b.ID)] = nativeToolSearchReveal{}
 			case b.Type == "tool_use" && deferred[b.Name] && !loaded[b.Name]:
 				return nil, false
 			case b.Type == "tool_result":
 				id := toResponsesCallID(b.ToolUseID)
-				if _, isSearch := reveals[id]; !isSearch {
+				reveal, isSearch := reveals[id]
+				if !isSearch {
 					continue
 				}
 				var inner []AnthropicContentBlock
-				_ = json.Unmarshal(b.Content, &inner)
+				if json.Unmarshal(b.Content, &inner) != nil {
+					var text string
+					if json.Unmarshal(b.Content, &text) == nil && text != "" {
+						reveal.hasText = true
+					}
+				}
 				seen := make(map[string]bool)
 				for _, ib := range inner {
+					if ib.Type == "text" && ib.Text != "" {
+						reveal.hasText = true
+					}
 					if ib.Type == "tool_reference" && ib.ToolName != "" && !seen[ib.ToolName] {
 						seen[ib.ToolName] = true
 						loaded[ib.ToolName] = true
-						reveals[id] = append(reveals[id], ib.ToolName)
+						reveal.toolNames = append(reveal.toolNames, ib.ToolName)
 					}
 				}
+				reveals[id] = reveal
 			}
 		}
 	}
