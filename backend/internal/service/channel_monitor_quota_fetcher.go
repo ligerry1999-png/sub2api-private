@@ -488,12 +488,17 @@ func isCredentialErrorMessage(msg string) bool {
 // OpenAI OAuth 的 quota_refresh_failed 同理豁免：它只说明本次主动刷新没拿到新额度、
 // 返回的是上次观测，账号本身未必不可用；且探测受 openAIProbeCacheTTL 节流，只有真正
 // 发起探测的那次读取会带该码，若判 error，监控会在 error/operational 间周期性跳动。
-// 状态按缓存观测（未知窗口已在 appendProgressTier 跳过）推导。
+// 仅在至少保留一个已观测窗口时，才能依据缓存推导状态。
 func usageFailureInfo(usage *UsageInfo) (failed, credentialInvalid bool, msg string) {
 	if usage == nil {
 		return false, false, ""
 	}
-	if usage.ErrorCode == "quota_unknown" || usage.ErrorCode == errorCodeQuotaRefreshFailed {
+	if usage.ErrorCode == "quota_unknown" {
+		return false, false, ""
+	}
+	if usage.ErrorCode == errorCodeQuotaRefreshFailed &&
+		((usage.FiveHour != nil && !usage.FiveHour.UtilizationUnknown) ||
+			(usage.SevenDay != nil && !usage.SevenDay.UtilizationUnknown)) {
 		return false, false, ""
 	}
 	failed = usage.Error != "" || usage.NeedsReauth || usage.IsBanned ||

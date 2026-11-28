@@ -469,6 +469,32 @@ func TestCNQuotaKeepsLastKnownResetAndDoesNotInventCreditUsage(t *testing.T) {
 	require.Empty(t, parseZhipuTokenTiers(zhipu))
 }
 
+func TestCNQuotaPreservesUnparseableWindow(t *testing.T) {
+	zhipu := []byte(`{"data":{"limits":[
+		{"type":"TOKENS_LIMIT"},
+		{"type":"TOKENS_LIMIT","percentage":95,"nextResetTime":4128648000000}
+	]}}`)
+	tiers := parseZhipuTokenTiers(gjson.GetBytes(zhipu, "data"))
+	updates := cnQuotaExtraUpdates(PlatformZhipu, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformZhipu, tiers, updates, reportedCNQuotaWindows(PlatformZhipu, zhipu))
+	require.Equal(t, 95.0, updates["zhipu_weekly_used_percent"])
+	require.NotContains(t, updates, "zhipu_5h_used_percent")
+	require.NotContains(t, updates, "zhipu_5h_reset_at")
+
+	miniMax := []byte(`{"model_remains":[{
+		"model_name":"general",
+		"current_interval_remaining_percent":25,
+		"current_weekly_remaining_percent":8,
+		"weekly_end_time":4128648000000
+	}]}`)
+	tiers = parseMiniMaxUsageTiers(miniMax)
+	updates = cnQuotaExtraUpdates(PlatformMiniMax, tiers, time.Now())
+	clearAbsentCNQuotaWindows(PlatformMiniMax, tiers, updates, reportedCNQuotaWindows(PlatformMiniMax, miniMax))
+	require.Equal(t, 75.0, updates["minimax_5h_used_percent"])
+	require.NotContains(t, updates, "minimax_weekly_used_percent")
+	require.NotContains(t, updates, "minimax_weekly_reset_at")
+}
+
 func TestKimiSchedulingUsesIndependentMonthlyResets(t *testing.T) {
 	body := []byte(`{"usages":{
 		"limit_month_total":{"used_ratio":0.4,"reset_time":"2026-11-26T00:00:00Z"},

@@ -118,6 +118,26 @@ func (r *kimiQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates m
 	return nil
 }
 
+func TestCNProviderQuotaService_KeepsSnapshotOnIncompleteResponse(t *testing.T) {
+	responses := map[string]io.ReadCloser{
+		"transport error": &streamReadCloser{payload: []byte(`{"usage":{"rolling":{"percent":20}}}`), err: io.ErrUnexpectedEOF},
+		"invalid JSON":    io.NopCloser(strings.NewReader(`{"usage":{"rolling":{"percent":20},`)),
+	}
+	for name, body := range responses {
+		t.Run(name, func(t *testing.T) {
+			account := codingAccount(PlatformOpenCodeGo)
+			repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: account}}
+			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Body: body}}
+			svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+			result, err := svc.QueryUsageForAccount(context.Background(), account)
+			require.NoError(t, err)
+			require.False(t, result.Success)
+			require.Contains(t, result.Error, "incomplete or invalid")
+			require.Empty(t, repo.updates)
+		})
+	}
+}
+
 type kimiQuotaTestUpstream struct {
 	recordingHTTPUpstream
 	request *http.Request

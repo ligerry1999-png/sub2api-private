@@ -87,6 +87,26 @@ func TestGeminiCarbonBillingAfterIntroductoryPeriod(t *testing.T) {
 	require.InDelta(t, 10, cost.OutputCost, 1e-12, "bill at the request time")
 }
 
+func TestGeminiCarbonPromoEndsForStalePriorityAfterCatalogUpdate(t *testing.T) {
+	catalog := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
+		"gemini-4-carbon": {
+			InputCostPerToken: 4e-6, InputCostPerTokenPriority: 3.6e-6,
+			OutputCostPerToken: 20e-6, OutputCostPerTokenPriority: 18e-6,
+			CacheReadInputTokenCost: 0.2e-6, CacheReadInputTokenCostPriority: 0.18e-6,
+		},
+	}}
+	billing := NewBillingService(&config.Config{}, catalog)
+	cost, err := billing.CalculateCostUnified(CostInput{
+		Model: "gemini-4-carbon", ServiceTier: "priority", RateMultiplier: 1,
+		PricingAt: time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC),
+		Tokens:    UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+	})
+	require.NoError(t, err)
+	require.InDelta(t, 7.2, cost.InputCost, 1e-12)
+	require.InDelta(t, 36, cost.OutputCost, 1e-12)
+	require.InDelta(t, 0.36, cost.CacheReadCost, 1e-12)
+}
+
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json"))
 	require.NoError(t, err)

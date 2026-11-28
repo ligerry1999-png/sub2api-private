@@ -214,7 +214,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes))
 
 	now := time.Now().UTC()
 	result := &CNProviderQuotaProbeResult{
@@ -231,6 +231,10 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		result.Error = fmt.Sprintf("API error (HTTP %d): %s", resp.StatusCode, truncate(strings.TrimSpace(string(bodyBytes)), 240))
+		return result, nil
+	}
+	if readErr != nil || !gjson.ValidBytes(bodyBytes) {
+		result.Error = "Quota response was incomplete or invalid; keeping the previous snapshot"
 		return result, nil
 	}
 
@@ -640,11 +644,12 @@ func classifyZhipuWindowUnit(unit int64) cnZhipuWindow {
 // 老套餐只回 1 条 TOKENS_LIMIT，自然降级为仅 5h；新套餐回 2 条。
 func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 	type entry struct {
-		resetMs    int64
-		hasReset   bool
-		percentage float64
-		resetISO   string
-		unit       int64
+		resetMs         int64
+		hasReset        bool
+		percentage      float64
+		validPercentage bool
+		resetISO        string
+		unit            int64
 	}
 	var (
 		fiveHour     entry
@@ -657,15 +662,15 @@ func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 	classify := func(unit int64, e entry) {
 		switch classifyZhipuWindowUnit(unit) {
 		case cnZhipuWindow5h:
-			if !fiveHourSet {
+			if !fiveHourSet || (!fiveHour.validPercentage && e.validPercentage) {
 				fiveHour, fiveHourSet = e, true
-			} else {
+			} else if e.validPercentage {
 				unclassified = append(unclassified, e)
 			}
 		case cnZhipuWindowWeekly:
-			if !weeklySet {
+			if !weeklySet || (!weekly.validPercentage && e.validPercentage) {
 				weekly, weeklySet = e, true
-			} else {
+			} else if e.validPercentage {
 				unclassified = append(unclassified, e)
 			}
 		default:
@@ -686,9 +691,7 @@ func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 		// percentage 缺失/非数字/NaN/越界时不能默认 0：那会产出一个「已用 0%」的
 		// 合法窗口，既掩盖真实耗尽状态，也会被缺席清理当成有效快照落库。
 		percentage, okPercentage := cnParseF64(item.Get("percentage").Value())
-		if !okPercentage || percentage < 0 || percentage > 100 {
-			return true
-		}
+		validPercentage := okPercentage && percentage >= 0 && percentage <= 100
 		var (
 			resetMs  int64
 			hasReset bool
@@ -705,7 +708,10 @@ func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 				hasReset = resetISO != ""
 			}
 		}
-		e := entry{resetMs: resetMs, hasReset: hasReset, percentage: percentage, resetISO: resetISO, unit: item.Get("unit").Int()}
+		// A malformed percentage still identifies or occupies a window. It
+		// must not move a later valid window into an earlier slot.
+		e := entry{resetMs: resetMs, hasReset: hasReset, percentage: percentage, validPercentage: validPercentage,
+			resetISO: resetISO, unit: item.Get("unit").Int()}
 		if limitType == "TOKENS_LIMIT" {
 			classify(e.unit, e)
 		} else {
@@ -745,10 +751,10 @@ func parseZhipuTokenTiers(data gjson.Result) []CNQuotaTier {
 	}
 
 	var tiers []CNQuotaTier
-	if fiveHourSet {
+	if fiveHourSet && fiveHour.validPercentage {
 		tiers = append(tiers, CNQuotaTier{Window: "5h", UsedPercent: fiveHour.percentage, ResetAt: fiveHour.resetISO})
 	}
-	if weeklySet {
+	if weeklySet && weekly.validPercentage {
 		tiers = append(tiers, CNQuotaTier{Window: "weekly", UsedPercent: weekly.percentage, ResetAt: weekly.resetISO})
 	}
 	return tiers
@@ -802,9 +808,13 @@ func reportedCNQuotaWindows(provider string, body []byte) map[string]bool {
 		general := miniMaxGeneralQuota(body)
 		status := general.Get("current_weekly_status")
 		_, validStatus := cnParseF64(status.Value())
+		weeklyReported := status.Exists() && (status.Int() == 1 || !validStatus)
+		if !status.Exists() {
+			weeklyReported = general.Get("current_weekly_remaining_percent").Exists() || general.Get("weekly_end_time").Exists()
+		}
 		return map[string]bool{
 			"5h":     general.Get("current_interval_remaining_percent").Exists(),
-			"weekly": status.Exists() && (status.Int() == 1 || !validStatus),
+			"weekly": weeklyReported,
 		}
 	case PlatformZhipu:
 		tokenWindows, creditWindows := map[string]bool{}, map[string]bool{}

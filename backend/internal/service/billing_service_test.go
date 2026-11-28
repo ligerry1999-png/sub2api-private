@@ -2312,12 +2312,12 @@ func TestNewModelPricingExplicitZeroCacheWrite(t *testing.T) {
 	var err error
 	svc.pricingData, err = svc.parsePricingData([]byte(`{
 		"gpt-6-sol":{"litellm_provider":"openai","input_cost_per_token":0.000002,"output_cost_per_token":0.00001,"input_cost_per_token_flex":0.000001,"cache_creation_input_token_cost":0},
-		"gpt-6-astra":{"litellm_provider":"openai","input_cost_per_token":0.00001,"output_cost_per_token":0.00005,"cache_creation_input_token_cost":0}
+		"gpt-6-astra":{"litellm_provider":"openai","input_cost_per_token":0.00001,"output_cost_per_token":0.00005,"cache_creation_input_token_cost":0,"cache_creation_input_token_cost_priority":0.000025}
 	}`))
 	require.NoError(t, err)
 	billing := NewBillingService(&config.Config{}, svc)
 	for _, model := range []string{"gpt-6-sol", "gpt-6-astra"} {
-		for _, tier := range []string{"", "priority", "flex"} {
+		for _, tier := range []string{"", "priority", "fast", "flex"} {
 			cost, err := billing.CalculateCostWithServiceTier(model, UsageTokens{CacheCreationTokens: 1000}, 1, tier)
 			require.NoError(t, err)
 			require.Zero(t, cost.CacheCreationCost, "%s/%s", model, tier)

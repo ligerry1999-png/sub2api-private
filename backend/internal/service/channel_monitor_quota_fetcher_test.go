@@ -348,7 +348,9 @@ func TestUsageFailureInfo_ClassificationMatrix(t *testing.T) {
 		{name: "error code rate limited", usage: &UsageInfo{ErrorCode: errorCodeRateLimited}, failed: true, msg: errorCodeRateLimited},
 		{name: "error code network error", usage: &UsageInfo{ErrorCode: errorCodeNetworkError}, failed: true, msg: errorCodeNetworkError},
 		{name: "grok quota unknown exempted", usage: &UsageInfo{ErrorCode: "quota_unknown", Error: "Grok quota is unknown until billing is probed"}},
-		{name: "openai quota refresh failed exempted", usage: &UsageInfo{ErrorCode: errorCodeQuotaRefreshFailed, Error: "Unable to refresh OpenAI quota"}},
+		{name: "openai quota refresh failed with cached window", usage: &UsageInfo{ErrorCode: errorCodeQuotaRefreshFailed, FiveHour: &UsageProgress{}}},
+		{name: "openai quota refresh failed without observation", usage: &UsageInfo{ErrorCode: errorCodeQuotaRefreshFailed}, failed: true, msg: errorCodeQuotaRefreshFailed},
+		{name: "openai quota refresh failed with local stats only", usage: &UsageInfo{ErrorCode: errorCodeQuotaRefreshFailed, FiveHour: &UsageProgress{UtilizationUnknown: true}}, failed: true, msg: errorCodeQuotaRefreshFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

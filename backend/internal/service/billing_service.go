@@ -1626,6 +1626,18 @@ func geminiCarbonRateAfterPromo(rate, intro float64, overridden bool) float64 {
 	return rate
 }
 
+func geminiCarbonRatesAfterPromo(rate, priority, introRate, introPriority float64, overridden bool) (float64, float64) {
+	if overridden {
+		return rate, priority
+	}
+	rate = geminiCarbonRateAfterPromo(rate, introRate, false)
+	if rate == introRate*2 {
+		// The catalog can update its standard price before its linked tier.
+		priority = geminiCarbonRateAfterPromo(priority, introPriority, false)
+	}
+	return rate, priority
+}
+
 // geminiCarbonPricingAt expires the introductory catalog rates at midnight
 // Pacific on December 1. A newer catalog or explicit override remains authoritative.
 func (s *BillingService) geminiCarbonPricingAt(model string, pricing *ModelPricing, at time.Time) *ModelPricing {
@@ -1640,18 +1652,12 @@ func (s *BillingService) geminiCarbonPricingAt(model string, pricing *ModelPrici
 		return pricing
 	}
 	updated := *pricing
-	updated.InputPricePerToken = geminiCarbonRateAfterPromo(pricing.InputPricePerToken, intro.InputPricePerToken, pricing.priceOverrides.input)
-	if updated.InputPricePerToken != pricing.InputPricePerToken {
-		updated.InputPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.InputPricePerTokenPriority, intro.InputPricePerTokenPriority, false)
-	}
-	updated.OutputPricePerToken = geminiCarbonRateAfterPromo(pricing.OutputPricePerToken, intro.OutputPricePerToken, pricing.priceOverrides.output)
-	if updated.OutputPricePerToken != pricing.OutputPricePerToken {
-		updated.OutputPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.OutputPricePerTokenPriority, intro.OutputPricePerTokenPriority, false)
-	}
-	updated.CacheReadPricePerToken = geminiCarbonRateAfterPromo(pricing.CacheReadPricePerToken, intro.CacheReadPricePerToken, pricing.priceOverrides.cacheRead)
-	if updated.CacheReadPricePerToken != pricing.CacheReadPricePerToken {
-		updated.CacheReadPricePerTokenPriority = geminiCarbonRateAfterPromo(pricing.CacheReadPricePerTokenPriority, intro.CacheReadPricePerTokenPriority, false)
-	}
+	updated.InputPricePerToken, updated.InputPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.InputPricePerToken, pricing.InputPricePerTokenPriority,
+		intro.InputPricePerToken, intro.InputPricePerTokenPriority, pricing.priceOverrides.input)
+	updated.OutputPricePerToken, updated.OutputPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.OutputPricePerToken, pricing.OutputPricePerTokenPriority,
+		intro.OutputPricePerToken, intro.OutputPricePerTokenPriority, pricing.priceOverrides.output)
+	updated.CacheReadPricePerToken, updated.CacheReadPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.CacheReadPricePerToken, pricing.CacheReadPricePerTokenPriority,
+		intro.CacheReadPricePerToken, intro.CacheReadPricePerTokenPriority, pricing.priceOverrides.cacheRead)
 	return &updated
 }
 
@@ -2220,9 +2226,6 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	}
 	if fastRatio > 0 {
 		enforceOpenAIFastPricingRatio(&cloned, fastRatio)
-		if (openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "") && cloned.CacheCreationPriceExplicit {
-			cloned.CacheCreationPricePerTokenPriority = cloned.CacheCreationPricePerToken * fastRatio
-		}
 	}
 	return &cloned
 }
@@ -2258,7 +2261,7 @@ func enforceOpenAIFastPricingRatio(pricing *ModelPricing, ratio float64) {
 	if pricing.CacheReadPricePerToken > 0 {
 		pricing.CacheReadPricePerTokenPriority = pricing.CacheReadPricePerToken * ratio
 	}
-	if pricing.CacheCreationPricePerToken > 0 {
+	if pricing.CacheCreationPricePerToken > 0 || pricing.CacheCreationPriceExplicit {
 		pricing.CacheCreationPricePerTokenPriority = pricing.CacheCreationPricePerToken * ratio
 	}
 }
