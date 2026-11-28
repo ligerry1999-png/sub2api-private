@@ -605,12 +605,14 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 		proxies[i].CountryCode = info.CountryCode
 		proxies[i].Region = info.Region
 		proxies[i].City = info.City
-		proxies[i].QualityStatus = info.QualityStatus
-		proxies[i].QualityScore = info.QualityScore
-		proxies[i].QualityGrade = info.QualityGrade
-		proxies[i].QualitySummary = info.QualitySummary
-		proxies[i].QualityChecked = info.QualityCheckedAt
-		proxies[i].QualityObservedAt = info.QualityObservedAt
+		if info.ProxyConnectionDigest != "" || !info.QualityObservationTime().Before(proxy.UpdatedAt) {
+			proxies[i].QualityStatus = info.QualityStatus
+			proxies[i].QualityScore = info.QualityScore
+			proxies[i].QualityGrade = info.QualityGrade
+			proxies[i].QualitySummary = info.QualitySummary
+			proxies[i].QualityChecked = info.QualityCheckedAt
+			proxies[i].QualityObservedAt = info.QualityObservedAt
+		}
 		if !info.UpdatedAt.IsZero() {
 			checkedAt := info.UpdatedAt
 			proxies[i].LatencyChecked = &checkedAt

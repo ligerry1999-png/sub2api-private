@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -98,7 +97,8 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 }
 
 func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) service.ProxyLatencyInfo {
-	if existing.ProxyConnectionDigest != merged.ProxyConnectionDigest {
+	sameConnection := existing.ProxyConnectionDigest == merged.ProxyConnectionDigest
+	if !sameConnection {
 		if merged.ProxyConnectionDigest == "" || existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
 			return existing
 		}
@@ -120,7 +120,9 @@ func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) servic
 		merged.City = existing.City
 		merged.UpdatedAt = existing.UpdatedAt
 	}
-	if merged.QualityCheckedAt == nil || proxyQualityObservationTime(existing).After(proxyQualityObservationTime(merged)) {
+	existingQualityAt := existing.QualityObservationTime()
+	qualityMatchesConfig := sameConnection || !existingQualityAt.Before(merged.ProxyConfigUpdatedAt)
+	if qualityMatchesConfig && (merged.QualityCheckedAt == nil || existingQualityAt.After(merged.QualityObservationTime())) {
 		merged.QualityStatus = existing.QualityStatus
 		merged.QualityScore = existing.QualityScore
 		merged.QualityGrade = existing.QualityGrade
@@ -130,14 +132,4 @@ func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) servic
 		merged.QualityCFRay = existing.QualityCFRay
 	}
 	return merged
-}
-
-func proxyQualityObservationTime(info service.ProxyLatencyInfo) time.Time {
-	if info.QualityObservedAt != nil {
-		return *info.QualityObservedAt
-	}
-	if info.QualityCheckedAt != nil {
-		return time.Unix(*info.QualityCheckedAt, 0)
-	}
-	return time.Time{}
 }

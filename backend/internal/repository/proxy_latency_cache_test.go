@@ -72,3 +72,35 @@ func TestProxyLatencyCacheDoesNotCarryQualityAcrossConnectionChanges(t *testing.
 	require.Nil(t, snapshots[1].QualityCheckedAt)
 	require.Empty(t, snapshots[1].QualityStatus)
 }
+
+func TestProxyLatencyCacheChecksLegacyQualityTimeSeparately(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := NewProxyLatencyCache(client)
+	ctx := t.Context()
+	editTime := time.Unix(1700000000, 0)
+	for i, tc := range []struct {
+		name       string
+		qualityAt  time.Time
+		wantStatus string
+	}{
+		{name: "quality before edit", qualityAt: editTime.Add(-time.Second)},
+		{name: "quality after edit", qualityAt: editTime.Add(time.Second), wantStatus: "healthy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(i + 1)
+			legacyQualityAt := tc.qualityAt.Unix()
+			require.NoError(t, cache.SetProxyLatency(ctx, id, &service.ProxyLatencyInfo{
+				UpdatedAt: editTime.Add(2 * time.Second), QualityStatus: "healthy", QualityCheckedAt: &legacyQualityAt,
+			}))
+			require.NoError(t, cache.SetProxyLatency(ctx, id, &service.ProxyLatencyInfo{
+				ProxyConnectionDigest: "new", ProxyConfigUpdatedAt: editTime, UpdatedAt: editTime.Add(3 * time.Second),
+			}))
+			snapshots, err := cache.GetProxyLatencies(ctx, []int64{id})
+			require.NoError(t, err)
+			require.Equal(t, "new", snapshots[id].ProxyConnectionDigest)
+			require.Equal(t, tc.wantStatus, snapshots[id].QualityStatus)
+		})
+	}
+}

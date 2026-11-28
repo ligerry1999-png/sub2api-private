@@ -26,6 +26,17 @@ type ProxyLatencyInfo struct {
 	ProxyConfigUpdatedAt  time.Time  `json:"proxy_config_updated_at,omitzero"`
 }
 
+// QualityObservationTime also handles snapshots saved with only second precision.
+func (info ProxyLatencyInfo) QualityObservationTime() time.Time {
+	if info.QualityObservedAt != nil {
+		return *info.QualityObservedAt
+	}
+	if info.QualityCheckedAt != nil {
+		return time.Unix(*info.QualityCheckedAt, 0)
+	}
+	return time.Time{}
+}
+
 type ProxyLatencyCache interface {
 	GetProxyLatencies(ctx context.Context, proxyIDs []int64) (map[int64]*ProxyLatencyInfo, error)
 	SetProxyLatency(ctx context.Context, proxyID int64, info *ProxyLatencyInfo) error
