@@ -114,7 +114,6 @@ func provideCleanup(
 	emailQueue *service.EmailQueueService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
-	usageBillingLanes *service.UsageBillingLaneCombiner,
 	balanceNotify *service.BalanceNotifyService,
 	digestSessions *service.DigestSessionStore,
 	subscriptionService *service.SubscriptionService,
@@ -346,9 +345,6 @@ func provideCleanup(
 					usageRecordWorkerPool.Stop()
 				}
 				return nil
-			}},
-			{"UsageBillingLaneCombiner", func() error {
-				return usageBillingLanes.StopWithin(ctx)
 			}},
 			{"OAuthService", func() error {
 				oauth.Stop()
