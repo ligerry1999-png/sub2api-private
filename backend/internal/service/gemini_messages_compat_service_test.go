@@ -56,6 +56,71 @@ func TestCollectedGeminiAnswerKeepsOnePartPerToolCallID(t *testing.T) {
 	require.Equal(t, "call_2", second["id"])
 }
 
+func TestCollectedGeminiAnswerCombinesIdentifiedToolFragments(t *testing.T) {
+	reply := `data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"read_file","args":"{\"path\":"},"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
+		`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"b","name":"read_file","args":{"path":"b"}}}]}}]}}` + "\n\n" +
+		`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","args":"\"a\"}"}}]}}]}}` + "\n\n" +
+		`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a"}}]},"finishReason":"STOP"}]}}` + "\n\n"
+	response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
+	require.NoError(t, err)
+	parts := extractGeminiParts(response)
+	require.Len(t, parts, 2)
+	require.Equal(t, "sig", parts[0]["thoughtSignature"])
+	first := parts[0]["functionCall"].(map[string]any)
+	require.Equal(t, "read_file", first["name"])
+	require.JSONEq(t, `{"path":"a"}`, string(first["args"].(json.RawMessage)))
+	second := parts[1]["functionCall"].(map[string]any)
+	require.Equal(t, "b", second["id"])
+	require.Equal(t, map[string]any{"path": "b"}, second["args"])
+
+	chat, _, err := geminiResponseToChatCompletions(response, "gemini-test", nil, nil)
+	require.NoError(t, err)
+	calls := chat.Choices[0].Message.ToolCalls
+	require.Len(t, calls, 2)
+	require.JSONEq(t, `{"path":"a"}`, calls[0].Function.Arguments)
+	require.JSONEq(t, `{"path":"b"}`, calls[1].Function.Arguments)
+}
+
+func TestCollectedGeminiAnswerCompletesLoneProvisionalCallWithoutID(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		firstCall string
+		want      int
+	}{
+		{"id on first frame", `{"id":"a","name":"lookup","args":{}}`, 1},
+		{"no ids", `{"name":"lookup","args":{}}`, 1},
+		{"distinct complete calls", `{"name":"lookup","args":{"q":"b"}}`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reply := `data: {"candidates":[{"content":{"parts":[{"functionCall":` + tc.firstCall + `}]}}]}` + "\n\n" +
+				`data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"a"}}}]},"finishReason":"STOP"}]}` + "\n\n"
+			response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), false)
+			require.NoError(t, err)
+			parts := extractGeminiParts(response)
+			require.Len(t, parts, tc.want)
+			last := parts[len(parts)-1]["functionCall"].(map[string]any)
+			require.Equal(t, map[string]any{"q": "a"}, last["args"])
+			if tc.name == "id on first frame" {
+				require.Equal(t, "a", last["id"])
+			}
+		})
+	}
+}
+
+func TestCollectedGeminiAnswerBoundsRetainedToolSnapshots(t *testing.T) {
+	frame := `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"tool_a","name":"lookup","args":{"q":"` +
+		strings.Repeat("x", 256) + `"}}}]}}]}`
+	cfg := &config.Config{Gateway: config.GatewayConfig{UpstreamResponseReadMaxBytes: int64(len(frame) + 8)}}
+	same := strings.Repeat("data: "+frame+"\n\n", 4)
+	response, _, err := collectGeminiSSE(cfg, strings.NewReader(same), false)
+	require.NoError(t, err)
+	require.Len(t, extractGeminiParts(response), 1)
+
+	distinct := "data: " + frame + "\n\ndata: " + strings.Replace(frame, "tool_a", "tool_b", 1) + "\n\n"
+	_, _, err = collectGeminiSSE(cfg, strings.NewReader(distinct), false)
+	require.ErrorIs(t, err, ErrUpstreamResponseBodyTooLarge)
+}
+
 func (s *geminiCompatHTTPUpstreamStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	s.calls++
 	s.lastReq = req

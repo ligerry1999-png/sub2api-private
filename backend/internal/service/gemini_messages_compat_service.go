@@ -2579,6 +2579,13 @@ type geminiSSECollectStats struct {
 	fallback   *geminiSSEFallbackBody
 }
 
+type geminiCollectedToolPart struct {
+	position int
+	size     int64
+	argsSize int64
+	args     geminiTextDelta
+}
+
 // collectGeminiSSEObserved 在聚合的同时把每个解包后的事件原文交给 observe（可为 nil）。
 func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
 	reader := newBoundedSSELineReader(body, cfg)
@@ -2586,7 +2593,8 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []any
-	var toolCallPositions map[string]int
+	var toolsByID map[string]*geminiCollectedToolPart
+	var lastSoloTool *geminiCollectedToolPart
 	var plainText strings.Builder
 	var retainedBytes int64
 	limit := resolveUpstreamResponseReadLimit(cfg)
@@ -2600,31 +2608,104 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		}
 	}
 
-	appendPart := func(part map[string]any) {
+	appendPart := func(part map[string]any, solo bool) *geminiCollectedToolPart {
+		encoded, _ := json.Marshal(part)
+		size := int64(len(encoded))
 		call, _ := part["functionCall"].(map[string]any)
+		if call == nil {
+			flushText()
+			collectedParts = append(collectedParts, part)
+			retainedBytes += size
+			return nil
+		}
 		id, _ := call["id"].(string)
-		if index, found := toolCallPositions[id]; found {
-			previous, _ := collectedParts[index].(map[string]any)
-			signature, _ := part["thoughtSignature"].(string)
-			if signature == "" && previous["thoughtSignature"] != nil {
-				part["thoughtSignature"] = previous["thoughtSignature"]
+		argsSize := int64(len(gjson.GetBytes(encoded, "functionCall.args").Raw))
+		existing := toolsByID[id]
+		if existing == nil && id == "" && solo && lastSoloTool != nil {
+			// A lone provisional call can get a populated snapshot without
+			// an ID. Complete anonymous calls and parallel calls stay distinct.
+			previous, _ := collectedParts[lastSoloTool.position].(map[string]any)
+			prior, _ := previous["functionCall"].(map[string]any)
+			name, _ := call["name"].(string)
+			oldName, _ := prior["name"].(string)
+			empty, isObject := prior["args"].(map[string]any)
+			incoming, hasInput := call["args"].(map[string]any)
+			if name != "" && name == oldName && ((isObject && len(empty) == 0 && hasInput && len(incoming) > 0) ||
+				(geminiIncompleteArguments(prior["args"]) && call["args"] != nil)) {
+				existing = lastSoloTool
+				if priorID, ok := prior["id"].(string); ok && priorID != "" {
+					call["id"] = priorID
+					size += int64(len(priorID)) + 8
+				}
 			}
-			// Treat repeated call IDs as snapshots of one tool call.
-			collectedParts[index] = part
-			return
+		}
+		if existing != nil {
+			previous, _ := collectedParts[existing.position].(map[string]any)
+			priorCall, _ := previous["functionCall"].(map[string]any)
+			signature, _ := part["thoughtSignature"].(string)
+			if priorSignature, _ := previous["thoughtSignature"].(string); signature == "" && priorSignature != "" {
+				part["thoughtSignature"] = priorSignature
+				size += int64(len(priorSignature)) + 22
+			}
+			if name, _ := call["name"].(string); name == "" {
+				if priorName, _ := priorCall["name"].(string); priorName != "" {
+					call["name"] = priorName
+					size += int64(len(priorName)) + 10
+				}
+			}
+			incomingArgsSize := argsSize
+			incoming, text := call["args"].(string)
+			switch {
+			case call["args"] == nil || (text && strings.TrimSpace(incoming) == ""):
+				call["args"] = priorCall["args"]
+				argsSize = existing.argsSize
+			case text && geminiIncompleteArguments(priorCall["args"]):
+				if existing.args.seen.Len() == 0 {
+					existing.args.next(priorCall["args"].(string))
+				}
+				existing.args.next(incoming)
+				value := existing.args.seen.String()
+				call["args"] = value
+				argsSize = int64(len(value))
+			default:
+				existing.args.reset()
+			}
+			if argsSize > incomingArgsSize {
+				size += argsSize - incomingArgsSize
+				if incomingArgsSize == 0 {
+					size += 8
+				}
+			}
+			retainedBytes += size - existing.size
+			existing.size, existing.argsSize = size, argsSize
+			collectedParts[existing.position] = part
+			return existing
 		}
 		flushText()
+		entry := &geminiCollectedToolPart{position: len(collectedParts), size: size, argsSize: argsSize}
 		if id != "" {
-			if toolCallPositions == nil {
-				toolCallPositions = make(map[string]int)
+			if toolsByID == nil {
+				toolsByID = make(map[string]*geminiCollectedToolPart)
 			}
-			toolCallPositions[id] = len(collectedParts)
+			toolsByID[id] = entry
 		}
 		collectedParts = append(collectedParts, part)
+		retainedBytes += size
+		return entry
 	}
 	finish := func() map[string]any {
 		if lastWithParts != nil {
 			flushText()
+			for _, collected := range collectedParts {
+				part, _ := collected.(map[string]any)
+				call, _ := part["functionCall"].(map[string]any)
+				if text, ok := call["args"].(string); ok {
+					text = strings.TrimSpace(strings.TrimSuffix(text, "\u0000"))
+					if strings.HasPrefix(text, "{") && json.Valid([]byte(text)) {
+						call["args"] = json.RawMessage(text)
+					}
+				}
+			}
 			if content := firstGeminiCandidateContent(lastWithParts); content != nil {
 				content["parts"] = collectedParts
 			}
@@ -2672,19 +2753,27 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 							usage = u
 						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
-							retainedBytes += int64(len(rawBytes))
-							if retainedBytes > limit {
+							if int64(len(rawBytes)) > limit {
 								return nil, nil, stats, fmt.Errorf("%w: limit=%d", ErrUpstreamResponseBodyTooLarge, limit)
 							}
 							lastWithParts = parsed
 							// Only combine adjacent plain text. Thought, tool, media
 							// and signed parts keep their metadata and order.
+							var soloTool *geminiCollectedToolPart
 							for _, part := range parts {
 								if text, ok := part["text"].(string); ok && len(part) == 1 && text != "" {
 									_, _ = plainText.WriteString(text)
+									retainedBytes += int64(len(text)) + 11
 								} else {
-									appendPart(part)
+									soloTool = appendPart(part, len(parts) == 1)
 								}
+							}
+							lastSoloTool = nil
+							if len(parts) == 1 {
+								lastSoloTool = soloTool
+							}
+							if retainedBytes > limit {
+								return nil, nil, stats, fmt.Errorf("%w: limit=%d", ErrUpstreamResponseBodyTooLarge, limit)
 							}
 						}
 					}
