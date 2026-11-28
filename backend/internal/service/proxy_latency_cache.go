@@ -40,4 +40,5 @@ func (info ProxyLatencyInfo) QualityObservationTime() time.Time {
 type ProxyLatencyCache interface {
 	GetProxyLatencies(ctx context.Context, proxyIDs []int64) (map[int64]*ProxyLatencyInfo, error)
 	SetProxyLatency(ctx context.Context, proxyID int64, info *ProxyLatencyInfo) error
+	PromoteLegacyProxyLatency(ctx context.Context, proxyID int64, digest string, previousConfigAt time.Time) error
 }

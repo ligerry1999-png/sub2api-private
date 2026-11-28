@@ -104,3 +104,39 @@ func TestProxyLatencyCacheChecksLegacyQualityTimeSeparately(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyLatencyCachePromotesOnlyObservationsForTheSameLegacyConnection(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := NewProxyLatencyCache(client)
+	ctx := t.Context()
+	configAt := time.Unix(1700000000, 0)
+	before := configAt.Add(-time.Second)
+	after := configAt.Add(time.Second)
+	for _, tc := range []struct {
+		name        string
+		info        service.ProxyLatencyInfo
+		wantDigest  string
+		wantQuality string
+	}{
+		{"matching quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "healthy", QualityObservedAt: &after}, "unchanged", "healthy"},
+		{"older quality", service.ProxyLatencyInfo{UpdatedAt: after, QualityStatus: "unrelated", QualityObservedAt: &before}, "unchanged", ""},
+		{"older snapshot", service.ProxyLatencyInfo{UpdatedAt: before}, "", ""},
+		{"different digest", service.ProxyLatencyInfo{UpdatedAt: after, ProxyConnectionDigest: "other"}, "other", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := int64(5)
+			require.NoError(t, client.Del(ctx, proxyLatencyKey(id)).Err())
+			tc.info.IPAddress = "192.0.2.1"
+			require.NoError(t, cache.SetProxyLatency(ctx, id, &tc.info))
+			require.NoError(t, cache.PromoteLegacyProxyLatency(ctx, id, "unchanged", configAt))
+			snapshots, err := cache.GetProxyLatencies(ctx, []int64{id})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantDigest, snapshots[id].ProxyConnectionDigest)
+			require.Equal(t, tc.wantQuality, snapshots[id].QualityStatus)
+			require.Equal(t, tc.info.IPAddress, snapshots[id].IPAddress)
+			require.True(t, snapshots[id].UpdatedAt.Equal(tc.info.UpdatedAt))
+		})
+	}
+}

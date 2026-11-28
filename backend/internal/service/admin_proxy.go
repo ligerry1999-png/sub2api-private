@@ -106,6 +106,7 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
+	previousDigest, previousConfigAt := proxyConnectionDigest(proxy), proxy.UpdatedAt
 
 	// Merge only supplied fields, then validate the resulting fallback configuration.
 	mode := proxy.FallbackMode
@@ -155,6 +156,13 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 
 	if err := s.proxyRepo.Update(ctx, proxy); err != nil {
 		return nil, err
+	}
+	if s.proxyLatencyCache != nil && previousDigest == proxyConnectionDigest(proxy) {
+		// Legacy observations valid for the old revision also describe this
+		// unchanged connection, even though saving metadata moves UpdatedAt.
+		if err := s.proxyLatencyCache.PromoteLegacyProxyLatency(ctx, id, previousDigest, previousConfigAt); err != nil {
+			logger.LegacyPrintf("service.admin", "Warning: qualify legacy proxy latency failed: %v", err)
+		}
 	}
 	return proxy, nil
 }

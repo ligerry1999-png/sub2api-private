@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -67,19 +68,47 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 	if info == nil {
 		return nil
 	}
+	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) *service.ProxyLatencyInfo {
+		merged := *info
+		if existing != nil {
+			merged = mergeProxyLatencySnapshot(*existing, merged)
+		}
+		return &merged
+	})
+}
+
+func (c *proxyLatencyCache) PromoteLegacyProxyLatency(ctx context.Context, proxyID int64, digest string, previousConfigAt time.Time) error {
+	return c.updateProxyLatency(ctx, proxyID, func(existing *service.ProxyLatencyInfo) *service.ProxyLatencyInfo {
+		if existing == nil || existing.ProxyConnectionDigest != "" || existing.UpdatedAt.Before(previousConfigAt) {
+			return nil
+		}
+		existing.ProxyConnectionDigest = digest
+		existing.ProxyConfigUpdatedAt = previousConfigAt
+		if existing.QualityObservationTime().Before(previousConfigAt) {
+			copyProxyQuality(existing, service.ProxyLatencyInfo{})
+		}
+		return existing
+	})
+}
+
+func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int64, update func(*service.ProxyLatencyInfo) *service.ProxyLatencyInfo) error {
 	key := proxyLatencyKey(proxyID)
 	for range 4 {
 		err := c.rdb.Watch(ctx, func(tx *redis.Tx) error {
-			merged := *info
 			raw, err := tx.Get(ctx, key).Bytes()
 			if err != nil && !errors.Is(err, redis.Nil) {
 				return err
 			}
-			var existing service.ProxyLatencyInfo
-			if err == nil && json.Unmarshal(raw, &existing) == nil {
-				merged = mergeProxyLatencySnapshot(existing, merged)
+			var prior service.ProxyLatencyInfo
+			var existing *service.ProxyLatencyInfo
+			if err == nil && json.Unmarshal(raw, &prior) == nil {
+				existing = &prior
 			}
-			payload, err := json.Marshal(merged)
+			next := update(existing)
+			if next == nil {
+				return nil
+			}
+			payload, err := json.Marshal(next)
 			if err != nil {
 				return err
 			}
@@ -123,13 +152,17 @@ func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) servic
 	existingQualityAt := existing.QualityObservationTime()
 	qualityMatchesConfig := sameConnection || !existingQualityAt.Before(merged.ProxyConfigUpdatedAt)
 	if qualityMatchesConfig && (merged.QualityCheckedAt == nil || existingQualityAt.After(merged.QualityObservationTime())) {
-		merged.QualityStatus = existing.QualityStatus
-		merged.QualityScore = existing.QualityScore
-		merged.QualityGrade = existing.QualityGrade
-		merged.QualitySummary = existing.QualitySummary
-		merged.QualityCheckedAt = existing.QualityCheckedAt
-		merged.QualityObservedAt = existing.QualityObservedAt
-		merged.QualityCFRay = existing.QualityCFRay
+		copyProxyQuality(&merged, existing)
 	}
 	return merged
+}
+
+func copyProxyQuality(destination *service.ProxyLatencyInfo, source service.ProxyLatencyInfo) {
+	destination.QualityStatus = source.QualityStatus
+	destination.QualityScore = source.QualityScore
+	destination.QualityGrade = source.QualityGrade
+	destination.QualitySummary = source.QualitySummary
+	destination.QualityCheckedAt = source.QualityCheckedAt
+	destination.QualityObservedAt = source.QualityObservedAt
+	destination.QualityCFRay = source.QualityCFRay
 }

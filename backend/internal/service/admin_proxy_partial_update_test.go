@@ -27,6 +27,37 @@ func TestAdminProxyPartialUpdatePreservesOmittedSettings(t *testing.T) {
 	}
 }
 
+type proxyLatencyPromotionRecorder struct {
+	ProxyLatencyCache
+	promotedID int64
+	digest     string
+	configAt   time.Time
+}
+
+func (r *proxyLatencyPromotionRecorder) PromoteLegacyProxyLatency(_ context.Context, id int64, digest string, configAt time.Time) error {
+	r.promotedID, r.digest, r.configAt = id, digest, configAt
+	return nil
+}
+
+func TestAdminProxyRenamePromotesTheObservationForThePreviousConnection(t *testing.T) {
+	proxy := &Proxy{ID: 9, Name: "original", Protocol: "http", Host: "proxy.example", Port: 8080, UpdatedAt: time.Now()}
+	repo := &updatingProxyRepoStub{proxyRepoStub: &proxyRepoStub{}, proxy: proxy}
+	cache := &proxyLatencyPromotionRecorder{}
+	svc := &adminServiceImpl{proxyRepo: repo, proxyLatencyCache: cache}
+
+	updated, err := svc.UpdateProxy(t.Context(), proxy.ID, &UpdateProxyInput{Name: "renamed"})
+	require.NoError(t, err)
+	require.Equal(t, "renamed", updated.Name)
+	require.Equal(t, proxy.ID, cache.promotedID)
+	require.Equal(t, proxyConnectionDigest(proxy), cache.digest)
+	require.Equal(t, proxy.UpdatedAt, cache.configAt)
+
+	cache.promotedID = 0
+	_, err = svc.UpdateProxy(t.Context(), proxy.ID, &UpdateProxyInput{Host: "new.example"})
+	require.NoError(t, err)
+	require.Zero(t, cache.promotedID)
+}
+
 func TestAdminProxyPartialUpdateClearsAndSetsSettings(t *testing.T) {
 	expiry := time.Now().Add(time.Hour)
 	backup := int64(10)
