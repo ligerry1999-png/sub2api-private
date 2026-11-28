@@ -116,7 +116,6 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 	const ttl = time.Minute
 
 	for name, renew := range map[string]func(*testing.T){
-		"TTL refresh": func(t *testing.T) { require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl)) },
 		"same account write": func(t *testing.T) {
 			require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
 		},
@@ -161,6 +160,8 @@ func TestGatewayCacheReservedStickyBindingBelongsToOneAttempt(t *testing.T) {
 	reused, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl)
 	require.NoError(t, err)
 	require.Empty(t, reused)
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, 2*ttl))
+	require.Equal(t, ttl, mr.TTL(buildSessionKey(groupID, session)))
 	require.Equal(t, ttl, mr.TTL(sessionRevisionKey(buildSessionKey(groupID, session))))
 	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, firstAccount, revision)
 	require.NoError(t, err)
@@ -171,6 +172,36 @@ func TestGatewayCacheReservedStickyBindingBelongsToOneAttempt(t *testing.T) {
 	reused, err = cache.ReserveSessionAccountID(ctx, groupID, session, secondAccount, ttl)
 	require.NoError(t, err)
 	require.Empty(t, reused)
+}
+
+func TestGatewayCacheCompatibilityAttemptUsesRenewedBindingTTL(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "renewed-compat-session"
+	const ttl = time.Minute
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+
+	mr.FastForward(ttl - time.Second)
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl))
+	require.Equal(t, ttl, mr.TTL(sessionCompatAttemptsKey(buildSessionKey(groupID, session))))
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, second)
+	mr.FastForward(2 * time.Second)
+
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, false)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, true)
+	require.NoError(t, err)
+	require.True(t, deleted)
 }
 
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {

@@ -69,6 +69,8 @@ end
 redis.call('DEL', KEYS[2])
 if previous ~= ARGV[1] then
   redis.call('DEL', KEYS[3])
+elseif ARGV[2] ~= '-1' and ARGV[2] ~= '0' then
+  redis.call('PEXPIRE', KEYS[3], ARGV[2])
 end
 return 1
 `)
@@ -86,14 +88,22 @@ func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, s
 		strconv.FormatInt(accountID, 10), expiryMillis).Err()
 }
 
+// Selection can refresh established affinity, but it cannot confirm a
+// provisional binding whose upstream stream may still fail.
+var refreshStickySessionScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[2]) ~= 0 then
+  return 0
+end
+local refreshed = redis.call('PEXPIRE', KEYS[1], ARGV[1])
+if refreshed ~= 0 then
+  redis.call('PEXPIRE', KEYS[3], ARGV[1])
+end
+return refreshed
+`)
+
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
-	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Expire(ctx, key, ttl)
-		pipe.Del(ctx, sessionRevisionKey(key))
-		return nil
-	})
-	return err
+	return refreshStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, ttl.Milliseconds()).Err()
 }
 
 // DeleteSessionAccountID 删除粘性会话与账号的绑定关系。
@@ -118,11 +128,8 @@ local ttl = redis.call('PTTL', KEYS[1])
 if ttl <= 0 then
   return 0
 end
-local existed = redis.call('EXISTS', KEYS[2])
 redis.call('HSET', KEYS[2], ARGV[2], 1)
-if existed == 0 then
-  redis.call('PEXPIRE', KEYS[2], ttl)
-end
+redis.call('PEXPIRE', KEYS[2], ttl)
 return 1
 `)
 

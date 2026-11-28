@@ -15,7 +15,11 @@ import (
 
 const cgroupRoot = "/sys/fs/cgroup"
 const noCgroupMemoryLimit = uint64(math.MaxUint64)
-const unresolvedCgroupMemoryLimit = noCgroupMemoryLimit - 1
+
+type cgroupMemoryBound struct {
+	limit      uint64
+	unresolved bool
+}
 
 // MemoryLimitBytes returns the memory available to this process: the smallest
 // of physical memory, the cgroup (container/systemd) limit and GOMEMLIMIT.
@@ -32,28 +36,24 @@ func MemoryLimitBytes() uint64 {
 	return memoryLimitFromSources(physical, goMemoryLimit(goLimit), cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup"))
 }
 
-func memoryLimitFromSources(physical, goLimit, cgroupLimit uint64) uint64 {
-	limit := minPositive(physical, goLimit)
-	if cgroupLimit == noCgroupMemoryLimit {
-		return limit
+func memoryLimitFromSources(physical, goLimit uint64, cgroup cgroupMemoryBound) uint64 {
+	if cgroup.unresolved && goLimit == 0 {
+		return 0
 	}
-	if cgroupLimit == unresolvedCgroupMemoryLimit {
-		if goLimit == 0 {
-			return 0
-		}
+	limit := minPositive(physical, goLimit)
+	if cgroup.limit == noCgroupMemoryLimit {
 		return limit
 	}
 	if limit == 0 {
-		return cgroupLimit
+		return cgroup.limit
 	}
-	return min(limit, cgroupLimit)
+	return min(limit, cgroup.limit)
 }
 
 // cgroupMemoryLimit returns the tightest memory limit on this process's cgroup
-// path, noCgroupMemoryLimit when unlimited or unavailable, or
-// unresolvedCgroupMemoryLimit when an inherited namespace obscures the path.
-// A parent's limit applies to its children, so each visible ancestor is checked.
-func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
+// path and whether an inherited mount left a part of the path unknown.
+// A visible ancestor still provides a hard upper bound in that case.
+func cgroupMemoryLimit(root, selfCgroupFile string) cgroupMemoryBound {
 	unified, memory := cgroupMemoryMounts(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), root)
 	unifiedPath, memoryPath := "/", "/"
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
@@ -71,10 +71,9 @@ func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 			}
 		}
 	}
-	return min(
-		memoryLimitAtMounts(unified, unifiedPath, "memory.max"),
-		memoryLimitAtMounts(memory, memoryPath, "memory.limit_in_bytes"),
-	)
+	v2 := memoryLimitAtMounts(unified, unifiedPath, "memory.max")
+	v1 := memoryLimitAtMounts(memory, memoryPath, "memory.limit_in_bytes")
+	return cgroupMemoryBound{limit: min(v2.limit, v1.limit), unresolved: v2.unresolved || v1.unresolved}
 }
 
 type cgroupMemoryMount struct {
@@ -116,7 +115,7 @@ func cgroupMemoryMounts(mountInfoFile, defaultRoot string) (unified, memory []cg
 	return unified, memory
 }
 
-func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) uint64 {
+func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) cgroupMemoryBound {
 	limit := noCgroupMemoryLimit
 	resolved := false
 	inherited := false
@@ -136,12 +135,7 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
 		}
 	}
-	if inherited && !resolved {
-		// The ancestor cap cannot establish the process cap. An unresolved
-		// cgroup estimate must not erase an explicit Go memory limit.
-		return unresolvedCgroupMemoryLimit
-	}
-	return limit
+	return cgroupMemoryBound{limit: limit, unresolved: inherited && !resolved}
 }
 
 // cgroupPathMemoryLimit walks from the cgroup up to the mount root. Levels not
