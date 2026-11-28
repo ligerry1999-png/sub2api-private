@@ -214,6 +214,10 @@ func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) (omit
 		}
 		value, loggable, send := a.resolveHeaderOverride(ctx, value, variablesEnabled)
 		if !send {
+			if name == "user-agent" {
+				// Suppress the default User-Agent added by Go's HTTP transport.
+				h["User-Agent"] = nil
+			}
 			omittedVariable = true
 			continue
 		}

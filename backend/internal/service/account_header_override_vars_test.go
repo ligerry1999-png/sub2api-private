@@ -60,6 +60,42 @@ func TestApplyHeaderOverridesExpandsVariables(t *testing.T) {
 	require.Nil(t, headerOverrideReportedHeaders(ctx, acc.ID+1))
 }
 
+func TestApplyHeaderOverridesOmitsUnresolvedUserAgentFromHTTPRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		http2 bool
+		proto string
+	}{
+		{name: "HTTP/1.1", proto: "HTTP/1.1"},
+		{name: "HTTP/2", http2: true, proto: "HTTP/2.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Proto != tc.proto {
+					t.Errorf("request used %s, want %s", r.Proto, tc.proto)
+				}
+				if values, sent := r.Header["User-Agent"]; sent {
+					t.Errorf("request sent User-Agent %q for an unresolved override", values)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			upstream.EnableHTTP2 = tc.http2
+			upstream.StartTLS()
+			defer upstream.Close()
+
+			acc := headerOverrideVarsAccount(PlatformOpenAI, AccountTypeAPIKey, map[string]any{"User-Agent": "{{user_id}}"})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, upstream.URL, nil)
+			require.NoError(t, err)
+			req.Header["user-agent"] = []string{"incoming-agent"}
+			require.True(t, acc.ApplyHeaderOverrides(req.Context(), req.Header))
+			resp, err := upstream.Client().Do(req)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, resp.Body.Close()) }()
+			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+		})
+	}
+}
+
 func TestClaudeAccountProbeDoesNotDisableAccountWhenIdentityIsMissing(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
