@@ -163,6 +163,40 @@ func TestGroupUsageRollupRetentionCleanupKeepsPublishedWatermark(t *testing.T) {
 	require.InDelta(t, 22, summary[10][0], 1e-9)
 }
 
+func TestGroupUsageRollupRetentionDuringBuildInvalidatesPartialBucket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	useGroupUsageRepositoryTestTimezone(t, "Asia/Shanghai")
+	schema := createGroupUsageRollupTriggerTestSchema(t, ctx, false)
+	db := openGroupUsageRollupSchemaDB(t, schema, "Asia/Shanghai")
+	execGroupUsageRollupSQL(t, ctx, db, `
+		UPDATE usage_group_rollup_state
+		SET timezone_name = 'Asia/Shanghai',
+			closed_before = DATE '2026-08-04',
+			building_until = DATE '2026-08-10'
+		WHERE id = 1
+	`)
+
+	// Midnight for the cleaner in UTC is 08:00 in the builder's timezone.
+	cutoff := time.Date(2026, 8, 2, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, expireGroupUsageRollupsBefore(ctx, db, cutoff))
+	state := readGroupUsageRollupTestState(t, ctx, db)
+	require.Equal(t, "2026-08-02", state.closedBefore)
+	require.Equal(t, "2026-08-02", state.buildDirtyFrom.String)
+	require.True(t, state.expiredBefore.Equal(cutoff))
+
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	dirty, err := publishGroupUsageRollups(ctx, tx, &groupUsageRollupBuildPlan{
+		startDate: "2026-08-04", targetDate: "2026-08-10",
+	})
+	require.NoError(t, err)
+	require.True(t, dirty)
+	require.NoError(t, tx.Commit())
+	require.Equal(t, "2026-08-02", readGroupUsageRollupTestState(t, ctx, db).closedBefore)
+}
+
 func TestGroupUsageRollupTriggersIgnoreRowsBeforeExpiredFloor(t *testing.T) {
 	for _, partitioned := range []bool{false, true} {
 		name := "ordinary"

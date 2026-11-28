@@ -86,13 +86,14 @@ func TestResponsesEventToAnthropic_DeliversTerminalWebSearchSourcesOnce(t *testi
 	}, state)
 	item := decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"q1"}}`)
 	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state)
-	require.Empty(t, events)
+	require.Len(t, events, 2)
+	require.Equal(t, "server_tool_use", events[0].ContentBlock.Type)
 	item = decodeWebSearchItem(t, webSearchCallWithTwoSources)
 	item.Action.Query = ""
-	events = ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+	events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
 		Type:     "response.completed",
 		Response: &ResponsesResponse{ID: "resp_search", Status: "completed", Output: []ResponsesOutput{item}},
-	}, state)
+	}, state)...)
 	var results []json.RawMessage
 	for _, event := range events {
 		if event.Type != "content_block_start" {

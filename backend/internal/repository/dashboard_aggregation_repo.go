@@ -589,6 +589,12 @@ func isPostgresLockNotAvailable(err error) bool {
 // DROP 需要父表 ACCESS EXCLUSIVE 锁，排队期间会挡住 usage_logs 写入，因此限定锁等待时长。
 func (r *dashboardAggregationRepository) dropUsageLogsPartition(ctx context.Context, name string, cutoff time.Time) error {
 	drop := func(q sqlExecutor) error {
+		var stateID int
+		// Match the rollup's state-before-usage_logs lock order before queuing
+		// for the parent lock.
+		if err := scanSingleRow(ctx, q, "SELECT id FROM usage_group_rollup_state WHERE id = 1 FOR KEY SHARE", nil, &stateID); err != nil {
+			return fmt.Errorf("lock usage rollup state: %w", err)
+		}
 		// Acquire the locks DROP requires before taking the SELECT snapshot.
 		// This covers inserts through the parent and direct inserts.
 		if _, err := q.ExecContext(ctx, "LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE"); err != nil {

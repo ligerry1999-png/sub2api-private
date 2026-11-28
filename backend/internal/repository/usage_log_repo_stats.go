@@ -1153,6 +1153,16 @@ func (r *usageLogRepository) GetAccountUsageStats(ctx context.Context, accountID
 		logger.LegacyPrintf("repository.usage_log", "GetUpstreamEndpointStatsWithFilters failed in GetAccountUsageStats: %v", upstreamEndpointErr)
 		upstreamEndpoints = []EndpointStat{}
 	}
+	// The account details endpoint has always reported account cost in
+	// actual_cost. Keep it consistent with the history in this response.
+	for index := range models {
+		models[index].ActualCost = models[index].AccountCost
+	}
+	for _, stats := range [][]EndpointStat{endpoints, upstreamEndpoints} {
+		for index := range stats {
+			stats[index].ActualCost = stats[index].AccountCost
+		}
+	}
 
 	resp = &AccountUsageStatsResponse{
 		History:           history,

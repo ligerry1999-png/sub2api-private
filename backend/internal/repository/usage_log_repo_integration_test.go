@@ -1617,6 +1617,17 @@ func (s *UsageLogRepoSuite) TestGetAccountUsageStats() {
 	s.Require().Equal(int64(2), resp.Summary.TotalRequests)
 	s.Require().Equal(int64(450), resp.Summary.TotalTokens)
 	s.Require().Len(resp.Models, 2)
+	for _, model := range resp.Models {
+		s.Require().Positive(model.AccountCost)
+		s.Require().Equal(model.AccountCost, model.ActualCost)
+	}
+	for _, endpoints := range [][]EndpointStat{resp.Endpoints, resp.UpstreamEndpoints} {
+		s.Require().NotEmpty(endpoints)
+		for _, endpoint := range endpoints {
+			s.Require().Positive(endpoint.AccountCost)
+			s.Require().Equal(endpoint.AccountCost, endpoint.ActualCost)
+		}
+	}
 }
 
 func (s *UsageLogRepoSuite) TestGetAccountUsageStats_EmptyRange() {

@@ -232,7 +232,23 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		}
 
 		if nonTx {
-			if err := prepareNonTransactionalMigration(ctx, lockConn, name); err != nil {
+			partitionedCostIndex := false
+			if name == usageLogsAPIKeyCostIndexMigration {
+				if err := lockConn.QueryRowContext(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM pg_partitioned_table
+						WHERE partrelid = to_regclass('usage_logs')
+					)
+				`).Scan(&partitionedCostIndex); err != nil {
+					return fmt.Errorf("check usage log table partitioning: %w", err)
+				}
+			}
+			if partitionedCostIndex {
+				err = dropInvalidIndex(ctx, lockConn, usageLogsAPIKeyCostIndex, false)
+			} else {
+				err = prepareNonTransactionalMigration(ctx, lockConn, name)
+			}
+			if err != nil {
 				return fmt.Errorf("prepare migration %s: %w", name, err)
 			}
 
@@ -246,6 +262,12 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 				}
 				if stripSQLLineComment(trimmed) == "" {
 					continue
+				}
+				if partitionedCostIndex {
+					// PostgreSQL rejects CONCURRENTLY on the partitioned parent.
+					// Build its equivalent recursive index and keep the pinned
+					// upstream migration and checksum on disk.
+					trimmed = strings.Replace(trimmed, "CREATE INDEX CONCURRENTLY ", "CREATE INDEX ", 1)
 				}
 				if _, err := lockConn.ExecContext(ctx, trimmed); err != nil {
 					return fmt.Errorf("apply migration %s (non-tx statement %d): %w", name, i+1, err)
@@ -335,6 +357,10 @@ func preparePaymentOrdersOutTradeNoUniqueMigration(ctx context.Context, db migra
 }
 
 func dropInvalidIndexIfPresent(ctx context.Context, db migrationConnection, indexName string) error {
+	return dropInvalidIndex(ctx, db, indexName, true)
+}
+
+func dropInvalidIndex(ctx context.Context, db migrationConnection, indexName string, concurrent bool) error {
 	invalid, err := indexIsInvalid(ctx, db, indexName)
 	if err != nil {
 		return fmt.Errorf("check invalid index %s: %w", indexName, err)
@@ -343,7 +369,11 @@ func dropInvalidIndexIfPresent(ctx context.Context, db migrationConnection, inde
 		return nil
 	}
 
-	if _, err := db.ExecContext(ctx, fmt.Sprintf("DROP INDEX CONCURRENTLY IF EXISTS %s", indexName)); err != nil {
+	drop := "DROP INDEX IF EXISTS "
+	if concurrent {
+		drop = "DROP INDEX CONCURRENTLY IF EXISTS "
+	}
+	if _, err := db.ExecContext(ctx, drop+indexName); err != nil {
 		return fmt.Errorf("drop invalid index %s: %w", indexName, err)
 	}
 	return nil

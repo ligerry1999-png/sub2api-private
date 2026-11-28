@@ -199,6 +199,28 @@ func TestUsageBillingRepositoryApplyBatch_MatchesSequentialApply(t *testing.T) {
 	require.Equal(t, service.StatusAPIKeyQuotaExhausted, batchState.keyAStatus)
 }
 
+func TestUsageBillingRepositoryApplyBatch_PreservesSubscriptionDecimalPrecision(t *testing.T) {
+	ctx := context.Background()
+	client := testEntClient(t)
+	repo := NewUsageBillingRepository(client, integrationDB)
+	fixture := newBatchBillingFixture(t, client, 10)
+	commands := fixture.commands("precise-"+uuid.NewString(), []batchBillingStep{
+		{key: 'A', account: 'P', subscription: 500_000_000},
+		{key: 'A', account: 'P', subscription: 0.00000001},
+	})
+	outcomes, err := repo.ApplyBatch(ctx, commands)
+	require.NoError(t, err)
+	require.Len(t, outcomes, 2)
+	for _, outcome := range outcomes {
+		require.NoError(t, outcome.Err)
+		require.True(t, outcome.Result.Applied)
+	}
+	state := readBatchBillingState(t, ctx, fixture)
+	require.Equal(t, "500000000.0000000100", state.subDaily)
+	require.Equal(t, state.subDaily, state.subWeekly)
+	require.Equal(t, state.subDaily, state.subMonth)
+}
+
 func TestUsageBillingRepositoryApplyBatch_DuplicateAndConflictingRequests(t *testing.T) {
 	ctx := context.Background()
 	client := testEntClient(t)

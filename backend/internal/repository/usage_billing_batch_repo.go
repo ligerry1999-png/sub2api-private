@@ -333,7 +333,7 @@ func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds [
 		return *cmd.SubscriptionID, cmd.SubscriptionCost, true
 	})
 	for _, id := range ids {
-		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64()); err != nil {
+		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.StringFixed(10)); err != nil {
 			return err
 		}
 	}

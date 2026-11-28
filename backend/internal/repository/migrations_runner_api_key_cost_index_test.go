@@ -19,6 +19,8 @@ func TestApplyMigrationsFS_NonTransactionalMigration_APIKeyCostIndexDropsInvalid
 	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
 		WithArgs(usageLogsAPIKeyCostIndexMigration).
 		WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT EXISTS.*FROM pg_partitioned_table").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 	mock.ExpectQuery("SELECT EXISTS \\(").
 		WithArgs(usageLogsAPIKeyCostIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
@@ -45,5 +47,40 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_api_key_created_cost
 
 	err = applyMigrationsFS(context.Background(), db, fsys)
 	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestApplyMigrationsFS_APIKeyCostIndexSupportsPartitionedUsageLogs(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	prepareMigrationsBootstrapExpectations(mock)
+	mock.ExpectQuery("SELECT checksum FROM schema_migrations WHERE filename = \\$1").
+		WithArgs(usageLogsAPIKeyCostIndexMigration).WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("SELECT EXISTS.*FROM pg_partitioned_table").
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery("SELECT EXISTS \\(").
+		WithArgs(usageLogsAPIKeyCostIndex).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectExec("DROP INDEX IF EXISTS idx_usage_logs_api_key_created_cost").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("CREATE INDEX IF NOT EXISTS idx_usage_logs_api_key_created_cost").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("INSERT INTO schema_migrations \\(filename, checksum\\) VALUES \\(\\$1, \\$2\\)").
+		WithArgs(usageLogsAPIKeyCostIndexMigration, sqlmock.AnyArg()).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("SELECT pg_advisory_unlock\\(\\$1\\)").
+		WithArgs(migrationsAdvisoryLockID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	fsys := fstest.MapFS{
+		usageLogsAPIKeyCostIndexMigration: &fstest.MapFile{Data: []byte(`
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_usage_logs_api_key_created_cost
+    ON usage_logs (api_key_id, created_at)
+    INCLUDE (actual_cost);
+`)},
+	}
+	require.NoError(t, applyMigrationsFS(context.Background(), db, fsys))
 	require.NoError(t, mock.ExpectationsWereMet())
 }

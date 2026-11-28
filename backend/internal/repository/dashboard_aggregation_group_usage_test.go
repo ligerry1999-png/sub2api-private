@@ -26,6 +26,7 @@ const (
 	groupRollupRegisterExec  = `(?s)UPDATE usage_group_rollup_state.*building_until = \$4::date`
 	groupRollupPublishExec   = `(?s)UPDATE usage_group_rollup_state.*SET closed_before = \$1::date,\s+building_until = NULL`
 	groupRollupExpireExec    = `(?s)UPDATE usage_group_rollup_state.*expired_before = GREATEST\(expired_before, \$1\)`
+	groupRollupRetentionLock = `SELECT id FROM usage_group_rollup_state WHERE id = 1 FOR KEY SHARE`
 	groupRollupInvalidateSQL = `SELECT invalidate_group_usage_rollups_at\(\$1, \$2\)`
 )
 
@@ -519,6 +520,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	// 4 月分区全部早于保留下界：直接删除。
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout = '3000ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(groupRollupRetentionLock).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`LOCK TABLE "usage_logs_202604" IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM "usage_logs_202604" WHERE created_at >= \$1\)`).
@@ -530,6 +532,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	// Another worker already dropped the May partition.
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout = '3000ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(groupRollupRetentionLock).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`LOCK TABLE "usage_logs_202605" IN ACCESS EXCLUSIVE MODE`).
 		WillReturnError(&pq.Error{Code: "42P01", Message: "relation does not exist"})
@@ -537,6 +540,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsKeepsBoundaryPartitionAnd
 	// The June partition contains rows after the UTC retention cutoff.
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout = '3000ms'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(groupRollupRetentionLock).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`LOCK TABLE "usage_logs_202606" IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM "usage_logs_202606" WHERE created_at >= \$1\)`).
@@ -605,6 +609,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsSkipsPartitionWhenDropLoc
 		WillReturnRows(sqlmock.NewRows([]string{"relname"}).AddRow("usage_logs_202604"))
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(groupRollupRetentionLock).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).
 		WillReturnError(&pq.Error{Code: "55P03", Message: "canceling statement due to lock timeout"})
 	mock.ExpectRollback()
@@ -636,6 +641,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionFailureRollsBack
 			AddRow("usage_logs_202604"))
 	mock.ExpectBegin()
 	mock.ExpectExec(`SET LOCAL lock_timeout`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(groupRollupRetentionLock).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectExec(`LOCK TABLE ONLY usage_logs IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`LOCK TABLE "usage_logs_202604" IN ACCESS EXCLUSIVE MODE`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(SELECT 1 FROM "usage_logs_202604"`).
