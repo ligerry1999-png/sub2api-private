@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -57,6 +58,27 @@ func TestForwardAsAnthropic_PreContentFailedFailsOver(t *testing.T) {
 	require.True(t, errors.As(err, &failoverErr), "failure before content must fail over: %T: %v", err, err)
 	require.Empty(t, rec.Body.String())
 	require.False(t, c.Writer.Written())
+}
+
+func TestForwardAsAnthropic_PreContentConsumedUsageKeepsBillingMetadata(t *testing.T) {
+	_, c, _ := newPreContentContext()
+	c.Request.Header.Set("anthropic-beta", claude.BetaFastMode)
+	body := []byte(`{"model":"gpt-5.4","max_tokens":64,"output_config":{"effort":"high"},"messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	stream := preContentCreatedFrame + `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"An error occurred while processing your request."},"usage":{"input_tokens":3,"output_tokens":1}}}` + "\n\n"
+	upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK,
+		Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:   io.NopCloser(strings.NewReader(stream)),
+	}}
+	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+	result, err := svc.ForwardAsAnthropic(c.Request.Context(), c, rawChatCompletionsTestAccount(), body, "", "")
+
+	require.Error(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 3, result.Usage.InputTokens)
+	require.NotNil(t, result.ServiceTier)
+	require.Equal(t, "priority", *result.ServiceTier)
+	require.NotNil(t, result.ReasoningEffort)
+	require.Equal(t, "high", *result.ReasoningEffort)
 }
 
 func TestForwardAsAnthropic_PreContentMissingTerminalFailsOver(t *testing.T) {

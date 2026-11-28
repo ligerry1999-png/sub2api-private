@@ -325,7 +325,8 @@ type LiteLLMRawEntry struct {
 type PricingService struct {
 	cfg          *config.Config
 	remoteClient PricingRemoteClient
-	updateMu     sync.Mutex // Serializes catalog fetch, reload and publication.
+	downloadMu   sync.Mutex // Orders concurrent remote downloads.
+	updateMu     sync.Mutex // Serializes catalog reload and publication.
 	mu           sync.RWMutex
 	pricingData  map[string]*LiteLLMModelPricing
 	lastUpdated  time.Time
@@ -335,17 +336,22 @@ type PricingService struct {
 	customFilesHash string
 
 	// 停止信号
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	stopCh     chan struct{}
+	remoteCtx  context.Context
+	stopRemote context.CancelFunc
+	wg         sync.WaitGroup
 }
 
 // NewPricingService 创建价格服务
 func NewPricingService(cfg *config.Config, remoteClient PricingRemoteClient) *PricingService {
+	remoteCtx, stopRemote := context.WithCancel(context.Background())
 	s := &PricingService{
 		cfg:          cfg,
 		remoteClient: remoteClient,
 		pricingData:  make(map[string]*LiteLLMModelPricing),
 		stopCh:       make(chan struct{}),
+		remoteCtx:    remoteCtx,
+		stopRemote:   stopRemote,
 	}
 	return s
 }
@@ -378,6 +384,9 @@ func (s *PricingService) Initialize() error {
 // Stop 停止价格服务
 func (s *PricingService) Stop() {
 	close(s.stopCh)
+	if s.stopRemote != nil {
+		s.stopRemote()
+	}
 	s.wg.Wait()
 	logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Service stopped")
 }
@@ -652,15 +661,15 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 
 // downloadPricingData 从远程下载价格数据
 func (s *PricingService) downloadPricingData() error {
-	s.updateMu.Lock()
-	defer s.updateMu.Unlock()
+	s.downloadMu.Lock()
+	defer s.downloadMu.Unlock()
 	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
 	if err != nil {
 		return err
 	}
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloading from %s", remoteURL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := s.remoteTimeout(30 * time.Second)
 	defer cancel()
 
 	// 获取远程哈希（用于同步锚点，不作为完整性校验）
@@ -686,9 +695,15 @@ func (s *PricingService) downloadPricingData() error {
 			remoteHash[:min(8, len(remoteHash))], dataHashStr[:8])
 	}
 
+	// A slow download must not delay reloading the locally installed override.
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	data, customFilesHash, err := s.buildPricingData(body)
 	if err != nil {
 		return fmt.Errorf("parse pricing data: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	// 保存到本地文件
@@ -1264,7 +1279,7 @@ func (s *PricingService) fetchRemoteHash() (string, error) {
 		return "", err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := s.remoteTimeout(10 * time.Second)
 	defer cancel()
 
 	hash, err := s.remoteClient.FetchHashText(ctx, hashURL)
@@ -1272,6 +1287,14 @@ func (s *PricingService) fetchRemoteHash() (string, error) {
 		return "", err
 	}
 	return strings.TrimSpace(hash), nil
+}
+
+func (s *PricingService) remoteTimeout(timeout time.Duration) (context.Context, context.CancelFunc) {
+	parent := s.remoteCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, timeout)
 }
 
 func (s *PricingService) validatePricingURL(raw string) (string, error) {

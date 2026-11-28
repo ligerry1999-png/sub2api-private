@@ -1713,12 +1713,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		requiresWebSearch := account.IsOpenAIOAuthLike() && openAIWSWebSearchDeclared(currentPayload)
 		if requiresWebSearch && sessionLease.initializedWithoutWebSearch() {
-			fullPayload, safe, err := buildOpenAIWSCurrentTurnRetryPayload(currentPayload, currentTurnReplayInput, currentTurnReplayInputExists, "")
-			if err != nil {
-				return fmt.Errorf("rebuild websocket input for web search activation: %w", err)
-			}
-			if !safe || !currentTurnReplayInputComplete {
+			if storeDisabled && !currentTurnReplayInputComplete {
 				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "web search activation requires complete input history; please reconnect with full input", nil)
+			}
+			if storeDisabled && currentPreviousResponseID != "" {
+				fullPayload, safe, err := buildOpenAIWSCurrentTurnRetryPayload(currentPayload, currentTurnReplayInput, currentTurnReplayInputExists, "")
+				if err != nil {
+					return fmt.Errorf("rebuild websocket input for web search activation: %w", err)
+				}
+				if !safe {
+					return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "web search activation requires complete input history; please reconnect with full input", nil)
+				}
+				currentPayload = fullPayload
+				currentPayloadBytes = len(fullPayload)
+				currentPreviousResponseID = ""
 			}
 			logOpenAIWSModeInfo("ingress_ws_web_search_activation account_id=%d turn=%d action=reconnect", account.ID, turn)
 			resetSessionLease(true)
@@ -1729,9 +1737,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			sessionLease = acquiredLease
 			sessionConnID = strings.TrimSpace(sessionLease.ConnID())
 			pinSessionConn(sessionConnID)
-			currentPayload = fullPayload
-			currentPayloadBytes = len(fullPayload)
-			currentPreviousResponseID = ""
 			forcePreferredConn = false
 		}
 		shouldPreflightPing := turn > 1 && sessionLease != nil && sessionLease.SupportsIdlePingWithoutReader() && turnRetry == 0

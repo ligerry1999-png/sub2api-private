@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,12 +68,12 @@ func sanitizeOpenAIResponsesToolSchemasForPlatform(body []byte, platform string)
 }
 
 // sanitizeOpenAIResponsesToolSchemaPatterns removes schema constraints whose
-// regular expressions OpenAI's Python re validator rejects, including
+// regular expressions rejected by the upstream tool validator, including
 // lookaround, non-Python named groups, and unsupported backslash escapes. It
 // also drops patternProperties keys with such expressions. When dropping a key
-// would otherwise close a schema object (additionalProperties: false), the
-// object is reopened so arguments that matched the removed pattern stay
-// representable. It deliberately does not descend into instance-valued
+// would otherwise close a non-strict schema object, the object is reopened so
+// matching argument keys stay representable. Strict tools stay closed.
+// It deliberately does not descend into instance-valued
 // keywords such as default, examples, const, or enum.
 func sanitizeOpenAIResponsesToolSchemaPatterns(body []byte) ([]byte, bool, error) {
 	if len(body) == 0 || !openAIResponsesBodyMayContainUnsupportedRegex(body) {
@@ -156,7 +157,7 @@ func openAIResponsesBodyMayContainUnsupportedRegex(body []byte) bool {
 }
 
 // openAIResponsesJSONPatternIsUnsupported reports whether a JSON string span
-// (quotes included) decodes to a pattern Python re rejects. Spans without an
+// (quotes included) decodes to a pattern the upstream validator rejects. Spans without an
 // escape - the overwhelming majority - are checked in place, so the common
 // "many tools, no bad patterns" body neither decodes nor allocates per pattern.
 func openAIResponsesJSONPatternIsUnsupported(raw []byte) bool {
@@ -171,13 +172,14 @@ func openAIResponsesJSONPatternIsUnsupported(raw []byte) bool {
 	return err == nil && hasUnsupportedOpenAIRegexPattern([]byte(decoded))
 }
 
-// hasUnsupportedOpenAIRegexPattern reports whether Python re rejects pattern.
-// OpenAI validates tool-schema patterns with Python re, which supports neither
-// lookaround nor the .NET/Java (?<name>...) and (?'name'...) group forms, and
-// reserves unknown ASCII-letter escapes such as \p and \R.
+// hasUnsupportedOpenAIRegexPattern checks the tool validator's regex subset,
+// including lookaround, non-Python group names and unknown letter escapes.
 func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
-	inCharacterClass := false
+	classFirst := -1
 	inComment := false
+	verbose := false
+	depth := 0
+	var verboseChanges []int
 	for i := 0; i < len(pattern); i++ {
 		if inComment {
 			switch pattern[i] {
@@ -189,6 +191,14 @@ func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
 			continue
 		}
 		switch pattern[i] {
+		case '#':
+			if verbose && classFirst < 0 {
+				newline := bytes.IndexByte(pattern[i:], '\n')
+				if newline < 0 {
+					return false
+				}
+				i += newline
+			}
 		case '\\':
 			if i+1 >= len(pattern) {
 				return true
@@ -199,11 +209,31 @@ func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
 			}
 			i++
 		case '[':
-			inCharacterClass = true
+			if classFirst < 0 {
+				classFirst = i + 1
+				if classFirst < len(pattern) && pattern[classFirst] == '^' {
+					classFirst++
+				}
+			}
 		case ']':
-			inCharacterClass = false
+			// A leading ] (also after ^) is a literal member of the class.
+			if i != classFirst {
+				classFirst = -1
+			}
+		case ')':
+			if classFirst < 0 && depth > 0 {
+				if n := len(verboseChanges); n > 0 && verboseChanges[n-1] == depth {
+					verbose = !verbose
+					verboseChanges = verboseChanges[:n-1]
+				}
+				depth--
+			}
 		case '(':
-			if inCharacterClass || i+1 >= len(pattern) || pattern[i+1] != '?' {
+			if classFirst >= 0 {
+				continue
+			}
+			depth++
+			if i+1 >= len(pattern) || pattern[i+1] != '?' {
 				continue
 			}
 			if i+2 >= len(pattern) {
@@ -212,9 +242,37 @@ func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
 			switch pattern[i+2] {
 			case '#':
 				inComment = true
+				depth--
 				i += 2
+				continue
 			case '=', '!', '<', '\'':
 				return true
+			}
+			flagsEnd := i + 2
+			nextVerbose := verbose
+			disable := false
+			for flagsEnd < len(pattern) && strings.IndexByte("aiLmsux-", pattern[flagsEnd]) >= 0 {
+				switch pattern[flagsEnd] {
+				case '-':
+					disable = true
+				case 'x':
+					nextVerbose = !disable
+				}
+				flagsEnd++
+			}
+			if flagsEnd > i+2 && flagsEnd < len(pattern) {
+				switch pattern[flagsEnd] {
+				case ')': // Global inline flags, e.g. (?ix).
+					depth--
+					verbose = nextVerbose
+					i = flagsEnd
+				case ':': // Scoped flags, e.g. (?x:...) or (?-x:...).
+					if nextVerbose != verbose {
+						verboseChanges = append(verboseChanges, depth)
+					}
+					verbose = nextVerbose
+					i = flagsEnd
+				}
 			}
 		}
 	}
@@ -383,6 +441,9 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 	parameterValueEnd := -1
 	droppedPatternPropertyKeys := 0
 	lostPatternProperty := false
+	strictTool := false
+	toolEditStart := len(p.edits)
+	isTool := context == openAIResponsesToolSchemaTool || context == openAIResponsesToolSchemaFunction
 	var additionalPropertiesEdits []openAIResponsesToolSchemaEdit
 	for {
 		p.skipWhitespace()
@@ -398,6 +459,7 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		}
 		p.skipWhitespace()
 		valueStart := p.pos
+		childEditStart := len(p.edits)
 
 		childContext, childSchemaRoot := openAIResponsesToolSchemaChildContext(context, key)
 		if err := p.parseValue(childContext, childSchemaRoot, depth); err != nil {
@@ -419,6 +481,9 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			parameterValueEnd = valueEnd
 		}
 		if p.options.removeUnsupportedRegexPatterns {
+			if isTool && key.is("strict") {
+				strictTool = bytes.Equal(p.body[valueStart:valueEnd], []byte("true"))
+			}
 			if context == openAIResponsesToolSchema && key.is("patternProperties") {
 				// The child parser records how many keys it had to remove. A
 				// closed sibling object must be reopened in that case.
@@ -439,6 +504,24 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			if context == openAIResponsesToolSchema && key.is("pattern") {
 				if openAIResponsesJSONPatternIsUnsupported(p.body[valueStart:valueEnd]) {
 					deleteMember = true
+				}
+			}
+			if context == openAIResponsesToolSchema && len(p.edits) > childEditStart {
+				switch {
+				case key.is("not"):
+					// Widening the child of not makes its parent stricter.
+					p.edits = p.edits[:childEditStart]
+					deleteMember = true
+				case key.is("oneOf") && p.body[valueStart] == '[':
+					// Expanded branches can overlap. Keep the outer keyword
+					// and express their union as one branch so a sibling
+					// anyOf, if present, remains an independent constraint.
+					if err := p.addEdit(valueStart, valueStart, `[{"anyOf":`); err != nil {
+						return err
+					}
+					if err := p.addEdit(valueEnd, valueEnd, "}]"); err != nil {
+						return err
+					}
 				}
 			}
 			if context == openAIResponsesToolSchemaPatternPropertiesMap &&
@@ -536,6 +619,14 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 					return err
 				}
 			}
+		}
+		if strictTool {
+			// strict can appear after parameters. Discard only the edits that
+			// reopen schemas, keeping removals of unsupported constraints.
+			kept := slices.DeleteFunc(p.edits[toolEditStart:], func(edit openAIResponsesToolSchemaEdit) bool {
+				return edit.replacement == "true"
+			})
+			p.edits = p.edits[:toolEditStart+len(kept)]
 		}
 		p.pos++
 		return nil

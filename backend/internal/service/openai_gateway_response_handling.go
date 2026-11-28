@@ -490,6 +490,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	// SSE events, while the attempt's lifecycle events and account headers stay
 	// private until semantic output. The bytes do not count as client output.
 	keepaliveEventDirect := false
+	guardedEventHasData := false
 	var keepaliveFrame strings.Builder
 	keepaliveFrameTooLarge := false
 	forwardsKeepaliveDirect := func(eventType string) bool {
@@ -518,15 +519,34 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		_, _ = keepaliveFrame.WriteString(line)
 		_ = keepaliveFrame.WriteByte('\n')
 	}
+	writeEventPrelude := func() bool {
+		if keepaliveFrameTooLarge {
+			handlePendingWriteError(errOpenAIFirstOutputStageLimit)
+			return false
+		}
+		if keepaliveFrame.Len() > 0 {
+			_, err := writePendingString(keepaliveFrame.String())
+			keepaliveFrame.Reset()
+			if err != nil {
+				handlePendingWriteError(err)
+				return false
+			}
+		}
+		return true
+	}
 	processSSELine := func(line string, queueDrained bool) {
 		if streamEarlyErr != nil {
+			return
+		}
+		if keepaliveEventDirect && line != "" {
+			holdKeepaliveLine(line)
 			return
 		}
 		if eventType, ok := extractOpenAISSEEventLine(line); ok {
 			pendingSSEEventType = eventType
 			eventType = strings.TrimSpace(eventType)
 			suppressCurrentEvent = codexFailureTerminal && (eventType == "error" || (sawBareError && !sawResponseFailed && eventType != "response.failed"))
-			if forwardsKeepaliveDirect(eventType) {
+			if !guardedEventHasData && forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
 				holdKeepaliveLine(line)
@@ -537,12 +557,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		if data, ok := extractOpenAISSEDataLine(line); ok {
 			dataBytes := []byte(data)
 			eventType := effectiveOpenAISSEEventType(dataBytes, pendingSSEEventType)
-			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
+			if !guardedEventHasData && forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
 				holdKeepaliveLine(line)
 				return
 			}
+			guardedEventHasData = true
 			if codexFailureTerminal && sawBareError && !sawResponseFailed &&
 				(eventType == "response.completed" || eventType == "response.done") {
 				// A later successful terminal is authoritative over a pending bare
@@ -764,6 +785,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 
 			// 写入客户端（客户端断开后继续 drain 上游）
 			if !clientDisconnected && !failureDelivered && !suppressCurrentEvent {
+				if !writeEventPrelude() {
+					return
+				}
 				shouldFlush := queueDrained && (clientOutputStarted || startsClientOutput)
 				if firstTokenMs == nil && startsVisibleOutput {
 					// 保证首个 token 事件尽快出站，避免影响 TTFT。
@@ -792,6 +816,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		// A blank line dispatches a guarded event from the attempt-local stage.
 		if stageFirstOutput && line == "" {
 			pendingSSEEventType = ""
+			guardedEventHasData = false
 			if keepaliveEventDirect {
 				keepaliveEventDirect = false
 				eventInProgress = false
@@ -808,6 +833,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return
 			}
 			if suppressCurrentEvent {
+				keepaliveFrame.Reset()
+				keepaliveFrameTooLarge = false
 				suppressCurrentEvent = false
 				terminalFailurePending = false
 				eventInProgress = false
@@ -817,6 +844,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return
 			}
 			if failureDelivered {
+				keepaliveFrame.Reset()
+				keepaliveFrameTooLarge = false
 				terminalFailurePending = false
 				eventInProgress = false
 				eventStartsClientOutput = false
@@ -825,6 +854,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return
 			}
 			if !clientDisconnected {
+				if !writeEventPrelude() {
+					return
+				}
 				if _, err := writePendingString("\n"); err != nil {
 					handlePendingWriteError(err)
 				}
@@ -836,6 +868,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				terminalFailurePending = false
 				failureDelivered = true
 			}
+			return
+		}
+		if stageFirstOutput && !firstOutputStage.closed && !guardedEventHasData && !failureDelivered && !suppressCurrentEvent {
+			// Metadata may appear before the event name or data. Keep it with
+			// this frame until we know whether it is a direct heartbeat.
+			holdKeepaliveLine(line)
+			eventInProgress = true
 			return
 		}
 		// Non-guarded streams retain upstream's event-boundary flushing: a keepalive

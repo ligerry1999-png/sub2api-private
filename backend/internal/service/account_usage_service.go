@@ -1185,7 +1185,7 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 		return nil, false
 	}
 	cache, ok := cached.(*antigravityUsageCache)
-	if !ok || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
+	if !ok || cache.usageInfo == nil || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
 		return nil, false
 	}
 	usage := *cache.usageInfo
@@ -1201,7 +1201,10 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) {
 	for {
 		existing, loaded := c.antigravityCache.LoadOrStore(accountID, entry)
-		if !loaded || !existing.(*antigravityUsageCache).startedAt.Before(entry.startedAt) {
+		if !loaded {
+			return
+		}
+		if previous, ok := existing.(*antigravityUsageCache); ok && !previous.startedAt.Before(entry.startedAt) {
 			return
 		}
 		if c.antigravityCache.CompareAndSwap(accountID, existing, entry) {

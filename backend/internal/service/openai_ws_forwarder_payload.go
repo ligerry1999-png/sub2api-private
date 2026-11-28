@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -800,6 +801,20 @@ func setOpenAIWSPayloadInputSequence(
 	inputForMarshal := fullInput
 	if inputForMarshal == nil {
 		inputForMarshal = []json.RawMessage{}
+	}
+	// A request may use a string for the whole input. When that input is
+	// combined with replay history, represent it as a user message in the list.
+	copied := false
+	for i, item := range fullInput {
+		value := bytes.TrimSpace(item)
+		if len(value) == 0 || value[0] != '"' {
+			continue
+		}
+		if !copied {
+			inputForMarshal = slices.Clone(fullInput)
+			copied = true
+		}
+		inputForMarshal[i] = json.RawMessage(`{"type":"message","role":"user","content":` + string(value) + "}")
 	}
 	inputRaw, marshalErr := json.Marshal(inputForMarshal)
 	if marshalErr != nil {

@@ -31,6 +31,8 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		nextFields    string
 		nextInput     string
 		nextPrevious  string
+		store         bool
+		independent   bool
 		wantReconnect bool
 		wantFailClose bool
 		wantTypes     []string
@@ -43,6 +45,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		{name: "function called web_search", accountType: AccountTypeOAuth, nextFields: `,"tools":[{"type":"function","name":"web_search","parameters":{"type":"object"}}]`, nextInput: userInput},
 		{name: "missing tool context fails closed", accountType: AccountTypeOAuth, nextFields: search, nextInput: toolOutput, wantFailClose: true},
 		{name: "unknown response history fails closed", accountType: AccountTypeOAuth, nextFields: search, nextInput: userInput, nextPrevious: "resp_unknown", wantFailClose: true},
+		{name: "stored continuation survives reconnect", accountType: AccountTypeOAuth, store: true, nextFields: search, nextInput: userInput, nextPrevious: "resp_stored", wantReconnect: true, wantTypes: []string{"message"}},
+		{name: "string input continuation becomes a user message", accountType: AccountTypeOAuth, nextFields: search, nextInput: `"continue"`, wantReconnect: true, wantTypes: []string{"message"}},
+		{name: "independent string input keeps shorthand", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
@@ -52,6 +57,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			cfg.Gateway.OpenAIWS.OAuthEnabled = true
 			cfg.Gateway.OpenAIWS.APIKeyEnabled = true
 			cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+			cfg.Gateway.OpenAIWS.AllowStoreRecovery = tc.store
 			cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 2
 			cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 2
 			cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
@@ -103,7 +109,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			require.NoError(t, err)
 			defer func() { _ = client.CloseNow() }()
 			write := func(fields, input string) {
-				payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-6.1-sol","store":false,"input":%s%s}`, input, fields)
+				payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-6.1-sol","store":%t,"input":%s%s}`, tc.store, input, fields)
 				require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(payload)))
 			}
 			read := func(id string) {
@@ -121,7 +127,11 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			if previous == "" {
 				previous = "resp_first"
 			}
-			write(fmt.Sprintf(`,"previous_response_id":%q`, previous)+tc.nextFields, tc.nextInput)
+			nextFields := tc.nextFields
+			if !tc.independent {
+				nextFields = fmt.Sprintf(`,"previous_response_id":%q`, previous) + nextFields
+			}
+			write(nextFields, tc.nextInput)
 			if tc.wantFailClose {
 				_, _, err := client.Read(ctx)
 				require.Error(t, err)
@@ -147,12 +157,20 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			require.Len(t, second.writes, 3)
 			forwarded, err := json.Marshal(second.writes[0])
 			require.NoError(t, err)
-			require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
+			if tc.store {
+				require.Equal(t, previous, gjson.GetBytes(forwarded, "previous_response_id").String())
+			} else {
+				require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
+			}
 			var types []string
 			for _, item := range gjson.GetBytes(forwarded, "input").Array() {
 				types = append(types, item.Get("type").String())
 			}
-			require.Equal(t, tc.wantTypes, types)
+			if tc.independent {
+				require.Equal(t, tc.nextInput, gjson.GetBytes(forwarded, "input").Raw)
+			} else {
+				require.Equal(t, tc.wantTypes, types)
+			}
 			if tc.firstOutput != "" {
 				require.Contains(t, string(forwarded), "Run lookup for my original question")
 				require.Contains(t, string(forwarded), "Keep this reasoning")

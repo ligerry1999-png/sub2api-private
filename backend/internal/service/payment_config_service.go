@@ -483,16 +483,24 @@ func formatPositiveFloat(v *float64) string {
 const balanceRechargeMultiplierMaxDecimals = 6
 
 func balanceRechargeMultiplierHasExcessPrecision(v float64) bool {
-	scaled := v * math.Pow(10, balanceRechargeMultiplierMaxDecimals)
-	return math.IsInf(scaled, 0) || math.Abs(scaled-math.Round(scaled)) > 1e-6
+	scale := math.Pow10(balanceRechargeMultiplierMaxDecimals)
+	scaled := v * scale
+	if math.IsInf(scaled, 0) || math.Round(scaled) == 0 {
+		return true
+	}
+	rounded := math.Round(scaled) / scale
+	// Compare in the original unit so rounding of the scaled float does
+	// not reject valid six-place decimals at larger magnitudes.
+	tolerance := math.Max(1e-12, math.Nextafter(v, math.Inf(1))-v)
+	return math.Abs(v-rounded) > tolerance
 }
 
 func formatBalanceRechargeMultiplier(v *float64) string {
 	if v == nil || *v <= 0 {
 		return "" // empty → parsePaymentConfig uses default
 	}
-	rounded := math.Round(*v*math.Pow(10, balanceRechargeMultiplierMaxDecimals)) / math.Pow(10, balanceRechargeMultiplierMaxDecimals)
-	return strconv.FormatFloat(rounded, 'f', -1, 64)
+	fixed := strconv.FormatFloat(*v, 'f', balanceRechargeMultiplierMaxDecimals, 64)
+	return strings.TrimRight(strings.TrimRight(fixed, "0"), ".")
 }
 
 // formatPositiveFloatExact 保留完整精度，用于汇率等对小数位敏感的配置。

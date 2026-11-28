@@ -242,6 +242,15 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 		// The shared result was invalidated after its DB read. Retry once
 		// against the current generation instead of returning its accounts.
+		if s.cache != nil {
+			cached, hit, cacheErr := s.readSnapshotAccounts(ctx, bucket)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, useMixed, ctxErr
+			}
+			if cacheErr == nil && hit {
+				return cached, useMixed, nil
+			}
+		}
 		accounts, err = s.loadFallbackAccounts(ctx, bucket, useMixed)
 	}
 	if err != nil {
@@ -284,6 +293,9 @@ func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, buc
 	})
 	select {
 	case result := <-results:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if result.Err != nil {
 			return nil, result.Err
 		}
@@ -304,15 +316,14 @@ func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, buc
 }
 
 // loadAndPublishFallback 先取发布令牌再读数据库：令牌之后发生的 Retire 会拦下这次回写。
-// 取令牌、读库与回写共用 withSharedFallbackTimeout 的时限。
+// 缓存取令牌单独计时，Redis 响应慢时数据库仍保留完整的回源时限。
 func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
-	ctx, cancel := s.withSharedFallbackTimeout(ctx)
-	defer cancel()
-
 	var writeToken SchedulerBucketWriteToken
 	canPublish := false
 	if s.cache != nil {
-		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
+		cacheCtx, cancelCache := s.withSharedFallbackTimeout(ctx)
+		token, err := s.cache.CaptureBucketWriteToken(cacheCtx, bucket)
+		cancelCache()
 		if err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
@@ -325,6 +336,8 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 		}
 	}
 
+	ctx, cancel := s.withSharedFallbackTimeout(ctx)
+	defer cancel()
 	if err := s.guardFallback(ctx); err != nil {
 		return nil, err
 	}

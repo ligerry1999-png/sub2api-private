@@ -146,6 +146,8 @@ describe('rechargeBonus helpers', () => {
     expect(formatBalanceRechargeMultiplier(0.5)).toBe('0.50')
     expect(formatBalanceRechargeMultiplier(1)).toBe('1.00')
     expect(formatBalanceRechargeMultiplier(0.1408454)).toBe('0.140845')
+    expect(formatBalanceRechargeMultiplier(0.000001)).toBe('0.000001')
+    expect(formatBalanceRechargeMultiplier(1e21)).toBe('1000000000000000000000.00')
     expect(formatBalanceRechargeMultiplier(Number.NaN)).toBe('1.00')
   })
 })

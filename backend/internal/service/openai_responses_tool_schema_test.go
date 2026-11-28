@@ -417,6 +417,8 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsPythonRegexIncompatibleP
 		"named":{"type":"string","pattern":"^(?<word>[a-z]+)$"},
 		"namedSingle":{"type":"string","pattern":"^(?'word'[a-z]+)$"},
 		"pythonNamed":{"type":"string","pattern":"^(?P<word>[a-z]+)$"},
+		"verboseComment":{"type":"string","pattern":"(?x)# [\n(?=x)x"},
+		"literalBracket":{"type":"string","pattern":"^[](?=]$"},
 		"escapedLiteral":{"type":"string","pattern":"^\\\\p{L}+$"},
 		"digits":{"type":"string","pattern":"^\\d+$"}
 	}}}]}`)
@@ -424,13 +426,36 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsPythonRegexIncompatibleP
 	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
 	require.NoError(t, err)
 	require.True(t, changed)
-	for _, name := range []string{"unicode", "unknownEscape", "named", "namedSingle"} {
+	for _, name := range []string{"unicode", "unknownEscape", "named", "namedSingle", "verboseComment"} {
 		require.False(t, gjson.GetBytes(sanitized, "tools.0.parameters.properties."+name+".pattern").Exists(), name)
 	}
 	require.Equal(t, `^(?P<word>[a-z]+)$`, gjson.GetBytes(sanitized, "tools.0.parameters.properties.pythonNamed.pattern").String())
 	require.Equal(t, `^\\p{L}+$`, gjson.GetBytes(sanitized, "tools.0.parameters.properties.escapedLiteral.pattern").String())
 	require.Equal(t, `^\d+$`, gjson.GetBytes(sanitized, "tools.0.parameters.properties.digits.pattern").String())
+	require.Equal(t, `^[](?=]$`, gjson.GetBytes(sanitized, "tools.0.parameters.properties.literalBracket.pattern").String())
 	require.True(t, json.Valid(sanitized))
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsStrictToolsClosed(t *testing.T) {
+	body := []byte(`{"tools":[{"type":"function","name":"strict","parameters":{"type":"object","patternProperties":{"^\\p{L}+$":{"type":"string"}},"additionalProperties":false},"strict":true}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Empty(t, gjson.GetBytes(sanitized, "tools.0.parameters.patternProperties").Map())
+	require.Equal(t, "false", gjson.GetBytes(sanitized, "tools.0.parameters.additionalProperties").Raw)
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsPreviouslyAllowedArguments(t *testing.T) {
+	for _, tt := range []struct{ schema, instance string }{
+		{`{"type":"object","properties":{"word":{"type":"string","not":{"pattern":"^\\p{L}+$"}}}}`, `{"word":"123"}`},
+		{`{"type":"object","oneOf":[{"type":"object","patternProperties":{"^\\p{L}+$":{"type":"string"}},"additionalProperties":false},{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}]}`, `{"id":1}`},
+	} {
+		body := []byte(`{"tools":[{"type":"function","name":"t","parameters":` + tt.schema + `}]}`)
+		sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+		require.NoError(t, err)
+		require.True(t, changed)
+		requireJSONSchemaAdmits(t, gjson.GetBytes(sanitized, "tools.0.parameters").Raw, tt.instance)
+	}
 }
 
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnicodePropertyEscape(t *testing.T) {

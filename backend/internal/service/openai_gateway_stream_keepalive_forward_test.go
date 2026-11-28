@@ -84,6 +84,7 @@ func TestOpenAINativeStreamForwardsUpstreamKeepaliveBeforeFirstOutput(t *testing
 	}{
 		{"event_and_data", upstreamKeepaliveEvent},
 		{"data_only", upstreamKeepaliveData + "\n\n"},
+		{"metadata_before_and_after_data", "id: 7\nevent: keepalive\n" + upstreamKeepaliveData + "\nretry: 1000\n\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newKeepaliveForwardService(1)

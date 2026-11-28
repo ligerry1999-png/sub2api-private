@@ -22,6 +22,7 @@ type fallbackCoalesceCache struct {
 	publish           atomic.Int32
 	snapshot          []Account
 	firstPublishError error
+	captureTimesOut   bool
 }
 
 func (c *fallbackCoalesceCache) GetSnapshot(context.Context, SchedulerBucket) ([]*Account, bool, error) {
@@ -29,8 +30,12 @@ func (c *fallbackCoalesceCache) GetSnapshot(context.Context, SchedulerBucket) ([
 	return nil, false, nil
 }
 
-func (c *fallbackCoalesceCache) CaptureBucketWriteToken(_ context.Context, bucket SchedulerBucket) (SchedulerBucketWriteToken, error) {
+func (c *fallbackCoalesceCache) CaptureBucketWriteToken(ctx context.Context, bucket SchedulerBucket) (SchedulerBucketWriteToken, error) {
 	c.tokens.Add(1)
+	if c.captureTimesOut {
+		<-ctx.Done()
+		return SchedulerBucketWriteToken{}, ctx.Err()
+	}
 	return SchedulerBucketWriteToken{Bucket: bucket, Epoch: 1}, nil
 }
 
@@ -64,12 +69,31 @@ type fallbackCoalesceRepo struct {
 
 func (r *fallbackCoalesceRepo) ListModelAvailabilityCandidates(ctx context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
 	r.calls.Add(1)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	select {
 	case <-r.release:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
 	return r.accounts, nil
+}
+
+func TestSchedulerFallbackRetainsDBBudgetAfterCacheTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := &fallbackCoalesceCache{captureTimesOut: true}
+		repo := &fallbackCoalesceRepo{release: make(chan struct{}), accounts: []Account{
+			{ID: 71, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true},
+		}}
+		close(repo.release)
+		svc := newFallbackCoalesceService(cache, repo)
+		svc.cfg.Gateway.Scheduling.DbFallbackTimeoutSeconds = 1
+		accounts, _, err := svc.ListSchedulableAccounts(t.Context(), nil, PlatformOpenAI, false)
+		require.NoError(t, err)
+		require.Len(t, accounts, 1)
+		require.EqualValues(t, 0, cache.publish.Load())
+	})
 }
 
 func newFallbackCoalesceService(cache SchedulerCache, repo AccountRepository) *SchedulerSnapshotService {

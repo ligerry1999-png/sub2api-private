@@ -2257,6 +2257,14 @@ func (s *RateLimitService) samplePassiveUsageFromHeaders(ctx context.Context, ac
 			extraUpdates["passive_usage_7d_oi_reset"] = ts
 		}
 	}
+	for _, keys := range passiveWeeklyUsageWindows {
+		reset, reportsReset := extraUpdates[keys[1]].(int64)
+		_, reportsUsage := extraUpdates[keys[0]]
+		if reportsReset && !reportsUsage && float64(reset) != parseExtraFloat64(account.Extra[keys[1]]) {
+			// A reset without utilization starts an unmeasured window.
+			extraUpdates[keys[0]] = nil
+		}
+	}
 	if len(extraUpdates) > 0 {
 		extraUpdates["passive_usage_sampled_at"] = time.Now().UTC().Format(time.RFC3339)
 		if err := s.accountRepo.UpdateExtra(ctx, account.ID, extraUpdates); err != nil {

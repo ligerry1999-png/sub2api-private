@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// blockingHashRemoteClient 的 FetchHashText 一直阻塞到 release 关闭，模拟远端不可达时等满超时。
+// blockingHashRemoteClient waits for cancellation or an explicit release.
 type blockingHashRemoteClient struct {
 	started chan struct{}
 	release chan struct{}
@@ -26,10 +26,14 @@ func (c *blockingHashRemoteClient) FetchPricingJSON(context.Context, string) ([]
 	return nil, context.DeadlineExceeded
 }
 
-func (c *blockingHashRemoteClient) FetchHashText(context.Context, string) (string, error) {
+func (c *blockingHashRemoteClient) FetchHashText(ctx context.Context, _ string) (string, error) {
 	c.once.Do(func() { close(c.started) })
-	<-c.release
-	return "", context.DeadlineExceeded
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-c.release:
+		return "", context.DeadlineExceeded
+	}
 }
 
 // failingHashRemoteClient 的哈希请求立即失败，下载请求只计数。
@@ -90,6 +94,28 @@ func TestPricingStartupDoesNotWaitForRemoteHash(t *testing.T) {
 	case <-remote.started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("remote hash check must still run in the background")
+	}
+}
+
+func TestPricingStopCancelsStartupHashFetch(t *testing.T) {
+	remote := &blockingHashRemoteClient{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(remote.release) })
+	svc := newStartupPricingService(t, remote)
+	require.NoError(t, svc.checkAndUpdatePricing())
+	select {
+	case <-remote.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startup hash fetch did not begin")
+	}
+	done := make(chan struct{})
+	go func() {
+		svc.Stop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not cancel the startup hash fetch")
 	}
 }
 

@@ -562,6 +562,8 @@ func TestUpdatePaymentConfig_PersistsBalanceRechargeMultiplierWithUpToSixDecimal
 		want       string
 	}{
 		{"six decimals", 0.140845, "0.140845"},
+		{"six decimals on a larger multiplier", 16384.000005, "16384.000005"},
+		{"minimum", 0.000001, "0.000001"},
 		{"two decimals", 0.15, "0.15"},
 		{"float artifact", 0.1 + 0.2, "0.3"},
 		{"integer", 1, "1"},

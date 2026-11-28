@@ -121,3 +121,21 @@ func TestRolloverPassiveUsageClears(t *testing.T) {
 		})
 	}
 }
+
+func TestPassiveWeeklyResetDoesNotCarryOldUtilization(t *testing.T) {
+	reset := time.Now().Add(24 * time.Hour).Unix()
+	account := &Account{ID: 7, Extra: map[string]any{"passive_usage_7d_oi_reset": reset, "passive_usage_7d_oi_utilization": 1.0}}
+	for _, next := range []int64{reset, reset + 3600} {
+		repo := &sessionWindowMockRepo{}
+		headers := http.Header{}
+		headers.Set("anthropic-ratelimit-unified-7d_oi-reset", strconv.FormatInt(next, 10))
+		newRateLimitServiceForTest(repo).samplePassiveUsageFromHeaders(t.Context(), account, headers)
+		merged := applyExtraCalls(account.Extra, repo.updateExtraCalls)
+		require.Equal(t, next, merged["passive_usage_7d_oi_reset"])
+		if next == reset {
+			require.Equal(t, 1.0, merged["passive_usage_7d_oi_utilization"])
+		} else {
+			require.Nil(t, merged["passive_usage_7d_oi_utilization"])
+		}
+	}
+}

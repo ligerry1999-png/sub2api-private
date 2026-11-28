@@ -2592,8 +2592,9 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	finish := func() map[string]any {
 		if lastWithParts != nil {
 			flushText()
-			candidate := lastWithParts["candidates"].([]any)[0].(map[string]any)
-			candidate["content"].(map[string]any)["parts"] = collectedParts
+			if content := firstGeminiCandidateContent(lastWithParts); content != nil {
+				content["parts"] = collectedParts
+			}
 		}
 		return pickGeminiCollectResult(last, lastWithParts)
 	}
@@ -3367,21 +3368,25 @@ func extractGeminiFinishReason(geminiResp map[string]any) string {
 }
 
 func extractGeminiParts(geminiResp map[string]any) []map[string]any {
+	content := firstGeminiCandidateContent(geminiResp)
+	parts, _ := content["parts"].([]any)
+	if len(parts) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(parts))
+	for _, part := range parts {
+		if object, ok := part.(map[string]any); ok {
+			out = append(out, object)
+		}
+	}
+	return out
+}
+
+func firstGeminiCandidateContent(geminiResp map[string]any) map[string]any {
 	if candidates, ok := geminiResp["candidates"].([]any); ok && len(candidates) > 0 {
 		if cand, ok := candidates[0].(map[string]any); ok {
-			if content, ok := cand["content"].(map[string]any); ok {
-				if partsAny, ok := content["parts"].([]any); ok && len(partsAny) > 0 {
-					out := make([]map[string]any, 0, len(partsAny))
-					for _, p := range partsAny {
-						pm, ok := p.(map[string]any)
-						if !ok {
-							continue
-						}
-						out = append(out, pm)
-					}
-					return out
-				}
-			}
+			content, _ := cand["content"].(map[string]any)
+			return content
 		}
 	}
 	return nil
