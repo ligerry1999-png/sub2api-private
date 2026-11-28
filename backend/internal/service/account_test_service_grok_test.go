@@ -377,6 +377,20 @@ func TestAccountTestService_GrokSTTMissingIdentityKeepsAccountSchedulable(t *tes
 	require.Zero(t, repo.updateCalls)
 
 	upstream.resp = &http.Response{
+		StatusCode: http.StatusPaymentRequired,
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":"subscription:free-usage-exhausted"}}`)),
+	}
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/1950/test", nil)
+	require.Error(t, svc.TestAccountConnection(c, account.ID, "", "", AccountTestModeGrokSTT))
+	require.Empty(t, upstream.lastReq.Header.Get("X-End-User"))
+	require.Contains(t, rec.Body.String(), "subscription:free-usage-exhausted")
+	require.Equal(t, 1, repo.tempUnschedCalls)
+	require.Equal(t, "grok free usage exhausted", repo.lastTempUnschedReason)
+
+	upstream.resp = &http.Response{
 		StatusCode: http.StatusOK,
 		Header: http.Header{
 			"X-Ratelimit-Limit-Requests":     []string{"10"},

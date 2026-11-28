@@ -1163,7 +1163,7 @@ func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, acco
 }
 
 func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, account *Account, resp *http.Response, omittedIdentity bool) {
-	if resp == nil || (omittedIdentity && (resp.StatusCode < 200 || resp.StatusCode >= 300)) {
+	if resp == nil {
 		return
 	}
 	now := time.Now()
@@ -1176,6 +1176,14 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 		responseBody, _ = io.ReadAll(resp.Body)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(responseBody))
+	}
+	if omittedIdentity && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+		// A status alone may be caused by the missing end-user header.
+		// An explicit subscription error still describes the account.
+		_, code, _ := grokUpstreamErrorCorpus(resp.StatusCode, responseBody)
+		if !strings.EqualFold(code, string(GrokFailureFreeUsage)) {
+			return
+		}
 	}
 	snapshot := parseGrokQuotaSnapshot(resp.Header, resp.StatusCode, now)
 	stampGrokQuotaSnapshotForPlan(account, snapshot, grokRequestedModelFromCtx(ctx))
