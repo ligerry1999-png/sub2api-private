@@ -2337,6 +2337,33 @@ func TestCompleteAPIKeyCodexModelsManifestForClientUsesSyncedMetadataForConverte
 	require.EqualValues(t, 999_000, models[0]["max_context_window"])
 }
 
+func TestCompleteAPIKeyCodexManifestKeepsLiveTextOnlyCompatibleModel(t *testing.T) {
+	t.Parallel()
+
+	account := newCodexModelsAPIKeyTestAccount("https://upstream.example/v1")
+	upstream := &codexModelsHTTPUpstreamStub{do: func(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"object":"list","data":[
+				{"id":"gpt-5.6-sol","input_modalities":["text"]},
+				{"id":"gpt-5.5"}
+			]}`)),
+		}, nil
+	}}
+	svc := newCodexModelsAPIKeyTestService(upstream)
+	manifest, err := svc.FetchCodexModelsManifest(t.Context(), account, "0.150.0", "")
+	require.NoError(t, err)
+	require.NoError(t, svc.CompleteAPIKeyCodexModelsManifestForClient(manifest, account))
+
+	models := decodeCodexManifestModels(t, manifest.Body)
+	require.Len(t, models, 2)
+	require.Equal(t, "gpt-5.6-sol", models[0]["slug"])
+	require.Equal(t, []any{"text"}, models[0]["input_modalities"])
+	require.Equal(t, "gpt-5.5", models[1]["slug"])
+	require.Equal(t, []any{"text", "image"}, models[1]["input_modalities"])
+}
+
 func TestCompleteAPIKeyCodexModelsManifestForClientFillsMissingProviderFieldsWithoutOverwritingExplicitMetadata(t *testing.T) {
 	t.Parallel()
 

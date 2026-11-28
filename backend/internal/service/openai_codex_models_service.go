@@ -2318,7 +2318,11 @@ func convertOpenAIModelListToCodexManifestForAccount(body []byte, account *Accou
 	}
 	imageInputModels := make(map[string]bool, len(modelIDs))
 	for _, modelID := range modelIDs {
-		if model := modelMetadata[modelID]; stringSliceContains(model.InputModalities, "image") || accountCodexModelSupportsImageInput(account, metadataModels[modelID]) {
+		modalities := modelMetadata[modelID].InputModalities
+		capabilityModel := metadataModels[modelID]
+		useAccountCapability := len(modalities) == 0 || accountDeclaresImageInputModel(account, capabilityModel) ||
+			(isOpenAIGPT6AstraModel(capabilityModel) && isOfficialOpenAICodexAccount(account))
+		if stringSliceContains(modalities, "image") || (useAccountCapability && accountCodexModelSupportsImageInput(account, capabilityModel)) {
 			imageInputModels[modelID] = true
 		}
 	}
