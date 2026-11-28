@@ -41,6 +41,9 @@ func TestAutoRequestBodyMemoryBudget(t *testing.T) {
 }
 
 func TestLoadRequestBodyMemoryBudget(t *testing.T) {
+	t.Setenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "")
+	require.NoError(t, os.Unsetenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES"))
+
 	t.Run("auto-sized from memory limit when unset", func(t *testing.T) {
 		resetViperWithJWTSecret(t)
 		stubMemoryLimit(t, 128<<30)

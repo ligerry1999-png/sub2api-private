@@ -150,8 +150,8 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			// failover makes account 9401 fail with a 500 and account 9499 serve,
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
-			// profitGate installs the group profit gate, which makes the request
-			// write the admitted account eagerly and skip a different binding.
+			// profitGate installs the group profit gate, which defers binding
+			// until a forward succeeds.
 			profitGate bool
 			// readErr fails the binding lookup at request start.
 			readErr bool
@@ -190,9 +190,8 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				during: func(c *stickyWritebackCache) { c.accountID = 9499; c.accountID = 9401 },
 			},
 			{
-				// K1: the key starts missing, the request writes the admitted
-				// account A, A fails over to B. The key must end on B instead of
-				// keeping the account that just failed.
+				// Account A fails while the key is missing. The successful
+				// forward to account B establishes the binding.
 				name: "profit gate missing binding failover", failover: true, profitGate: true,
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
@@ -206,8 +205,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			},
 			{
 				// Another request rebinds to a third account while the failover
-				// already serves B: the third account was never tried here, so the
-				// terminal write leaves it alone and writes nothing.
+				// already serves B. The terminal write leaves that binding alone.
 				name: "profit gate rebound by another request during failover", failover: true, profitGate: true, rebindOnServe: true,
 				wantSeen: []int64{9401, 9499}, checkFinal: true, wantFinal: 9455,
 				during: func(c *stickyWritebackCache) { c.accountID = 9455 },
@@ -217,6 +215,11 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				// so a failed account found in the key was bound by another request
 				// and is kept.
 				name: "rebound to the failed account during failover", failover: true, rebindOnServe: true,
+				wantSeen: []int64{9401, 9499}, checkFinal: true, wantFinal: 9401,
+				during: func(c *stickyWritebackCache) { c.accountID = 9401 },
+			},
+			{
+				name: "profit gate rebound to the failed account during failover", failover: true, profitGate: true, rebindOnServe: true,
 				wantSeen: []int64{9401, 9499}, checkFinal: true, wantFinal: 9401,
 				during: func(c *stickyWritebackCache) { c.accountID = 9401 },
 			},
@@ -362,7 +365,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 					require.WithinDuration(t, time.Now(), call.deadline, 5*time.Second)
 				}
 				if tt.checkFinal {
-					require.Equal(t, tt.wantFinal, cache.accountID, "the terminal write must only cover values this request may have written")
+					require.Equal(t, tt.wantFinal, cache.accountID, "the terminal write must preserve a concurrent binding to a different account")
 				}
 				if tt.wantSecondLookup != 0 {
 					nextLookup := len(cache.lookups)
