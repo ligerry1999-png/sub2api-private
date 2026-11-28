@@ -214,41 +214,42 @@ func (r *toolNameStreamJoiner) flush() [][]byte {
 	return out
 }
 
-// heldSuffixLen 返回 s 末尾要扣住的最长 l（1 ≤ l ≤ maxFakeLen-1）：后 l 字节是某个假名
-// 的真前缀、该假名比 l 长，且 s[len-l] 是 rune 起点。候选与首字节表在构造时备好，
-// 这里不对 map 做 range，不做 string↔[]byte 转换，不分配。
+// heldSuffixLen holds an incomplete alias and any lower-priority complete
+// alias it can supersede. Both spans together remain bounded by twice the
+// largest alias length. The common path uses the precomputed byte views.
 func (r *toolNameStreamJoiner) heldSuffixLen(s []byte) int {
+	holdFrom := len(s)
 	for l := min(r.maxFakeLen-1, len(s)); l >= 1; l-- {
 		start := len(s) - l
 		if !r.pendingFirst[s[start]] || !utf8.RuneStart(s[start]) {
 			continue
 		}
-		for _, fake := range r.pending {
+		for priority, fake := range r.pending {
 			if len(fake) > l && bytes.HasPrefix(fake, s[start:]) {
-				// A complete mapping starting before this suffix takes
-				// precedence over an overlapping partial mapping.
-				if !r.splitsCompleteName(s, start) {
-					return l
-				}
+				holdFrom = min(holdFrom, r.overlappingAliasStart(s, start, priority))
 				break
 			}
 		}
 	}
-	return 0
+	return len(s) - holdFrom
 }
 
-func (r *toolNameStreamJoiner) splitsCompleteName(s []byte, start int) bool {
-	for _, fake := range r.pending {
+func (r *toolNameStreamJoiner) overlappingAliasStart(s []byte, start, priority int) int {
+	holdFrom := start
+	for completePriority, fake := range r.pending {
 		if len(fake) < 2 {
 			continue
 		}
 		lo := max(0, start-len(fake)+1)
 		hi := min(len(s), start+len(fake)-1)
-		if bytes.Contains(s[lo:hi], fake) {
-			return true
+		if at := bytes.Index(s[lo:hi], fake); at >= 0 {
+			if completePriority <= priority {
+				return len(s) // An earlier complete match takes precedence.
+			}
+			holdFrom = min(holdFrom, lo+at)
 		}
 	}
-	return false
+	return holdFrom
 }
 
 func (r *toolNameStreamJoiner) carryEvent(idx int, carry toolNameStreamCarry) []byte {

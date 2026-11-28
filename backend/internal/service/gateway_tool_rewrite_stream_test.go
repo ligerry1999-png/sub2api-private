@@ -175,6 +175,36 @@ func TestToolNameStreamRestorer_PrefersCompleteStaticName(t *testing.T) {
 	}
 }
 
+func TestToolNameStreamRestorer_OverlappingAliasesPreserveReplacementPrecedence(t *testing.T) {
+	rw := buildToolNameRewriteFromBody([]byte(`{"tools":[{"name":"sessions_cc"},{"name":"sessions_xyzlong"}]}`))
+	require.NotNil(t, rw)
+	full := "use cc_sess_cc_sess_xyzlong now"
+	want := tnWant(rw, map[int]string{0: full})
+	for _, cut := range tnCutPositions(len(full)) {
+		upstream := append(tnDeltas(t, 0, "text_delta", "text", full, []int{cut}), tnStopJSON(0))
+		tnCheckInvariant(t, newTestToolNameRestorer(rw), rw, upstream, want)
+	}
+}
+
+func TestHandleStreamingResponse_SplitToolNameKeepsJSONEscaping(t *testing.T) {
+	c, recorder, _ := newToolNameSplitContext(t)
+	const original = `read "summary" \ archive`
+	c.Set(toolNameRewriteKey, &ToolNameRewrite{ReverseOrdered: [][2]string{{toolNameSplitFake, original}}})
+	stream := tnSSEEvent(tnSSEDelta(t, 0, "text_delta", "text", "use "+toolNameSplitFake[:8])) +
+		tnSSEEvent(tnSSEDelta(t, 0, "text_delta", "text", toolNameSplitFake[8:]+" now")) +
+		tnSSEEvent(tnStopJSON(0)) +
+		tnSSEEvent(`{"type":"message_stop"}`)
+	resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+	_, err := newToolNameSplitGatewayService().handleStreamingResponse(t.Context(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
+	require.NoError(t, err)
+	for _, line := range strings.Split(recorder.Body.String(), "\n") {
+		if payload, ok := extractAnthropicSSEDataLine(line); ok {
+			require.True(t, json.Valid([]byte(payload)), "every emitted data line must remain JSON")
+		}
+	}
+	require.Equal(t, "use "+original+" now", tnClientJoined(recorder.Body.String(), "delta.text"))
+}
+
 func TestHandleCCStreamingFromAnthropic_RestoresToolNameSplitAcrossTextDeltas(t *testing.T) {
 	c, rec, _ := newToolNameSplitContext(t)
 	stream := strings.Join([]string{

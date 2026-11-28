@@ -327,7 +327,7 @@ func stripDeferredToolCacheControl(body []byte) []byte {
 	return body
 }
 
-// restoreToolNamesInBytes 对 bytes chunk 做逆向还原：假名 → 真名。
+// restoreToolNamesInBytes restores names in a serialized JSON response or event.
 // 按 ReverseOrdered 的假名长度倒序逐个 bytes.Replace，防止子串冲突
 // （与 Parrot _restore_tool_names_in_chunk 的 sorted(..., reverse=True) 等价）。
 // 再做静态前缀还原（cc_sess_ → sessions_ / cc_ses_ → session_）。
@@ -340,13 +340,21 @@ func restoreToolNamesInBytes(data []byte, rw *ToolNameRewrite) []byte {
 			if fake == "" || fake == real {
 				continue
 			}
-			data = replaceAllBytes(data, fake, real)
+			data = replaceAllBytes(data, toolNameJSONFragment(fake), toolNameJSONFragment(real))
 		}
 	}
 	for prefix, replacement := range staticToolNameRewrites {
 		data = replaceAllBytes(data, replacement, prefix)
 	}
 	return data
+}
+
+func toolNameJSONFragment(name string) string {
+	if !needsJSONEscape(name) {
+		return name
+	}
+	quoted := appendJSONText(nil, name)
+	return string(quoted[1 : len(quoted)-1])
 }
 
 // replaceAllBytes 是 bytes.ReplaceAll 的便捷封装，避免每个调用点各自做 []byte 转换。
@@ -402,10 +410,14 @@ func reverseToolNamesIfPresentString(c interface {
 	if rw != nil {
 		for _, pair := range rw.ReverseOrdered {
 			fake, real := pair[0], pair[1]
-			if fake == "" || fake == real || !strings.Contains(chunk, fake) {
+			if fake == "" || fake == real {
 				continue
 			}
-			chunk = strings.ReplaceAll(chunk, fake, real)
+			fake = toolNameJSONFragment(fake)
+			if !strings.Contains(chunk, fake) {
+				continue
+			}
+			chunk = strings.ReplaceAll(chunk, fake, toolNameJSONFragment(real))
 		}
 	}
 	for prefix, replacement := range staticToolNameRewrites {
