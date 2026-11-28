@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"testing"
@@ -24,11 +25,15 @@ type fableRecoveryRepo struct {
 	sessionWindowMockRepo
 	clearedScopes []string
 	clearErr      error
+	recordChanged bool
 }
 
-func (r *fableRecoveryRepo) ClearModelRateLimit(_ context.Context, _ int64, scope string) error {
+func (r *fableRecoveryRepo) ClearModelRateLimitIfUnchanged(_ context.Context, _ int64, scope string, observed map[string]any) (bool, error) {
+	if r.recordChanged || observed["reason"] != anthropicFableWindowReason {
+		return false, nil
+	}
 	r.clearedScopes = append(r.clearedScopes, scope)
-	return r.clearErr
+	return r.clearErr == nil, r.clearErr
 }
 
 func newFableRecoveryAccount(reason string, extraLimits map[string]any) *Account {
@@ -105,6 +110,17 @@ func TestPassiveUsageKeepsFableLimitWhileWindowStillRejected(t *testing.T) {
 
 	require.Empty(t, repo.clearedScopes)
 	require.True(t, account.isModelRateLimitedWithContext(ctx, "claude-fable-5-2"))
+}
+
+func TestFableRecoveryRequiresAnUnchangedObservedLimit(t *testing.T) {
+	account := newFableRecoveryAccount(anthropicFableWindowReason, nil)
+	repo := &fableRecoveryRepo{recordChanged: true}
+	require.False(t, recoverAnthropicFableWindowLimit(t.Context(), repo, account, 0))
+	require.True(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
+	repo.recordChanged = false
+	require.False(t, recoverAnthropicFableWindowLimit(t.Context(), repo, account, math.NaN()))
+	require.True(t, account.isRateLimitActiveForKey(anthropicFableRateLimitKey))
+	require.Empty(t, repo.clearedScopes)
 }
 
 func TestPassiveUsageKeepsFableLimitWhenUtilizationStillHigh(t *testing.T) {

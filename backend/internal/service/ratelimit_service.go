@@ -1625,17 +1625,31 @@ func recoverAnthropicFableWindowLimit(ctx context.Context, repo AccountRepositor
 	if !(utilization >= 0 && utilization < anthropicFableWindowRecoveredUtilization) {
 		return false
 	}
-	if !account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+	limits, _ := account.Extra[modelRateLimitsKey].(map[string]any)
+	observed, _ := limits[anthropicFableRateLimitKey].(map[string]any)
+	if observed["reason"] != anthropicFableWindowReason {
 		return false
 	}
-	if account.modelRateLimitReason(anthropicFableRateLimitKey) != anthropicFableWindowReason {
+	resetAtRaw, _ := observed["rate_limit_reset_at"].(string)
+	resetAt, err := time.Parse(time.RFC3339, resetAtRaw)
+	if err != nil || !time.Now().Before(resetAt) {
 		return false
 	}
-	if err := repo.ClearModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey); err != nil {
+	conditional, ok := repo.(interface {
+		ClearModelRateLimitIfUnchanged(context.Context, int64, string, map[string]any) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	cleared, err := conditional.ClearModelRateLimitIfUnchanged(ctx, account.ID, anthropicFableRateLimitKey, observed)
+	if err != nil {
 		slog.Warn("anthropic_fable_window_recovery_clear_failed",
 			"account_id", account.ID,
 			"utilization", utilization,
 			"error", err)
+		return false
+	}
+	if !cleared {
 		return false
 	}
 	clearAccountModelRateLimitSnapshot(account, anthropicFableRateLimitKey)

@@ -170,6 +170,21 @@ describe('CNProviderQuotaCell', () => {
     expect(wrapper.findAllComponents(UsageProgressBar).map(bar => bar.props('utilization'))).toEqual([0, 27])
   })
 
+  it('ignores a probe result after the same account receives a newer persisted snapshot', async () => {
+    let finish!: (result: { success: boolean; tiers: { window: string; used_percent: number }[] }) => void
+    queryQuota.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(CNProviderQuotaCell, { props: { account } })
+    const button = wrapper.get('[data-test="cn-provider-quota-probe"]')
+    await button.trigger('click')
+    await wrapper.setProps({ account: {
+      ...account, extra: { ...account.extra, zhipu_5h_used_percent: 66 }
+    } })
+    finish({ success: true, tiers: [{ window: '5h', used_percent: 44 }] })
+    await flushPromises()
+    expect(wrapper.findAllComponents(UsageProgressBar).map(bar => bar.props('utilization'))).toEqual([66, 27])
+    expect(button.attributes('disabled')).toBeUndefined()
+  })
+
   it('keeps the new account snapshot when the previous account probe finishes late', async () => {
     let resolveProbe!: (value: unknown) => void
     queryQuota.mockReturnValue(new Promise(resolve => { resolveProbe = resolve }))

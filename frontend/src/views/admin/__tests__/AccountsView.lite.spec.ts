@@ -18,7 +18,8 @@ const {
   previewUpstreamGroup,
   updateAccount,
   showError,
-  showWarning
+  showWarning,
+  showInfo
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
@@ -32,7 +33,8 @@ const {
   previewUpstreamGroup: vi.fn(),
   updateAccount: vi.fn(),
   showError: vi.fn(),
-  showWarning: vi.fn()
+  showWarning: vi.fn(),
+  showInfo: vi.fn()
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -58,7 +60,7 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/stores/app', () => ({
-  useAppStore: () => ({ showError, showWarning, showSuccess: vi.fn(), showInfo: vi.fn() })
+  useAppStore: () => ({ showError, showWarning, showSuccess: vi.fn(), showInfo })
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -303,6 +305,27 @@ describe('admin AccountsView lite account list', () => {
     expect(previewUpstreamGroup).toHaveBeenLastCalledWith({ account_id: account.id })
     expect(updateAccount).toHaveBeenCalledWith(account.id, { name: 'New group' })
     expect(wrapper.find('[data-account-name="New group"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('preserves an edit completed while the upstream group preview is pending', async () => {
+    const account = { ...listRow, type: 'apikey', notes: 'local notes' }
+    listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
+    updateAccount.mockReset()
+    showInfo.mockClear()
+    let resolvePreview!: (fields: { name: string; notes: string }) => void
+    previewUpstreamGroup.mockReturnValueOnce(new Promise(resolve => { resolvePreview = resolve }))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('button[aria-label="admin.accounts.upstreamBilling.saveGroup"]').trigger('click')
+    wrapper.findComponent(EditAccountModalStub).vm.$emit('updated', { ...account, name: 'Edited locally' })
+    resolvePreview({ name: account.name, notes: 'Upstream notes' })
+    await flushPromises()
+
+    expect(updateAccount).not.toHaveBeenCalled()
+    expect(showInfo).toHaveBeenCalledWith('admin.accounts.upstreamBilling.groupChanged')
+    expect(wrapper.find('[data-account-name="Edited locally"]').exists()).toBe(true)
     wrapper.unmount()
   })
 

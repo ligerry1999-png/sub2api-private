@@ -2739,13 +2739,33 @@ func (r *accountRepository) ClearModelRateLimits(ctx context.Context, id int64) 
 
 // ClearModelRateLimit 删除 model_rate_limits 中指定的单个 scope。
 // 与 ClearModelRateLimits 的全量清除不同，这里只解封一个模型窗口，
-// 不会把其他模型或并发新写入的限流一起抹掉。
+// 只用于显式清理当前值。根据快照自动恢复时应使用带条件的方法。
 func (r *accountRepository) ClearModelRateLimit(ctx context.Context, id int64, scope string) error {
+	_, err := r.clearModelRateLimit(ctx, id, scope, nil)
+	return err
+}
+
+func (r *accountRepository) ClearModelRateLimitIfUnchanged(ctx context.Context, id int64, scope string, observed map[string]any) (bool, error) {
+	if len(observed) == 0 {
+		return false, nil
+	}
+	expected, err := json.Marshal(observed)
+	if err != nil {
+		return false, err
+	}
+	return r.clearModelRateLimit(ctx, id, scope, expected)
+}
+
+func (r *accountRepository) clearModelRateLimit(ctx context.Context, id int64, scope string, expected []byte) (bool, error) {
 	if strings.TrimSpace(scope) == "" {
-		return nil
+		return false, nil
 	}
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
-		return scoped.ClearModelRateLimit(ctx, id, scope)
+		return scoped.clearModelRateLimit(ctx, id, scope, expected)
+	}
+	var expectedJSON any
+	if expected != nil {
+		expectedJSON = string(expected)
 	}
 	client := clientFromContext(ctx, r.client)
 	result, err := client.ExecContext(
@@ -2758,26 +2778,31 @@ func (r *accountRepository) ClearModelRateLimit(ctx context.Context, id int64, s
 				true
 			),
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL`,
+		WHERE id = $2 AND deleted_at IS NULL
+			AND ($3::jsonb IS NULL OR extra #> ARRAY['model_rate_limits', $1::text] = $3::jsonb)`,
 		strings.TrimSpace(scope),
 		id,
+		expectedJSON,
 	)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if affected == 0 {
-		return service.ErrAccountNotFound
+		if expected == nil {
+			return false, service.ErrAccountNotFound
+		}
+		return false, nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
 		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue clear model rate limit scope failed: account=%d err=%v", id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
-	return nil
+	return true, nil
 }
 
 func (r *accountRepository) UpdateSessionWindow(ctx context.Context, id int64, start, end *time.Time, status string) error {

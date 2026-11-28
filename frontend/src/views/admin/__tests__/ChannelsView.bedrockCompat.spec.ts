@@ -174,4 +174,23 @@ describe('ChannelsView Bedrock compatibility', () => {
     })
     wrapper.unmount()
   })
+
+  it('preserves the legacy platform-scoped setting when editing the name', async () => {
+    const legacy = { anthropic: true }
+    stored = [makeChannel({ bedrock_cc_compat: legacy })]
+    const wrapper = mountView()
+    await flushPromises()
+    await clickButton(wrapper, 'common.edit')
+    await clickButton(wrapper, 'admin.groups.platforms.anthropic')
+    expect(bedrockToggle(wrapper).attributes('aria-checked')).toBe('true')
+    await wrapper.get('input[required]').setValue('Renamed relay')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(updateChannel).toHaveBeenCalledWith(1, expect.objectContaining({
+      name: 'Renamed relay',
+      features_config: expect.objectContaining({ bedrock_cc_compat: legacy })
+    }))
+    wrapper.unmount()
+  })
 })

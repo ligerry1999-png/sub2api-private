@@ -4640,9 +4640,16 @@ function onCnPresetSelect(preset: { mode: CnAccountMode; protocol: CnApiProtocol
   apiKeyBaseUrl.value = preset.url
 }
 
+const resolvedAdaptiveBaseUrls = computed(() => {
+  const defaults = defaultCNAdaptiveBaseUrls(adaptivePresetPlatform.value, currentOpenCodeOrCNMode())
+  return Object.fromEntries(cnAdaptiveProtocolOptions.value.map(({ value }) => [
+    value, adaptiveBaseUrls.value[value].trim() || defaults[value],
+  ]))
+})
+
 const previewBaseUrl = computed(() =>
   isMultiProtocolPlatform.value && apiProtocol.value === 'adaptive'
-    ? adaptiveBaseUrls.value.chat_completions.trim() || apiKeyBaseUrl.value.trim()
+    ? resolvedAdaptiveBaseUrls.value.chat_completions
     : apiKeyBaseUrl.value.trim()
 )
 
@@ -6205,14 +6212,7 @@ const handleSubmit = async () => {
     credentials.account_mode = form.platform === 'opencode_go' ? openCodeAccountMode.value : accountMode.value
     credentials.api_protocol = apiProtocol.value
     if (apiProtocol.value === 'adaptive') {
-      const defaults = defaultCNAdaptiveBaseUrls(
-        form.platform,
-        form.platform === 'opencode_go' ? openCodeAccountMode.value : accountMode.value
-      )
-      const protocolBaseUrls: Record<string, string> = {}
-      for (const item of cnAdaptiveProtocolOptions.value) {
-        protocolBaseUrls[item.value] = (adaptiveBaseUrls.value[item.value] || defaults[item.value]).trim()
-      }
+      const protocolBaseUrls = resolvedAdaptiveBaseUrls.value
       credentials.api_base_urls = protocolBaseUrls
       credentials.base_url = protocolBaseUrls.chat_completions
     }

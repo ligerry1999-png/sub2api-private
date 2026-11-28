@@ -32,12 +32,19 @@ func TestAnthropicModelRegistryBaseURLAndProvider(t *testing.T) {
 		} {
 			t.Run(accountType+"/"+test.name, func(t *testing.T) {
 				account := &Account{Platform: PlatformAnthropic, Type: accountType,
-					Credentials: map[string]any{"base_url": test.credential}}
+					Credentials: map[string]any{"base_url": test.credential, "api_key": "test-api-key", "access_token": "test-access-token"}}
+				wantURL, wantProvider := test.wantURL, test.wantProvider
+				if account.IsOAuth() {
+					wantURL, wantProvider = "https://api.anthropic.com", "anthropic"
+				}
 				baseURL := upstreamModelRegistryBaseURL(account)
-				require.Equal(t, test.wantURL, baseURL)
+				require.Equal(t, wantURL, baseURL)
+				request, err := (&AccountTestService{cfg: upstreamModelSyncTestConfig()}).buildAnthropicUpstreamModelsRequest(t.Context(), account)
+				require.NoError(t, err)
+				require.Equal(t, buildV1ModelsURL(baseURL), request.URL.String())
 				provider, ok := matchModelsDevProvider(registry, baseURL)
-				require.Equal(t, test.wantProvider != "", ok)
-				require.Equal(t, test.wantProvider, provider.ID)
+				require.Equal(t, wantProvider != "", ok)
+				require.Equal(t, wantProvider, provider.ID)
 			})
 		}
 	}

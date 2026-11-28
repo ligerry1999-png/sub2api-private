@@ -2131,20 +2131,15 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (enableModelRestriction.value && !isOpenAIModelRestrictionDisabled.value) {
-    // 统一使用 model_mapping 字段
-    if (modelRestrictionMode.value === 'whitelist') {
-      // 白名单模式：将模型转换为 model_mapping 格式（key=value）
-      // 空白名单表示“支持所有模型”，需显式发送空对象以覆盖已有限制。
-      const mapping: Record<string, string> = {}
-      for (const m of allowedModels.value) {
-        mapping[m] = m
-      }
-      credentials.model_mapping = mapping
-      credentialsChanged = true
-    } else {
-      // 映射模式下空配置同样表示“支持所有模型”。
-      const modelMapping = buildModelMappingObject()
-      credentials.model_mapping = modelMapping ?? {}
+    const modelMapping = modelRestrictionMode.value === 'whitelist'
+      ? Object.fromEntries(allowedModels.value.map(model => [model, model]))
+      : buildModelMappingObject() ?? {}
+    const enablingPassthroughWithUnchangedFilter = allOpenAIPassthroughCapable.value &&
+      enableOpenAIPassthrough.value && openaiPassthroughEnabled.value && !enableOpenAIPassthroughModelFilter.value
+    // Do not erase the saved mapping when passthrough is enabled and the
+    // batch supplies neither an explicit filter setting nor any new models.
+    if (!enablingPassthroughWithUnchangedFilter || Object.keys(modelMapping).length > 0) {
+      credentials.model_mapping = modelMapping
       credentialsChanged = true
     }
   }

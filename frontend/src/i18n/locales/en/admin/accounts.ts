@@ -342,6 +342,7 @@ export default {
         saveGroup: 'Sync and save upstream group name and notes',
         groupCredentials: 'Enter the upstream URL and API key. Re-enter the key after changing the URL or proxy.',
         groupUnavailable: 'The upstream returned no group name or description to sync.',
+        groupChanged: 'The account changed while syncing. Review the current values and try again.',
         groupFailed: 'Failed to sync upstream group details',
         groupSynced: 'Account name and notes synced',
         trustWarning: 'This rate is declared by the upstream site for the current API key. Sub2API cannot verify that it matches actual charges. The upstream site or an intermediary may return forged, stale, or modified data. Verify it against bills, balance changes, and actual usage.',

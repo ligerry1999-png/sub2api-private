@@ -1216,10 +1216,14 @@ function formToAPI(): { group_ids: number[], model_pricing: ChannelModelPricing[
     delete featuresConfig.codex_image_generation_bridge
   }
 
-  // The backend reads a channel-level boolean; send false explicitly to clear it on update.
-  featuresConfig.bedrock_cc_compat = form.platforms.some(
+  const bedrockCCCompatEnabled = form.platforms.some(
     section => section.enabled && section.platform === 'anthropic' && section.bedrock_cc_compat
   )
+  const legacyBedrockCCCompat = featuresConfig.bedrock_cc_compat as { anthropic?: boolean } | undefined
+  // Preserve platform-scoped settings until an administrator changes the switch.
+  if (typeof legacyBedrockCCCompat?.anthropic !== 'boolean' || legacyBedrockCCCompat.anthropic !== bedrockCCCompatEnabled) {
+    featuresConfig.bedrock_cc_compat = bedrockCCCompatEnabled
+  }
   // Channel-level boolean: lets users see the actual response model in usage records.
   featuresConfig.expose_response_model = !!form.expose_response_model
 
@@ -1289,7 +1293,9 @@ function apiToForm(channel: Channel): PlatformSection[] {
     const webSearchEnabled = wsEmulation?.[platform] === true
     const codexImageGenerationBridge = fc?.codex_image_generation_bridge as Record<string, boolean> | undefined
     const codexImageGenerationBridgeEnabled = codexImageGenerationBridge?.[platform] === true
-    const bedrockCCCompatEnabled = fc?.bedrock_cc_compat === true
+    const bedrockCCCompat = fc?.bedrock_cc_compat as boolean | { anthropic?: boolean } | undefined
+    const bedrockCCCompatEnabled = platform === 'anthropic' &&
+      (bedrockCCCompat === true || (typeof bedrockCCCompat === 'object' && bedrockCCCompat?.anthropic === true))
 
     sections.push({
       platform,

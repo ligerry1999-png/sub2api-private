@@ -302,14 +302,21 @@ func (c *Channel) IsWebSearchEmulationEnabled(platform string) bool {
 }
 
 // IsBedrockCCCompatEnabled 返回该渠道是否启用了 Bedrock CC 兼容模式。
-// 一旦启用，该渠道下所有请求都会应用 CC 兼容转换，不区分账号 platform。
+// 布尔配置适用于整个渠道，旧版对象配置继续按账号平台读取。
 func (c *Channel) IsBedrockCCCompatEnabled(platform string) bool {
 	if c == nil || c.FeaturesConfig == nil {
 		return false
 	}
-	// 直接检查 bedrock_cc_compat 开关，不再检查 platform 子字段
-	enabled, ok := c.FeaturesConfig[featureKeyBedrockCCCompat].(bool)
-	return ok && enabled
+	switch config := c.FeaturesConfig[featureKeyBedrockCCCompat].(type) {
+	case bool:
+		return config
+	case map[string]any:
+		if platform == PlatformAnthropic {
+			enabled, _ := config[PlatformAnthropic].(bool)
+			return enabled
+		}
+	}
+	return false
 }
 
 // featureKeyExposeResponseModel is the Channel.FeaturesConfig key that lets

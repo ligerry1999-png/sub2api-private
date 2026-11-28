@@ -987,6 +987,18 @@ describe('BulkEditAccountModal', () => {
     expect(wrapper.text()).not.toContain('admin.accounts.openai.modelRestrictionDisabledByPassthrough')
   })
 
+  it('preserves a saved mapping when enabling passthrough with an empty whitelist and unchanged filter', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['openai'], selectedTypes: ['oauth'] })
+    await wrapper.get('#bulk-edit-openai-passthrough-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-openai-passthrough-toggle').trigger('click')
+    await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: { openai_passthrough: true }
+    })
+  })
+
   it('can independently disable model filtering for filtered results', async () => {
     const wrapper = mountModal({
       accountIds: [],

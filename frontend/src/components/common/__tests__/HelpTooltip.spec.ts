@@ -106,6 +106,24 @@ describe('HelpTooltip', () => {
     expect(tooltip.style.display).toBe('none')
   })
 
+  it('keeps the trigger usable when both sides are shorter than the tooltip', async () => {
+    vi.stubGlobal('innerHeight', 250)
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { content: 'long details', trigger: 'click' },
+    })
+    const trigger = wrapper.get('.group')
+    const tooltip = getTooltipElement()
+    vi.spyOn(trigger.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 100, 16, 16))
+    vi.spyOn(tooltip, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 256, 180))
+    await trigger.trigger('click')
+    await nextTick()
+    expect(tooltip.style.top).toBe('124px')
+    expect(tooltip.style.maxHeight).toBe('118px')
+    await trigger.trigger('click')
+    expect(tooltip.style.display).toBe('none')
+  })
+
   it.each([
     { scrollX: 120, scrollY: 0 },
     { scrollX: 0, scrollY: 240 },

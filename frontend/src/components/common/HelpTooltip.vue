@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useTemplateRef, nextTick } from 'vue'
+import type { CSSProperties } from 'vue'
 import { getTooltipPosition } from '@/utils/floatingPanel'
 
 const props = withDefaults(defineProps<{
@@ -14,7 +15,7 @@ const props = withDefaults(defineProps<{
 const show = ref(false)
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
-const tooltipStyle = ref({ top: '0px', left: '0px' })
+const tooltipStyle = ref<CSSProperties>({ top: '0px', left: '0px' })
 // 上方放不下时翻到图标下方；箭头始终对准图标中心
 const placeBelow = ref(false)
 const arrowLeft = ref('50%')
@@ -50,6 +51,10 @@ function onTooltipLeave(event: MouseEvent) {
   closeTooltip()
 }
 
+function onFocusOut(event: FocusEvent) {
+  if (props.trigger === 'hover' && !isInside(triggerRef.value, event.relatedTarget)) closeTooltip()
+}
+
 function onClick(event: MouseEvent) {
   if (props.trigger !== 'click') return
   event.stopPropagation()
@@ -69,8 +74,7 @@ function onDocumentClick(event: MouseEvent) {
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.trigger !== 'click') return
-  if (event.key === 'Escape') {
+  if (show.value && event.key === 'Escape') {
     closeTooltip()
   }
 }
@@ -86,15 +90,29 @@ function updatePosition() {
   if (!el || !tip) return
   const rect = el.getBoundingClientRect()
   const { width, height } = tip.getBoundingClientRect()
+  const gap = 8
+  const viewportHeight = window.innerHeight
+  const spaceAbove = rect.top - gap * 2
+  const spaceBelow = viewportHeight - rect.bottom - gap * 2
+  const naturalHeight = Math.max(height, tip.scrollHeight)
+  const fittedHeight = Math.min(naturalHeight, Math.max(0, spaceAbove, spaceBelow))
   const { left, top } = getTooltipPosition(
     rect,
-    { width, height },
+    { width, height: fittedHeight },
     document.documentElement.clientWidth || window.innerWidth,
-    window.innerHeight
+    viewportHeight,
+    'top',
+    gap,
   )
   placeBelow.value = top >= rect.bottom
   arrowLeft.value = `${rect.left + rect.width / 2 - left}px`
-  tooltipStyle.value = { top: `${top}px`, left: `${left}px` }
+  const needsScroll = fittedHeight < naturalHeight
+  tooltipStyle.value = {
+    top: `${top}px`,
+    left: `${left}px`,
+    maxHeight: needsScroll ? `${fittedHeight}px` : '',
+    overflowY: needsScroll ? 'auto' : undefined,
+  }
 }
 
 onMounted(() => {
@@ -118,6 +136,8 @@ onBeforeUnmount(() => {
     class="group relative ml-1 inline-flex items-center align-middle"
     @mouseenter="onEnter"
     @mouseleave="onLeave"
+    @focusin="onEnter"
+    @focusout="onFocusOut"
     @click="onClick"
   >
     <!-- Trigger Icon -->

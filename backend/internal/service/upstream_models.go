@@ -683,15 +683,20 @@ func upstreamModelRegistryBaseURL(account *Account) string {
 	case account.IsGemini():
 		return account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
 	case account.IsAnthropic():
-		if baseURL := strings.TrimSpace(account.GetCredential("base_url")); baseURL != "" {
-			return baseURL
-		}
-		return "https://api.anthropic.com"
+		return anthropicUpstreamModelsBaseURL(account)
 	case account.Platform == PlatformAntigravity:
 		return account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
 	default:
 		return strings.TrimSpace(account.GetCredential("base_url"))
 	}
+}
+
+// Model metadata must describe the provider that supplied the model IDs.
+func anthropicUpstreamModelsBaseURL(account *Account) string {
+	if baseURL := strings.TrimSpace(account.GetBaseURL()); baseURL != "" {
+		return baseURL
+	}
+	return "https://api.anthropic.com"
 }
 
 func matchModelsDevProvider(registry map[string]modelsDevProvider, accountBaseURL string) (modelsDevProvider, bool) {
@@ -1102,7 +1107,7 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		)
 	}
 
-	baseURL := "https://api.anthropic.com"
+	baseURL := anthropicUpstreamModelsBaseURL(account)
 	authHeaderName := ""
 	authHeaderValue := ""
 	apiKeyAuthToken := ""
@@ -1127,10 +1132,6 @@ func (s *AccountTestService) buildAnthropicUpstreamModelsRequest(ctx context.Con
 		apiKey := strings.TrimSpace(account.GetCredential("api_key"))
 		if apiKey == "" {
 			return nil, newUpstreamModelSyncConfigError("No Anthropic API key is available", nil)
-		}
-		baseURL = account.GetBaseURL()
-		if strings.TrimSpace(baseURL) == "" {
-			baseURL = "https://api.anthropic.com"
 		}
 		apiKeyAuthToken = apiKey
 		betaHeader = claude.APIKeyBetaHeader

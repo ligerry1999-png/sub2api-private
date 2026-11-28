@@ -97,6 +97,10 @@ describe('MCP OAuth consent', () => {
   it('renders the scope and permission pickers as themed custom dropdown panels', async () => {
     const wrapper = render()
     await flushPromises()
+    expect(wrapper.get('#mcp-consent-scope').attributes('aria-label')).toBe('mcp.scope')
+    expect(wrapper.get('#mcp-consent-scope').attributes('aria-describedby')).toBe('mcp-scope-hint')
+    expect(wrapper.get('#mcp-consent-permissions').attributes('aria-label')).toBe('mcp.permissions')
+    expect(wrapper.get('#mcp-consent-permissions').attributes('aria-describedby')).toBe('mcp-permissions-hint')
     const permissionsLabels = [...(await openDropdown(wrapper, 'mcp-consent-permissions')).querySelectorAll('.select-option-label')].map((el) => el.textContent?.trim())
     expect(permissionsLabels).toEqual(['mcp.readOnly', 'mcp.readWrite'])
     const scopeLabels = [...(await openDropdown(wrapper, 'mcp-consent-scope')).querySelectorAll('.select-option-label')].map((el) => el.textContent?.trim())

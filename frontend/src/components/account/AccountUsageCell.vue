@@ -91,6 +91,7 @@
         while usage is still loading survives the usage response. The local query
         button shares its row once usage data exists.
       -->
+      <div v-if="activeQueryError" role="alert" class="text-xs text-red-500">{{ activeQueryError }}</div>
       <ClaudeResetCreditsCell :account="account" class="mt-1" @redeemed="loadActiveUsage">
         <template v-if="usageInfo" #pre-actions>
           <span
@@ -128,7 +129,7 @@
     <!-- OpenAI OAuth accounts: single source from /usage API -->
     <template v-else-if="account.platform === 'openai' && account.type === 'oauth'">
       <div
-        v-if="error || usageInfo?.error || usageInfo?.error_code"
+        v-if="activeQueryError || error || usageInfo?.error || usageInfo?.error_code"
         role="alert"
         class="mb-1 text-[10px] text-amber-700 dark:text-amber-300"
       >
@@ -417,6 +418,7 @@
           </svg>
           {{ t('admin.accounts.usageWindow.activeQuery') }}
         </button>
+        <div v-if="activeQueryError" role="alert" class="text-xs text-red-500">{{ activeQueryError }}</div>
       </div>
     </template>
 
@@ -840,7 +842,9 @@ onBeforeUnmount(() => { unmounted.value = true })
 
 const loading = ref(false)
 const activeQueryLoading = ref(false)
+const activeQueryError = ref<string | null>(null)
 const error = ref<string | null>(null)
+let usageRequestGeneration = 0
 const usageInfo = ref<AccountUsageInfo | null>(null)
 watch(usageInfo, (usage) => {
   if (usage) emit('usage-loaded', usage)
@@ -1574,18 +1578,26 @@ const syncManagedUsageState = () => {
   loading.value = props.batchedUsageLoading === true
 }
 
+const isCurrentUsageRequest = (accountID: number, generation: number) =>
+  !unmounted.value && props.account.id === accountID && generation === usageRequestGeneration
+
 const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?: boolean }) => {
-  if (!shouldFetchUsage.value) return
+  if (!shouldFetchUsage.value || activeQueryLoading.value) return
   if (isBatchManaged.value) {
     requestParentBatchUsage({ force: options?.bypassCache === true })
     return
   }
 
+  const account = props.account
+  const accountID = account.id
+  const generation = ++usageRequestGeneration
+  const refreshKey = usageRefreshKey.value
   // Check cache
   if (!options?.bypassCache) {
-    const cached = _usageCache.get(props.account.id)
-    if (cached && cached.refreshKey === usageRefreshKey.value && Date.now() - cached.ts < USAGE_CACHE_TTL) {
+    const cached = _usageCache.get(accountID)
+    if (cached && cached.refreshKey === refreshKey && Date.now() - cached.ts < USAGE_CACHE_TTL) {
       usageInfo.value = cached.data
+      error.value = null
       loading.value = false
       return
     }
@@ -1593,24 +1605,22 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
 
   loading.value = true
   error.value = null
-  const refreshKey = usageRefreshKey.value
-
   try {
-		const fetchFn = () => options?.source
-			? adminAPI.accounts.getUsage(props.account.id, options.source, options.bypassCache === true)
-			: adminAPI.accounts.getUsage(props.account.id)
-    const result = await enqueueUsageRequest(props.account, fetchFn)
-    if (!unmounted.value) {
+    const fetchFn = () => options?.source
+      ? adminAPI.accounts.getUsage(accountID, options.source, options.bypassCache === true)
+      : adminAPI.accounts.getUsage(accountID)
+    const result = await enqueueUsageRequest(account, fetchFn)
+    if (isCurrentUsageRequest(accountID, generation)) {
       usageInfo.value = result
-      _usageCache.set(props.account.id, { data: result, ts: Date.now(), refreshKey })
+      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
     }
   } catch (e: any) {
-    if (!unmounted.value) {
+    if (isCurrentUsageRequest(accountID, generation)) {
       error.value = t('common.error')
       console.error('Failed to load usage:', e)
     }
   } finally {
-    if (!unmounted.value) loading.value = false
+    if (isCurrentUsageRequest(accountID, generation)) loading.value = false
   }
 }
 
@@ -1665,23 +1675,26 @@ const attachVisibilityObserver = () => {
 }
 
 const loadActiveUsage = async () => {
+  if (activeQueryLoading.value) return
   const accountID = props.account.id
-  const refreshKey = usageRefreshKey.value
+  const generation = ++usageRequestGeneration
   activeQueryLoading.value = true
-  error.value = null
+  if (!isBatchManaged.value) loading.value = false
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
-    if (!unmounted.value && props.account.id === accountID) {
+    if (isCurrentUsageRequest(accountID, generation)) {
+      activeQueryError.value = null
+      error.value = null
       usageInfo.value = result
-      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
+      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
     }
   } catch (e: any) {
-    if (!unmounted.value && props.account.id === accountID) {
-      error.value = t('common.error')
+    if (isCurrentUsageRequest(accountID, generation)) {
+      activeQueryError.value = t('common.error')
       console.error('Failed to load active usage:', e)
     }
   } finally {
-    if (!unmounted.value) activeQueryLoading.value = false
+    if (isCurrentUsageRequest(accountID, generation)) activeQueryLoading.value = false
   }
 }
 
@@ -1840,9 +1853,19 @@ watch(
     ) {
       return
     }
-    if (!managed || !shouldFetchUsage.value) return
-    syncManagedUsageState()
-    requestParentBatchUsage()
+    usageRequestGeneration++
+    activeQueryLoading.value = false
+    activeQueryError.value = null
+    loading.value = false
+    error.value = null
+    usageInfo.value = null
+    if (!shouldFetchUsage.value) return
+    if (managed) {
+      syncManagedUsageState()
+      requestParentBatchUsage()
+    } else {
+      requestAutoLoad(isAnthropicOAuthOrSetupToken.value ? 'passive' : undefined)
+    }
   },
   { flush: 'post' }
 )

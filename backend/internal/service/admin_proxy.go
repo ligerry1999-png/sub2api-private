@@ -509,7 +509,7 @@ func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxyID
 		QualityCFRay:     proxyQualityFirstCFRay(result),
 		UpdatedAt:        time.Now(),
 	}
-	if result.BaseLatencyMs > 0 {
+	if info.Success || result.BaseLatencyMs > 0 {
 		latency := result.BaseLatencyMs
 		info.LatencyMs = &latency
 	}

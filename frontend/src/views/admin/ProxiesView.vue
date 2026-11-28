@@ -1507,7 +1507,8 @@ const applyLatencyResult = (
     country_code?: string
     region?: string
     city?: string
-  }
+  },
+  checkedAt: string
 ) => {
   const target = proxies.value.find((proxy) => proxy.id === proxyId)
   if (!target) return
@@ -1529,7 +1530,7 @@ const applyLatencyResult = (
     target.city = undefined
   }
   target.latency_message = result.message
-  target.latency_checked_at = new Date().toISOString()
+  target.latency_checked_at = checkedAt
 }
 
 // Mirrors the backend quality snapshot: it overwrites latency/IP/location whether or not
@@ -1538,14 +1539,14 @@ const applyQualityLatencyResult = (proxyId: number, result: ProxyQualityCheckRes
   const baseStep = result.items.find((item) => item.target === 'base_connectivity')
   applyLatencyResult(proxyId, {
     success: baseStep?.status === 'pass',
-    latency_ms: result.base_latency_ms || undefined,
+    latency_ms: baseStep?.status === 'pass' ? (result.base_latency_ms ?? baseStep.latency_ms ?? 0) : undefined,
     message: result.summary,
     ip_address: result.exit_ip,
     country: result.country,
     country_code: result.country_code,
     region: result.region,
     city: result.city
-  })
+  }, new Date(result.checked_at * 1000).toISOString())
 }
 
 const summarizeQualityStatus = (result: ProxyQualityCheckResult): Proxy['quality_status'] => {
@@ -1597,7 +1598,7 @@ const runProxyTest = async (proxyId: number, notify: boolean) => {
   startTestingProxy(proxyId)
   try {
     const result = await adminAPI.proxies.testProxy(proxyId)
-    applyLatencyResult(proxyId, result)
+    applyLatencyResult(proxyId, result, new Date().toISOString())
     if (notify) {
       if (result.success) {
         const message = result.latency_ms
@@ -1611,7 +1612,6 @@ const runProxyTest = async (proxyId: number, notify: boolean) => {
     return result
   } catch (error: any) {
     const message = error.response?.data?.detail || t('admin.proxies.failedToTest')
-    applyLatencyResult(proxyId, { success: false, message })
     if (notify) {
       appStore.showError(message)
     }

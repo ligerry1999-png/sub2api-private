@@ -63,6 +63,14 @@ func TestChannel_IsBedrockCCCompatEnabled_OldMapFormat(t *testing.T) {
 	require.False(t, c.IsBedrockCCCompatEnabled("bedrock"))
 }
 
+func TestChannel_IsBedrockCCCompatEnabled_LegacyAnthropicSetting(t *testing.T) {
+	c := &Channel{FeaturesConfig: map[string]any{
+		featureKeyBedrockCCCompat: map[string]any{PlatformAnthropic: true},
+	}}
+	require.True(t, c.IsBedrockCCCompatEnabled(PlatformAnthropic))
+	require.False(t, c.IsBedrockCCCompatEnabled(PlatformOpenAI))
+}
+
 func TestChannel_IsBedrockCCCompatEnabled_MissingKey(t *testing.T) {
 	c := &Channel{
 		FeaturesConfig: map[string]any{

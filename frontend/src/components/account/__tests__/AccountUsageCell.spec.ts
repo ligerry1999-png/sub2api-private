@@ -249,6 +249,24 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
+  it('keeps a newer standalone quota refresh when an older request completes later', async () => {
+    const account = makeAccount({ id: 98321, platform: 'anthropic', extra: {} })
+    const usage = (utilization: number): AccountUsageInfo => ({
+      updated_at: null, seven_day: null, seven_day_sonnet: null,
+      five_hour: { utilization, resets_at: null, remaining_seconds: 0 }
+    })
+    let finishOlder!: (result: AccountUsageInfo) => void
+    getUsage.mockReturnValueOnce(new Promise(resolve => { finishOlder = resolve })).mockResolvedValueOnce(usage(42))
+    const wrapper = mount(AccountUsageCell, { props: { account } })
+    await flushPromises()
+    await wrapper.setProps({ account: { ...account, last_used_at: '2026-11-16T11:00:00Z' } })
+    await flushPromises()
+    finishOlder(usage(11))
+    await flushPromises()
+    expect(wrapper.emitted('usage-loaded')).toEqual([[usage(42)]])
+    wrapper.unmount()
+  })
+
   it.each(['anthropic', 'gemini'] as const)('defers mobile %s snapshot refresh until visible', async (platform) => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
     let notify: IntersectionObserverCallback = () => {}

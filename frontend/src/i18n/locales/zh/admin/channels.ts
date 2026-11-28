@@ -159,7 +159,7 @@ export default {
         reasoningEffortMultiplierPositive: '{effort} 思考等级倍率必须为大于 0 的有限数字',
         reasoningEffortLevelInvalid: '不支持的思考等级：{effort}',
         multiplierPlaceholder: '未配置',
-        multiplierPositive: 'Fast/Flex 倍率必须为大于 0 的有限数字',
+        multiplierPositive: 'Fast、Flex 和 Ultra Fast 倍率必须为大于 0 的有限数字',
         inputMultiplier: '输入倍率',
         outputMultiplier: '输出倍率',
         cacheWriteMultiplier: '缓存写倍率',

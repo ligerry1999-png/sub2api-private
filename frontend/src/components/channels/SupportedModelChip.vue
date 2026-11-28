@@ -79,7 +79,7 @@
                 :scale="perMillionScale"
               />
               <PricingRow
-                :label="t(prefixKey('cacheWrite5mPrice'))"
+                :label="t(prefixKey(effectivePlatform === 'openai' ? 'cacheWrite30mPrice' : 'cacheWrite5mPrice'))"
                 :value="model.pricing.cache_write_price"
                 :unit="t(prefixKey('unitPerMillion'))"
                 :scale="perMillionScale"

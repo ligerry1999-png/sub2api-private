@@ -2384,8 +2384,15 @@ const syncUpstreamGroup = async (account: AccountListItem) => {
       appStore.showInfo(t('admin.accounts.upstreamBilling.groupUnavailable'))
       return
     }
-    if (fields.name === account.name) delete fields.name
-    if (fields.notes === account.notes) delete fields.notes
+    const current = accounts.value.find(item => item.id === account.id)
+    if (!current ||
+        (fields.name && current.name !== account.name && current.name !== fields.name) ||
+        (fields.notes && current.notes !== account.notes && current.notes !== fields.notes)) {
+      appStore.showInfo(t('admin.accounts.upstreamBilling.groupChanged'))
+      return
+    }
+    if (fields.name === current.name) delete fields.name
+    if (fields.notes === current.notes) delete fields.notes
     if (fields.name || fields.notes) {
       handleAccountUpdated(await adminAPI.accounts.update(account.id, fields))
     }

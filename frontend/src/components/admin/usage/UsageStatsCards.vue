@@ -22,7 +22,7 @@
           <span>/</span>
           <HelpTooltip width-class="w-56">
             <template #trigger>
-              <span class="inline-flex cursor-help items-center gap-0.5">
+              <span tabindex="0" class="inline-flex cursor-help items-center gap-0.5">
                 <span>{{ cacheLabel() }}: {{ formatTokens(stats?.total_cache_tokens || 0) }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400"
