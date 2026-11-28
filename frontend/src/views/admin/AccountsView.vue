@@ -340,7 +340,7 @@
               :batched-usage-loading="usageBatchLoadingByAccountId[String(row.id)] === true"
               :request-batched-usage="isDesktopViewport ? queueBatchedUsage : null"
               @account-updated="handleAccountUpdated"
-              @usage-loaded="handleAccountUsageLoaded(row.id, $event)"
+              @usage-loaded="handleAccountUsageLoaded(row, $event)"
             />
           </template>
           <template #cell-proxy="{ row }">
@@ -840,9 +840,28 @@ const setUsageBatchState = (accountID: number, usage: AccountUsageInfo | null, e
   }
 }
 
-const handleAccountUsageLoaded = (accountID: number, usage: AccountUsageInfo) => {
+const advanceUsageBatchToken = (accountID: number) => {
+  usageBatchRequestTokenByAccountId.value = {
+    ...usageBatchRequestTokenByAccountId.value,
+    [String(accountID)]: ++usageBatchRequestToken
+  }
+}
+
+const supersedeUsageBatch = (accountID: number) => {
+  advanceUsageBatchToken(accountID)
+  pendingUsageBatchIds.delete(accountID)
+  if (!pendingUsageBatchIds.size) queuedUsageBatchForce = false
+}
+
+const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => {
+  const accountID = account.id
   if (usageBatchByAccountId.value[String(accountID)] === usage) return
   setUsageBatchState(accountID, usage, null)
+  if (usage.error || usage.error_code || !isDesktopViewport.value) return
+  // A fresh result emitted by the cell supersedes an older in-flight list query.
+  supersedeUsageBatch(accountID)
+  usageBatchCache.set(accountID, { data: usage, ts: Date.now(), refreshKey: buildAccountUsageRefreshKey(account) })
+  setUsageBatchLoading(accountID, false)
 }
 
 const flushQueuedUsageBatch = async () => {
@@ -919,6 +938,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   } else {
     const cached = usageBatchCache.get(cacheKey)
     if (cached && cached.refreshKey === buildAccountUsageRefreshKey(account) && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
+      supersedeUsageBatch(cacheKey)
       setUsageBatchState(cacheKey, cached.data, null)
       setUsageBatchLoading(cacheKey, false)
       return
@@ -929,10 +949,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
     ...usageBatchErrorByAccountId.value,
     [key]: null
   }
-  usageBatchRequestTokenByAccountId.value = {
-    ...usageBatchRequestTokenByAccountId.value,
-    [key]: ++usageBatchRequestToken
-  }
+  advanceUsageBatchToken(cacheKey)
   setUsageBatchLoading(cacheKey, true)
   pendingUsageBatchIds.add(cacheKey)
   queuedUsageBatchForce = queuedUsageBatchForce || force

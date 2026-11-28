@@ -657,8 +657,7 @@ const sentUpstreamModel = (row: AdminUsageLog): string => row.upstream_model?.tr
 
 const hasDistinctResponseModel = (row: AdminUsageLog): boolean => {
   const returned = row.response_model?.trim()
-  if (!returned || returned === row.model?.trim() || returned === sentUpstreamModel(row)) return false
-  return !row.model_mapping_chain?.split('→').some((step) => step.trim() === returned)
+  return !!returned && returned !== row.model?.trim() && returned !== sentUpstreamModel(row)
 }
 
 const normalizeModelVariant = (model: string): string => model

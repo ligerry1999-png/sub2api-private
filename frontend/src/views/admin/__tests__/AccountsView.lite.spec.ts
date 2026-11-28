@@ -361,6 +361,43 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('does not overwrite a cached Gemini tier with a late response for a previous tier', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    localStorage.setItem('account-auto-refresh', JSON.stringify({ enabled: true, interval_seconds: 5 }))
+    const pro = { ...listRow, platform: 'gemini', credentials: { oauth_type: 'code_assist', tier_id: 'google_one_pro' } }
+    const ultra = { ...pro, credentials: { ...pro.credentials, tier_id: 'google_one_ultra' } }
+    const usage = (percent: number) => ({
+      usage: { '42': { five_hour: { utilization: percent } } }, errors: {}
+    })
+    listAccounts.mockResolvedValue({ items: [pro], total: 1, page: 1, page_size: 20, pages: 1 })
+    getBatchUsage.mockResolvedValueOnce(usage(21))
+    let resolveUltra!: (result: ReturnType<typeof usage>) => void
+    getBatchUsage.mockReturnValueOnce(new Promise(resolve => { resolveUltra = resolve }))
+    const wrapper = mountView(true, true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+
+    listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'ultra', data: { items: [ultra], total: 1, pages: 1 } })
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(getBatchUsage).toHaveBeenCalledTimes(2)
+
+    listWithEtag.mockResolvedValueOnce({ notModified: false, etag: 'pro', data: { items: [pro], total: 1, pages: 1 } })
+    await vi.advanceTimersByTimeAsync(6000)
+    const cell = wrapper.getComponent({ name: 'AccountUsageCell' })
+    expect(cell.props('batchedUsage').five_hour.utilization).toBe(21)
+    expect(getBatchUsage).toHaveBeenCalledTimes(2)
+
+    resolveUltra(usage(83))
+    await flushPromises()
+    expect(cell.props('batchedUsage').five_hour.utilization).toBe(21)
+    expect(cell.props('batchedUsageLoading')).toBe(false)
+    wrapper.unmount()
+  })
+
   it('keeps lite=1 on the initial list request', async () => {
     const wrapper = mountView()
     await flushPromises()
