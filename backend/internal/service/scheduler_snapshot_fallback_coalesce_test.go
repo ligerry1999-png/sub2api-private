@@ -17,10 +17,11 @@ import (
 // fallbackCoalesceCache 总是快照未命中，并统计发布令牌与回写次数。
 type fallbackCoalesceCache struct {
 	SchedulerCache
-	reads    atomic.Int32
-	tokens   atomic.Int32
-	publish  atomic.Int32
-	snapshot []Account
+	reads             atomic.Int32
+	tokens            atomic.Int32
+	publish           atomic.Int32
+	snapshot          []Account
+	firstPublishError error
 }
 
 func (c *fallbackCoalesceCache) GetSnapshot(context.Context, SchedulerBucket) ([]*Account, bool, error) {
@@ -34,9 +35,23 @@ func (c *fallbackCoalesceCache) CaptureBucketWriteToken(_ context.Context, bucke
 }
 
 func (c *fallbackCoalesceCache) SetSnapshot(_ context.Context, _ SchedulerBucket, _ SchedulerBucketWriteToken, accounts []Account) error {
-	c.publish.Add(1)
+	if c.publish.Add(1) == 1 && c.firstPublishError != nil {
+		return c.firstPublishError
+	}
 	c.snapshot = accounts
 	return nil
+}
+
+func TestSchedulerFallbackReloadsAnInvalidatedPublication(t *testing.T) {
+	cache := &fallbackCoalesceCache{firstPublishError: ErrSchedulerBucketWriteFenced}
+	repo := &fallbackCoalesceRepo{release: make(chan struct{})}
+	close(repo.release)
+	svc := newFallbackCoalesceService(cache, repo)
+	groupID := int64(71)
+	_, _, err := svc.ListSchedulableAccounts(context.Background(), &groupID, PlatformOpenAI, false)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, repo.calls.Load(), "a fenced read must be replaced by a new database read")
+	require.EqualValues(t, 2, cache.publish.Load())
 }
 
 // fallbackCoalesceRepo 的配置池查询停在 release 关闭之前，并统计调用次数。

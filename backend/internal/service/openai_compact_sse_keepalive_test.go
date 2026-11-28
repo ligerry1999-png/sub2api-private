@@ -274,10 +274,15 @@ func TestWriteOpenAICompactSSEFailureWithCode_ReportsCompositePublicModel(t *tes
 		Matched: true, PublicModel: "public-alias", UpstreamModel: "upstream-model",
 	}))
 
-	writeOpenAICompactSSEFailureWithCode(c, http.StatusBadGateway, "upstream_error", "boom")
+	writeOpenAICompactSSEFailureWithCode(c, http.StatusBadRequest, gin.H{
+		"code": "invalid_encrypted_content", "type": "invalid_request_error", "param": "input", "message": "boom",
+	})
 	events := parseCompactBridgeSSE(t, rec.Body.String())
 	require.Len(t, events, 1)
 	require.Equal(t, "public-alias", gjson.Get(events[0][1], "response.model").String())
+	require.Equal(t, "invalid_encrypted_content", gjson.Get(events[0][1], "response.error.code").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(events[0][1], "response.error.type").String())
+	require.Equal(t, "input", gjson.Get(events[0][1], "response.error.param").String())
 }
 
 // fast policy block 在心跳提交后必须降级为 response.failed 终止事件。

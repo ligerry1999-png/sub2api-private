@@ -714,7 +714,7 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_DoesNotTraverseMessageMetadat
 }
 
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_DecodesEscapedLookaround(t *testing.T) {
-	for _, pattern := range []string{`\u0028?\u003dfoo`, `(\u003f\u003dfoo)`} {
+	for _, pattern := range []string{`\u0028?\u003dfoo`, `(\u003f\u003dfoo)`, "(?# [)(?=x)x"} {
 		body := []byte(`{"tools":[{"parameters":{"type":"string","pattern":"` + pattern + `"}}]}`)
 		sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
 		require.NoError(t, err)

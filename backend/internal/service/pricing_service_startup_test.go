@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -131,4 +132,57 @@ func TestPricingStartupBackgroundCheckKeepsLocalDataWhenHashFetchFails(t *testin
 	p := svc.GetModelPricing("remote-model")
 	require.NotNil(t, p)
 	require.InDelta(t, 1e-6, p.InputCostPerToken, 1e-12)
+}
+
+type stagedPricingRemoteClient struct {
+	stubPricingRemoteClient
+	firstBody string
+	started   chan struct{}
+	release   chan struct{}
+	calls     atomic.Int32
+}
+
+func (c *stagedPricingRemoteClient) FetchPricingJSON(ctx context.Context, url string) ([]byte, error) {
+	if c.calls.Add(1) == 1 {
+		close(c.started)
+		select {
+		case <-c.release:
+			return []byte(c.firstBody), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return c.stubPricingRemoteClient.FetchPricingJSON(ctx, url)
+}
+
+func TestPricingCatalogStartupDoesNotOverwriteNewRefresh(t *testing.T) {
+	oldBody := "{" + hotReloadModelJSON("remote-model", 2e-6, 3e-6) + "}"
+	newBody := "{" + hotReloadModelJSON("remote-model", 3e-6, 6e-6) + "}"
+	remote := &stagedPricingRemoteClient{
+		stubPricingRemoteClient: stubPricingRemoteClient{body: newBody, hash: fmt.Sprintf("%x", sha256.Sum256([]byte(newBody)))},
+		firstBody:               oldBody, started: make(chan struct{}), release: make(chan struct{}),
+	}
+	svc := newStartupPricingService(t, remote)
+	var released sync.Once
+	defer func() {
+		released.Do(func() { close(remote.release) })
+		svc.Stop()
+	}()
+	require.NoError(t, svc.checkAndUpdatePricing())
+	select {
+	case <-remote.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("startup did not begin fetching the catalog")
+	}
+	refresh := make(chan error, 1)
+	go func() { refresh <- svc.ForceUpdate() }()
+	require.Never(t, func() bool { return remote.calls.Load() > 1 }, 100*time.Millisecond, 5*time.Millisecond)
+	released.Do(func() { close(remote.release) })
+	select {
+	case err := <-refresh:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued refresh never finished")
+	}
+	require.InDelta(t, 3e-6, svc.GetModelPricing("remote-model").InputCostPerToken, 1e-12)
 }

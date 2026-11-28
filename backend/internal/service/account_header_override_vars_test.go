@@ -326,6 +326,7 @@ func TestAnthropicUpstreamBuildersReportIdentity(t *testing.T) {
 	account := newAnthropicAPIKeyAccountForTest()
 	account.Credentials["base_url"] = "https://anthropic.example.com"
 	account.Credentials[credKeyHeaderOverrideEnabled] = true
+	account.Credentials[credKeyHeaderOverrideVariablesEnabled] = true
 	account.Credentials[credKeyHeaderOverrides] = map[string]any{
 		"x-gateway-user-id":    "{{user_id}}",
 		"x-gateway-request-id": "{{request_id}}",

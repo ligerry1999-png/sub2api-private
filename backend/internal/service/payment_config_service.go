@@ -484,7 +484,7 @@ const balanceRechargeMultiplierMaxDecimals = 6
 
 func balanceRechargeMultiplierHasExcessPrecision(v float64) bool {
 	scaled := v * math.Pow(10, balanceRechargeMultiplierMaxDecimals)
-	return math.Abs(scaled-math.Round(scaled)) > 1e-6
+	return math.IsInf(scaled, 0) || math.Abs(scaled-math.Round(scaled)) > 1e-6
 }
 
 func formatBalanceRechargeMultiplier(v *float64) string {
@@ -548,7 +548,7 @@ func pcParseFloat(s string, defaultVal float64) float64 {
 		return defaultVal
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil {
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 		return defaultVal
 	}
 	return v

@@ -493,6 +493,8 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	// SSE events, while the attempt's lifecycle events and account headers stay
 	// private until semantic output. The bytes do not count as client output.
 	keepaliveEventDirect := false
+	var keepaliveFrame strings.Builder
+	keepaliveFrameTooLarge := false
 	forwardsKeepaliveDirect := func(eventType string) bool {
 		return eventType == "keepalive" && stageFirstOutput && !firstOutputStage.closed && !failureDelivered && !suppressCurrentEvent
 	}
@@ -507,6 +509,18 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
 		}
 	}
+	holdKeepaliveLine := func(line string) {
+		if keepaliveFrameTooLarge {
+			return
+		}
+		if keepaliveFrame.Len()+len(line)+2 > maxLineSize {
+			keepaliveFrameTooLarge = true
+			keepaliveFrame.Reset()
+			return
+		}
+		keepaliveFrame.WriteString(line)
+		keepaliveFrame.WriteByte('\n')
+	}
 	processSSELine := func(line string, queueDrained bool) {
 		if streamEarlyErr != nil {
 			return
@@ -518,7 +532,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
-				writeKeepaliveDirect(line + "\n")
+				holdKeepaliveLine(line)
 				return
 			}
 		}
@@ -529,7 +543,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if keepaliveEventDirect || forwardsKeepaliveDirect(eventType) {
 				keepaliveEventDirect = true
 				eventInProgress = true
-				writeKeepaliveDirect(line + "\n")
+				holdKeepaliveLine(line)
 				return
 			}
 			if codexFailureTerminal && sawBareError && !sawResponseFailed &&
@@ -785,11 +799,16 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			if keepaliveEventDirect {
 				keepaliveEventDirect = false
 				eventInProgress = false
-				writeKeepaliveDirect("\n")
-				if !clientDisconnected {
-					flusher.Flush()
-					lastDownstreamWriteAt = time.Now()
+				if !keepaliveFrameTooLarge {
+					keepaliveFrame.WriteByte('\n')
+					writeKeepaliveDirect(keepaliveFrame.String())
+					if !clientDisconnected {
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
 				}
+				keepaliveFrame.Reset()
+				keepaliveFrameTooLarge = false
 				return
 			}
 			if suppressCurrentEvent {

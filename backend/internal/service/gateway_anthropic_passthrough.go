@@ -729,7 +729,7 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	}
 
 	mergeRawAnthropicCacheCreationUsage(usageNode, usage)
-	explicitZeroHit := promptCacheHitTokens.Type == gjson.Number && promptCacheHitTokens.Num == 0
+	explicitZeroHit := promptCacheMissTokens.Type == gjson.Number && promptCacheHitTokens.Type == gjson.Number && promptCacheHitTokens.Num == 0
 	if cacheReadTokens > 0 || usage.CacheReadInputTokens <= 0 || explicitZeroHit {
 		usage.CacheReadInputTokens = cacheReadTokens
 	}

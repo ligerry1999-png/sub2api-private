@@ -1622,7 +1622,7 @@ func recoverAnthropicFableWindowLimit(ctx context.Context, repo AccountRepositor
 	if repo == nil || account == nil || account.ID <= 0 {
 		return false
 	}
-	if utilization < 0 || utilization >= anthropicFableWindowRecoveredUtilization {
+	if !(utilization >= 0 && utilization < anthropicFableWindowRecoveredUtilization) {
 		return false
 	}
 	if !account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {

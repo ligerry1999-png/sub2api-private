@@ -213,3 +213,24 @@ func TestOpenAINativeStreamKeepaliveDoesNotResetFirstOutputTimeout(t *testing.T)
 	require.NotContains(t, rec.Body.String(), "resp_paced")
 	require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
 }
+
+func TestOpenAINativeStreamIncompleteKeepaliveIsNotForwarded(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	body := &keepaliveForwardBody{ReadCloser: reader, closed: make(chan struct{})}
+	go func() {
+		_, _ = io.WriteString(writer, strings.TrimSuffix(upstreamKeepaliveEvent, "\n"))
+	}()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       body,
+	}
+	svc := newKeepaliveForwardService(1)
+	c, rec := newKeepaliveForwardContext()
+
+	_, err := svc.handleStreamingResponse(c.Request.Context(), resp, c, &Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Empty(t, rec.Body.String(), "a heartbeat without an event boundary cannot reach the next attempt")
+}

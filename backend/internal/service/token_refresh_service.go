@@ -928,6 +928,13 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 		attemptTimedOut := errors.Is(attemptCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancelAttempt()
 		releaseAttempt()
+		if credentialsPersisted && err != nil {
+			// The rotation was committed but we do not have a usable account
+			// snapshot. Evict the old token without republishing stale state.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultTokenRefreshCleanupTimeout)
+			s.invalidatePostRefreshTokenCache(cleanupCtx, account)
+			cancel()
+		}
 		persistedAfterAttemptDeadline := attemptTimedOut && credentialsPersisted && err == nil
 		if attemptTimedOut && !shortCircuit && !persistedAfterAttemptDeadline && !isProviderScopedTerminalRefreshError(err) {
 			cause := err
@@ -936,9 +943,6 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 			}
 			err = &refreshAttemptTimeoutError{err: cause}
 			shortCircuit = false
-			if credentialsPersisted {
-				s.postRefreshStateSyncWithCleanup(ctx, account)
-			}
 		}
 		if shortCircuit {
 			return err
@@ -963,9 +967,6 @@ func (s *TokenRefreshService) refreshWithRetryWithRateGate(
 			return nil
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if credentialsPersisted {
-				s.postRefreshStateSyncWithCleanup(ctx, account)
-			}
 			return ctxErr
 		}
 		if errors.Is(err, errRefreshSkipped) {
@@ -1227,7 +1228,7 @@ func (s *TokenRefreshService) postRefreshStateSyncWithCleanup(parent context.Con
 	s.postRefreshStateSync(ctx, account)
 }
 
-func (s *TokenRefreshService) postRefreshStateSync(ctx context.Context, account *Account) {
+func (s *TokenRefreshService) invalidatePostRefreshTokenCache(ctx context.Context, account *Account) {
 	// 对所有 OAuth 账号调用缓存失效（InvalidateToken 内部根据平台判断是否需要处理）
 	if s.cacheInvalidator != nil && account.Type == AccountTypeOAuth {
 		if err := s.cacheInvalidator.InvalidateToken(ctx, account); err != nil {
@@ -1239,6 +1240,10 @@ func (s *TokenRefreshService) postRefreshStateSync(ctx context.Context, account 
 			slog.Debug("token_refresh.token_cache_invalidated", "account_id", account.ID)
 		}
 	}
+}
+
+func (s *TokenRefreshService) postRefreshStateSync(ctx context.Context, account *Account) {
+	s.invalidatePostRefreshTokenCache(ctx, account)
 	// 同步更新调度器缓存，确保调度获取的 Account 对象包含最新的 credentials
 	if s.schedulerCache != nil {
 		if err := s.schedulerCache.SetAccount(ctx, account); err != nil {

@@ -342,7 +342,7 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 			dst.InputTokens = src.InputTokens
 		}
 	}
-	explicitZeroHit := src.PromptCacheHitTokens != nil && *src.PromptCacheHitTokens == 0
+	explicitZeroHit := src.PromptCacheMissTokens != nil && src.PromptCacheHitTokens != nil && *src.PromptCacheHitTokens == 0
 	if hasCacheReadTokens && (cacheReadTokens > 0 || dst.CacheReadInputTokens <= 0 || explicitZeroHit) {
 		dst.CacheReadInputTokens = cacheReadTokens
 	}

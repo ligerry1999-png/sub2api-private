@@ -177,7 +177,17 @@ func openAIResponsesJSONPatternIsUnsupported(raw []byte) bool {
 // reserves unknown ASCII-letter escapes such as \p and \R.
 func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
 	inCharacterClass := false
+	inComment := false
 	for i := 0; i < len(pattern); i++ {
+		if inComment {
+			switch pattern[i] {
+			case '\\':
+				i++
+			case ')':
+				inComment = false
+			}
+			continue
+		}
 		switch pattern[i] {
 		case '\\':
 			if i+1 >= len(pattern) {
@@ -200,6 +210,9 @@ func hasUnsupportedOpenAIRegexPattern(pattern []byte) bool {
 				return true
 			}
 			switch pattern[i+2] {
+			case '#':
+				inComment = true
+				i += 2
 			case '=', '!', '<', '\'':
 				return true
 			}

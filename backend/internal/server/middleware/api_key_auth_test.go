@@ -392,7 +392,8 @@ func TestAPIKeyAuthSetsGroupContext(t *testing.T) {
 			Platform: service.PlatformAnthropic,
 			Type:     service.AccountTypeAPIKey,
 			Credentials: map[string]any{
-				"header_override_enabled": true,
+				"header_override_enabled":           true,
+				"header_override_variables_enabled": true,
 				"header_overrides": map[string]any{
 					"x-identity": "{{user_id}}/{{api_key_id}}/{{group_id}}",
 				},

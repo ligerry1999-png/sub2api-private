@@ -325,6 +325,7 @@ type LiteLLMRawEntry struct {
 type PricingService struct {
 	cfg          *config.Config
 	remoteClient PricingRemoteClient
+	updateMu     sync.Mutex // Serializes catalog fetch, reload and publication.
 	mu           sync.RWMutex
 	pricingData  map[string]*LiteLLMModelPricing
 	lastUpdated  time.Time
@@ -446,7 +447,11 @@ func (s *PricingService) checkAndUpdatePricing() error {
 	// 如果配置了哈希URL，通过远程哈希检查是否有更新。本地文件已加载，服务已可用，
 	// 校验放到后台做：远端慢或不通时不挡启动与监听（fetchRemoteHash 请求挂住时会一直等到客户端超时）。
 	if s.cfg.Pricing.HashURL != "" {
-		go s.checkRemoteHashOnStartup()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.checkRemoteHashOnStartup()
+		}()
 		return nil
 	}
 
@@ -602,6 +607,8 @@ func (s *PricingService) reloadIfCustomFilesChanged() {
 // reloadCustomPricingLayers 读取本地目录缓存并重新叠加 fallback/override，只替换内存数据
 // 与叠加层指纹。
 func (s *PricingService) reloadCustomPricingLayers() error {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	pricingFile := s.getPricingFilePath()
 	// 定价层文件可能在读取期间被替换。只有构建前后指纹一致时才提交，
 	// 否则丢弃这次混合快照并重试，避免短暂应用不匹配的 fallback/override。
@@ -645,6 +652,8 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 
 // downloadPricingData 从远程下载价格数据
 func (s *PricingService) downloadPricingData() error {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
 	remoteURL, err := s.validatePricingURL(s.cfg.Pricing.RemoteURL)
 	if err != nil {
 		return err

@@ -1355,6 +1355,7 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 type sseUsagePatch struct {
 	promptTokens             int
 	promptCacheMissTokens    *int
+	promptCacheHitZero       bool
 	inputTokens              int
 	hasInputTokens           bool
 	outputTokens             int
@@ -1460,6 +1461,8 @@ func extractAnthropicPromptPatch(usageObj map[string]any) *sseUsagePatch {
 	patch.promptTokens, _ = parseSSEUsageInt(usageObj["prompt_tokens"])
 	if value, ok := parseSSEUsageInt(usageObj["prompt_cache_miss_tokens"]); ok {
 		patch.promptCacheMissTokens = &value
+		hits, reported := parseSSEUsageInt(usageObj["prompt_cache_hit_tokens"])
+		patch.promptCacheHitZero = reported && hits == 0
 	}
 	return patch
 }
@@ -1490,7 +1493,7 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		usage.cacheCreationInputTokensPresent = true
 		usage.cacheCreationInputTokensFromDetails = false
 	}
-	if patch.hasCacheReadInput && (patch.cacheReadInputTokens > 0 || usage.CacheReadInputTokens <= 0) {
+	if patch.hasCacheReadInput && (patch.cacheReadInputTokens > 0 || usage.CacheReadInputTokens <= 0 || patch.promptCacheHitZero) {
 		usage.CacheReadInputTokens = patch.cacheReadInputTokens
 	}
 	if patch.hasOutputTokens {

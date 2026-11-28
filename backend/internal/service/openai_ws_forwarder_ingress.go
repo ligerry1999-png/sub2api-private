@@ -1711,7 +1711,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				unpinSessionConn(sessionConnID)
 			}
 		}
-		if account.IsOpenAIOAuthLike() && sessionLease.initializedWithoutWebSearch() && openAIWSWebSearchDeclared(currentPayload) {
+		requiresWebSearch := account.IsOpenAIOAuthLike() && openAIWSWebSearchDeclared(currentPayload)
+		if requiresWebSearch && sessionLease.initializedWithoutWebSearch() {
 			fullPayload, safe, err := buildOpenAIWSCurrentTurnRetryPayload(currentPayload, currentTurnReplayInput, currentTurnReplayInputExists, "")
 			if err != nil {
 				return fmt.Errorf("rebuild websocket input for web search activation: %w", err)
@@ -1829,7 +1830,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				resetSessionLease(true)
 
-				acquiredLease, acquireErr := acquireTurnLease(turn, preferredConnID, forcePreferredConn, false)
+				// A replacement for a search-capable connection must not
+				// reuse an initialized lease that was opened without search.
+				acquiredLease, acquireErr := acquireTurnLease(turn, preferredConnID, forcePreferredConn, requiresWebSearch)
 				if acquireErr != nil {
 					return fmt.Errorf("acquire upstream websocket after preflight ping fail: %w", acquireErr)
 				}

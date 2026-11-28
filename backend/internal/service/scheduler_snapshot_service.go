@@ -239,6 +239,11 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 	}
 
 	accounts, err := s.loadFallbackAccounts(ctx, bucket, useMixed)
+	if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
+		// The shared result was invalidated after its DB read. Retry once
+		// against the current generation instead of returning its accounts.
+		accounts, err = s.loadFallbackAccounts(ctx, bucket, useMixed)
+	}
 	if err != nil {
 		return nil, useMixed, err
 	}
@@ -333,6 +338,7 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 		if err := s.cache.SetSnapshot(ctx, bucket, writeToken, accounts); err != nil {
 			if errors.Is(err, ErrSchedulerBucketRetired) || errors.Is(err, ErrSchedulerBucketWriteFenced) {
 				slog.Debug("[Scheduler] cache publish fenced", "bucket", bucket.String())
+				return nil, err
 			} else {
 				logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache write failed: bucket=%s err=%v", bucket.String(), err)
 			}

@@ -1201,7 +1201,11 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				if isBareErrorEvent {
 					shouldFailover = openAIStreamErrorEventShouldFailover(payloadBytes, message)
 				}
-				if !clientOutputStarted && shouldFailover {
+				// With a settled upstream usage snapshot, keep the attempt
+				// billable through the handler's partial-response path.
+				hasConsumedTokens := usage.InputTokens > 0 || usage.OutputTokens > 0 || usage.CacheReadInputTokens > 0 ||
+					usage.CacheCreationInputTokens > 0 || usage.ImageOutputTokens > 0
+				if !clientOutputStarted && shouldFailover && !hasConsumedTokens {
 					streamFailoverErr = s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payloadBytes, message, upstreamModel, resp.Header)
 					return true
 				}

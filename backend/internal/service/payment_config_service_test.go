@@ -600,3 +600,20 @@ func TestUpdatePaymentConfig_RejectsBalanceRechargeMultiplierWithMoreThanSixDeci
 		t.Fatalf("multiplier was persisted despite validation error: %q", repo.updates[SettingBalanceRechargeMult])
 	}
 }
+
+func TestUpdatePaymentConfig_RejectsUnrepresentableRechargeMultiplier(t *testing.T) {
+	repo := &paymentConfigSettingRepoStub{}
+	svc := &PaymentConfigService{settingRepo: repo}
+	multiplier := 1e303
+	if err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
+		BalanceRechargeMultiplier: &multiplier,
+	}); err == nil {
+		t.Fatal("expected an error before multiplier precision conversion overflows")
+	}
+	if _, ok := repo.updates[SettingBalanceRechargeMult]; ok {
+		t.Fatal("unrepresentable multiplier was persisted")
+	}
+	if got := pcParseFloat("+Inf", 1); got != 1 {
+		t.Fatalf("invalid persisted multiplier returned %v", got)
+	}
+}
