@@ -362,8 +362,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			// failover makes account 9401 fail with a 500 and account 9499 serve,
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
-			// Profit-controlled streams publish a binding after acceptance.
+			// Profit-controlled requests publish a provisional binding.
 			profitGate         bool
+			bufferedAdmission  bool
 			boundBeforeRead    int64
 			earlyStreamFailure bool
 			// readErr fails the binding lookup at request start.
@@ -413,6 +414,14 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
+				name: "buffered admission publishes affinity before response", profitGate: true, bufferedAdmission: true,
+				boundBeforeRead: 9401, wantWrites: 1, checkFinal: true, wantFinal: 9401,
+			},
+			{
+				name: "buffered failure drops only its reservation", profitGate: true, bufferedAdmission: true, fail: true,
+				boundBeforeRead: 9401, checkFinal: true,
+			},
+			{
 				name: "accepted stream fails before usable content", failover: true, profitGate: true,
 				earlyStreamFailure: true, boundBeforeRead: 9401,
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
@@ -458,6 +467,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			},
 		} {
 			if (tt.partial || tt.earlyStreamFailure) && !stream {
+				continue
+			}
+			if tt.bufferedAdmission && stream {
 				continue
 			}
 			t.Run(name+"/"+tt.name, func(t *testing.T) {

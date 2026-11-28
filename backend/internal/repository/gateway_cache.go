@@ -89,7 +89,7 @@ func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, s
 }
 
 // Selection can refresh established affinity, but it cannot confirm a
-// provisional binding whose upstream stream may still fail.
+// provisional binding whose request may still fail.
 var refreshStickySessionScript = redis.NewScript(`
 if redis.call('EXISTS', KEYS[2]) ~= 0 then
   return 0
@@ -226,7 +226,7 @@ func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, gro
 	return deleted == 1, err
 }
 
-// An accepted streaming attempt can advertise a missing binding immediately.
+// A forward attempt can advertise a missing binding immediately.
 // A later failure may remove it only while this attempt's revision still owns it.
 var reserveStickySessionScript = redis.NewScript(`
 if redis.call('EXISTS', KEYS[1]) ~= 0 then

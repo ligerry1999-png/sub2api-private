@@ -1088,9 +1088,9 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 }
 
-// ReserveStickySessionForAcceptedStream advertises a missing affinity binding
-// while a stream is in flight and returns the revision allowed to remove it.
-func (s *GatewayService) ReserveStickySessionForAcceptedStream(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (string, error) {
+// ReserveStickySessionForForward advertises a missing affinity binding after
+// admission and returns the revision allowed to remove it if forwarding fails.
+func (s *GatewayService) ReserveStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (string, error) {
 	cache, ok := s.cache.(gatewayStickySessionReservationCache)
 	if !ok || sessionHash == "" || accountID <= 0 {
 		return "", nil

@@ -829,7 +829,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			selection.Account = latest
 			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
-			// 利润门下等转发成功后再绑定，避免换号时覆盖其他请求建立的绑定。
+			// 利润门下先暂留空闲绑定，转发成功后再确认。
 			// 无利润门时，等待路径维持原来的立即绑定。
 			if !selection.ProfitGateActive() && !selection.Acquired {
 				if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, currentAPIKey.GroupID, sessionKey, account.ID); err != nil {
@@ -921,17 +921,22 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
 			}
 			var stickyReservation string
-			if reqStream && selection.ProfitGateActive() && sessionKey != "" {
+			if selection.ProfitGateActive() && sessionKey != "" {
 				bindCtx := requestCtx
-				requestCtx = service.WithGatewayStreamAccepted(requestCtx, func() {
-					revision, err := h.gatewayService.ReserveStickySessionForAcceptedStream(bindCtx, selection.StickyGroupID, sessionKey, account.ID)
+				reserve := func() {
+					revision, err := h.gatewayService.ReserveStickySessionForForward(bindCtx, selection.StickyGroupID, sessionKey, account.ID)
 					if err != nil {
-						reqLog.Warn("gateway.reserve_accepted_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+						reqLog.Warn("gateway.reserve_forward_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 					}
 					if revision != "" {
 						stickyReservation = revision
 					}
-				})
+				}
+				if reqStream {
+					requestCtx = service.WithGatewayStreamAccepted(requestCtx, reserve)
+				} else {
+					reserve()
+				}
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
@@ -948,16 +953,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 清理回调引用，防止 failover 重试时旧回调被错误调用
 			attemptParsedReq.OnUpstreamAccepted = nil
 
-			if accountReleaseFunc != nil {
-				accountReleaseFunc()
-			}
 			if err != nil && result == nil && stickyReservation != "" {
 				releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
 				releaseErr := h.gatewayService.ReleaseStickySessionReservation(releaseCtx, selection.StickyGroupID, sessionKey, account.ID, stickyReservation)
 				cancelRelease()
 				if releaseErr != nil {
-					reqLog.Warn("gateway.release_failed_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(releaseErr))
+					reqLog.Warn("gateway.release_failed_forward_session_failed", zap.Int64("account_id", account.ID), zap.Error(releaseErr))
 				}
+			}
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
 			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
