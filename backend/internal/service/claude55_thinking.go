@@ -11,17 +11,27 @@ import (
 // budget_tokens, and on Sonnet 5.5 disabled becomes between_tools. Other modes
 // are left for validateClaude55Request to judge.
 func adaptThinkingToClaude55(body []byte, model string) []byte {
+	mode, clearBudget := claude55ThinkingAdaptation(body, model)
+	if mode != "" {
+		body, _ = sjson.SetBytes(body, "thinking.type", mode)
+	}
+	if clearBudget {
+		body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
+	}
+	return body
+}
+
+func claude55ThinkingAdaptation(body []byte, model string) (mode string, clearBudget bool) {
 	if !isClaude55SignedThinkingModel(model) {
-		return body
+		return "", false
 	}
 	switch gjson.GetBytes(body, "thinking.type").String() {
 	case "enabled":
-		body, _ = sjson.SetBytes(body, "thinking.type", "adaptive")
-		body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
+		return "adaptive", true
 	case "disabled":
 		if claude.IsSonnet55(model) {
-			body, _ = sjson.SetBytes(body, "thinking.type", "between_tools")
+			return "between_tools", false
 		}
 	}
-	return body
+	return "", false
 }

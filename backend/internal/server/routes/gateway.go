@@ -688,7 +688,13 @@ func compositeTargetPlatformMiddleware(resolver *service.CompositeRouteResolver)
 			c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
 			if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
 				if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
-					body = service.RewriteCompositeRequestModel(body, modelPath, upstreamModel)
+					body, err = service.RewriteCompositeRequestModel(c.Request.Context(), body, modelPath, upstreamModel)
+					if err != nil {
+						if !middleware.RejectRequestBodyReadError(c, "middleware.composite_route", err) {
+							middleware.AbortWithRequestBodyReadFailure(c, "middleware.composite_route", err)
+						}
+						return
+					}
 				}
 			}
 		}

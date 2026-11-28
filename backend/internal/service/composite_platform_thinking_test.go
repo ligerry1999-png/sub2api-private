@@ -25,7 +25,9 @@ func forwardCompositeThinkingRequest(t *testing.T, publicModel, upstreamModel, c
 	body := []byte(clientBody)
 	ctx := context.Background()
 	if upstreamModel != publicModel {
-		body = RewriteCompositeRequestModel(body, "model", upstreamModel)
+		var err error
+		body, err = RewriteCompositeRequestModel(ctx, body, "model", upstreamModel)
+		require.NoError(t, err)
 		ctx = WithCompositeRouteDecision(ctx, CompositeRouteDecision{
 			Matched: true, Source: CompositeRouteSourceExplicit,
 			PublicModel: publicModel, TargetPlatform: PlatformAnthropic, UpstreamModel: upstreamModel,

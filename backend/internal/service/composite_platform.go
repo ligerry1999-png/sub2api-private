@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -54,13 +56,25 @@ func WithCompositeRouteDecision(ctx context.Context, decision CompositeRouteDeci
 // RewriteCompositeRequestModel puts a composite route's upstream model into the
 // request body at modelPath. The client chose its thinking mode for the model
 // it asked for, so a mode the upstream model rejects becomes the nearest mode
-// it accepts. The body is returned unchanged when it cannot be rewritten.
-func RewriteCompositeRequestModel(body []byte, modelPath, upstreamModel string) []byte {
-	rewritten, err := sjson.SetBytes(body, modelPath, upstreamModel)
-	if err != nil {
-		return body
+// it accepts. The rewritten body stays charged to ingress until the handler
+// returns, since downstream reads borrow it from the request.
+func RewriteCompositeRequestModel(ctx context.Context, body []byte, modelPath, upstreamModel string) ([]byte, error) {
+	view := openAIRequestView{body: body}
+	view.MarkPatchSet(modelPath, upstreamModel)
+	if mode, clearBudget := claude55ThinkingAdaptation(body, upstreamModel); mode != "" {
+		view.MarkPatchSet("thinking.type", mode)
+		if clearBudget && gjson.GetBytes(body, "thinking.budget_tokens").Exists() {
+			view.MarkPatchDelete("thinking.budget_tokens")
+		}
 	}
-	return adaptThinkingToClaude55(rewritten, upstreamModel)
+	rewritten, err := view.ApplyPatches(ctx)
+	if errors.Is(err, httputil.ErrRequestBodyMemoryBudget) {
+		return nil, err
+	}
+	if err != nil {
+		return body, nil
+	}
+	return rewritten, nil
 }
 
 func ResolvedUpstreamModelFromContext(ctx context.Context) (string, bool) {

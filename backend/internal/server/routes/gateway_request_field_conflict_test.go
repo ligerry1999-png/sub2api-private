@@ -331,3 +331,61 @@ func TestCompositeResponsesBodyLimitMeasuresAdmittedClientBody(t *testing.T) {
 		})
 	}
 }
+
+func TestCompositeResponsesRewriteChargesRetainedBodyMemory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const path = "/v1/responses"
+	const input = `{"model":"alias","input":"hello"}`
+	const output = `{"model":"longer-upstream-model","input":"hello"}`
+	resolver := service.NewCompositeRouteResolver(responsesAliasRouteRepo{route: service.CompositeModelRoute{
+		PublicModel:    "alias",
+		MatchType:      service.CompositeRouteMatchExact,
+		TargetPlatform: service.PlatformOpenAI,
+		UpstreamModel:  "longer-upstream-model",
+		Endpoint:       service.CompositeRouteEndpointResponses,
+		Enabled:        true,
+	}})
+
+	for _, tc := range []struct {
+		name     string
+		capacity int64
+		status   int
+	}{
+		{"fits", int64(len(input) + 1 + len(output)), http.StatusOK},
+		{"busy", int64(len(input) + len(output)), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget := httputil.NewBodyMemoryBudget(tc.capacity)
+			router := gin.New()
+			router.POST(path,
+				servermiddleware.RequestBodyLimit(int64(len(input)), budget),
+				func(c *gin.Context) {
+					c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+						Group: &service.Group{ID: 1, Platform: service.PlatformComposite},
+					})
+				},
+				servermiddleware.RejectConflictingRequestFields(int64(len(input))),
+				compositeTargetPlatformMiddleware(resolver),
+				func(c *gin.Context) {
+					rewritten, err := httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, int64(len(input)))
+					require.NoError(t, err)
+					require.Equal(t, output, string(rewritten))
+					probe, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+					defer release()
+					require.ErrorIs(t, httputil.ReserveRequestBodyMemory(probe, 1), httputil.ErrRequestBodyMemoryBudget)
+					c.Status(http.StatusOK)
+				})
+
+			for range 2 {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(input))
+				req.Header.Set("Content-Type", "application/json")
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, req)
+				require.Equal(t, tc.status, res.Code, res.Body.String())
+				if tc.status == http.StatusServiceUnavailable {
+					require.Equal(t, "1", res.Header().Get("Retry-After"))
+				}
+			}
+		})
+	}
+}
