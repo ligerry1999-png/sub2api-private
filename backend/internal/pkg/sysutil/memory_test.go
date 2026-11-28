@@ -51,6 +51,15 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		self := filepath.Join(t.TempDir(), "cgroup")
 		writeFile(t, self, "0::/\n")
 		writeFile(t, filepath.Join(root, "memory.max"), "max\n")
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self))
+	})
+
+	t.Run("v2 zero child limit", func(t *testing.T) {
+		root := t.TempDir()
+		self := filepath.Join(t.TempDir(), "cgroup")
+		writeFile(t, self, "0::/child\n")
+		writeFile(t, filepath.Join(root, "memory.max"), "1073741824\n")
+		writeFile(t, filepath.Join(root, "child", "memory.max"), "0\n")
 		require.Zero(t, cgroupMemoryLimit(root, self))
 	})
 
@@ -61,7 +70,7 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(2<<30), cgroupMemoryLimit(root, self))
 
 		writeFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "9223372036854771712\n")
-		require.Zero(t, cgroupMemoryLimit(root, self))
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self))
 	})
 
 	t.Run("v1 tightest limit along the memory controller path", func(t *testing.T) {
@@ -91,6 +100,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant "+memoryMount+" rw - cgroup cgroup rw,memory,cpuset\n")
 		writeFile(t, filepath.Join(memoryMount, "relay", "memory.limit_in_bytes"), "2147483648\n")
 		require.Equal(t, uint64(2<<30), cgroupMemoryLimit(root, self))
+	})
+
+	t.Run("v1 inherits a tighter limit outside the mounted subtree", func(t *testing.T) {
+		root := t.TempDir()
+		proc := t.TempDir()
+		self := filepath.Join(proc, "cgroup")
+		writeFile(t, self, "5:memory:/tenant/relay\n")
+		writeFile(t, filepath.Join(proc, "mountinfo"), "42 31 0:29 /tenant/relay "+root+" rw - cgroup cgroup rw,memory\n")
+		writeFile(t, filepath.Join(root, "memory.limit_in_bytes"), "9223372036854771712\n")
+		writeFile(t, filepath.Join(root, "memory.stat"), "rss 4096\nhierarchical_memory_limit 268435456\n")
+		require.Equal(t, uint64(256<<20), cgroupMemoryLimit(root, self))
 	})
 
 	t.Run("v2 custom unified mount", func(t *testing.T) {
@@ -124,14 +144,14 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.NoError(t, os.Symlink(filepath.Join(parent, "outside"), filepath.Join(root, "link")))
 
 		writeFile(t, self, "0::/../outside\n")
-		require.Zero(t, cgroupMemoryLimit(root, self))
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self))
 
 		writeFile(t, self, "0::/link\n")
-		require.Zero(t, cgroupMemoryLimit(root, self))
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self))
 	})
 
 	t.Run("unavailable", func(t *testing.T) {
-		require.Zero(t, cgroupMemoryLimit(t.TempDir(), filepath.Join(t.TempDir(), "missing")))
+		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(t.TempDir(), filepath.Join(t.TempDir(), "missing")))
 	})
 }
 

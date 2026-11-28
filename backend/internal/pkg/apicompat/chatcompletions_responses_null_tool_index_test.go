@@ -129,6 +129,39 @@ func TestStream_LateToolIDDoesNotReserveAnUnannouncedOutputIndex(t *testing.T) {
 	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
 }
 
+func TestStream_UnindexedContinuationSurvivesIndexedToolCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 2)
+	require.Equal(t, "call_a", calls[0].CallID)
+	require.JSONEq(t, `{"key":1}`, calls[0].Arguments)
+	require.Equal(t, "call_b", calls[1].CallID)
+	require.JSONEq(t, `{}`, calls[1].Arguments)
+}
+
+func TestStream_NewUnindexedCallDoesNotOverwriteIndexedCallAwaitingID(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_b","function":{"name":"write","arguments":"{\"key\":2}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	calls := doneFunctionCalls(events)
+	require.Len(t, calls, 2)
+	require.Equal(t, "read", calls[0].Name)
+	require.JSONEq(t, `{}`, calls[0].Arguments)
+	require.Equal(t, "call_b", calls[1].CallID)
+	require.JSONEq(t, `{"key":2}`, calls[1].Arguments)
+}
+
 func TestStream_IndexedContinuationFindsPreviouslyUnindexedToolCall(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{

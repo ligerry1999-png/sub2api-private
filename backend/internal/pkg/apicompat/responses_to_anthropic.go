@@ -745,13 +745,17 @@ func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *Re
 	}
 	toolUseID := "srvtoolu_" + id
 	results := webSearchCallResults(item)
+	sourcesKnown := string(results) != "[]"
 	query := ""
 	if item.Action != nil {
 		query = item.Action.Query
+		if !sourcesKnown && len(item.Action.Sources) > 0 {
+			var reported []json.RawMessage
+			sourcesKnown = json.Unmarshal(item.Action.Sources, &reported) == nil && reported != nil
+		}
 	}
-	hasSources := string(results) != "[]"
 	if state.webSearchEmitted[toolUseID] {
-		if result := state.webSearchAwaitingSources[toolUseID]; result != nil && hasSources {
+		if result := state.webSearchAwaitingSources[toolUseID]; result != nil && sourcesKnown {
 			result.Content = results
 			delete(state.webSearchAwaitingSources, toolUseID)
 		}
@@ -765,7 +769,7 @@ func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *Re
 	inputJSON, _ := json.Marshal(map[string]string{"query": query})
 	use := &AnthropicContentBlock{Type: "server_tool_use", ID: toolUseID, Name: "web_search", Input: inputJSON}
 	result := &AnthropicContentBlock{Type: "web_search_tool_result", ToolUseID: toolUseID, Content: results}
-	if waitForSources && !hasSources {
+	if waitForSources && !sourcesKnown {
 		if state.webSearchAwaitingSources == nil {
 			state.webSearchAwaitingSources = make(map[string]*AnthropicContentBlock)
 		}

@@ -1641,6 +1641,8 @@ type ChatCompletionsToResponsesStreamState struct {
 	toolCallHasUpstreamID map[int]bool
 	toolCallSlotsByIndex  map[int]int
 	lastToolCallSlot      int
+	lastUnindexedToolCall int
+	hasUnindexedToolCall  bool
 
 	// CustomTools 是客户端请求中 custom/freeform 工具的名字集合（见
 	// CustomToolNames）。命中的调用按 custom_tool_call 生命周期下发，codex 才能
@@ -1734,8 +1736,8 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 // Standard upstreams send an index, which is mapped to a separate slot. Google AI Studio's
 // OpenAI-compatible endpoint omits it and streams each parallel call whole,
 // with its own id, in its own chunk; defaulting to 0 merged those calls into
-// one invalid JSON argument string. Unindexed deltas use a known ID, continue
-// the last call if its ID is pending or omitted, or open an unused slot.
+// one invalid JSON argument string. Unindexed deltas use a known ID or continue
+// the most recent unindexed call, even across explicitly indexed calls.
 func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall ChatToolCall) int {
 	if toolCall.Index != nil {
 		if slot, exists := state.toolCallSlotsByIndex[*toolCall.Index]; exists {
@@ -1760,9 +1762,19 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 			}
 		}
 	}
-	last := state.lastToolCallSlot
-	if toolCall.Index == nil && state.ToolCalls[last] != nil && (toolCall.ID == "" || !state.toolCallHasUpstreamID[last]) {
-		return last
+	if toolCall.Index == nil {
+		last := state.lastToolCallSlot
+		if state.hasUnindexedToolCall {
+			last = state.lastUnindexedToolCall
+		}
+		if previous := state.ToolCalls[last]; previous != nil {
+			continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
+			sameName := previous.Function.Name == toolCall.Function.Name
+			if toolCall.ID == "" && (continueName || sameName) ||
+				!state.toolCallHasUpstreamID[last] && (continueName || previous.Index == nil && sameName) {
+				return last
+			}
+		}
 	}
 	slot := len(state.ToolCalls)
 	if toolCall.Index != nil {
@@ -1835,6 +1847,10 @@ func ChatCompletionsChunkToResponsesEvents(
 		for _, toolCall := range choice.Delta.ToolCalls {
 			idx := chatToolCallSlot(state, toolCall)
 			state.lastToolCallSlot = idx
+			if toolCall.Index == nil {
+				state.lastUnindexedToolCall = idx
+				state.hasUnindexedToolCall = true
+			}
 			stored, ok := state.ToolCalls[idx]
 			if !ok {
 				// A tool call closes any open reasoning item first.

@@ -159,23 +159,11 @@ func openAICompatEventItem(payload []byte) (apicompat.ResponsesOutput, bool) {
 	return item, item.Type != ""
 }
 
-// slot finds the slot an event belongs to. id is the id of the item the event
-// is about (the item of an added or done event, the item_id of a delta) and
-// callID the call_id of a tool call item. A done event whose item has an id
-// belongs to the slot that already holds a done item with that id, so a repeated
-// item replaces its earlier copy. Otherwise an event whose id a slot already
-// has, because the deltas or the added event of that item opened it, belongs to
-// that slot, also when the event has no output_index. Otherwise an event with an
-// output_index belongs to the newest slot of that index that can hold its kind
-// of item and has no other id (an added event: the newest one without an added or
-// done item; a done event with an id: the newest one without a done item; a done
-// event without an id replaces the done item of that slot), so items that merely
-// share an output_index stay apart. An event without an output_index belongs to
-// the newest slot of its kind that is not done, else to the newest unindexed
-// one; a done event with a call_id belongs to the slot of that call, else to the
-// oldest unindexed slot of its kind without a done item, and an added event
-// always starts a new slot, so unindexed items keep arrival order. With create
-// unset, a missing slot returns nil.
+// slot matches completion by tool call ID first, then by compatible item ID.
+// Some providers rename the item ID while keeping the same tool call ID.
+// An output index can be reused by distinct items, so index fallback also checks
+// identity and lifecycle. Without an index, an unmatched completion takes the
+// oldest compatible unfinished item. Ordinary deltas prefer the newest item.
 func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, done, create bool) *openAICompatOutputSlot {
 	index := gjson.GetBytes(payload, "output_index")
 	added := strings.TrimSpace(gjson.GetBytes(payload, "type").String()) == "response.output_item.added"
@@ -185,8 +173,21 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 		}
 		return openAICompatIsToolCallType(kind) && openAICompatIsToolCallType(slot.itemType)
 	}
+	slotCallID := func(slot *openAICompatOutputSlot) string {
+		if slot.done != nil && slot.done.CallID != "" {
+			return slot.done.CallID
+		}
+		if slot.added != nil {
+			return slot.added.CallID
+		}
+		return ""
+	}
+	compatibleCall := func(slot *openAICompatOutputSlot) bool {
+		current := slotCallID(slot)
+		return callID == "" || current == "" || current == callID
+	}
 	fits := func(slot *openAICompatOutputSlot) bool {
-		return matches(slot) && (slot.id == "" || id == "" || slot.id == id)
+		return matches(slot) && compatibleCall(slot) && (slot.id == "" || id == "" || slot.id == id)
 	}
 	newest := func(accept func(*openAICompatOutputSlot) bool) *openAICompatOutputSlot {
 		for i := len(o.slots) - 1; i >= 0; i-- {
@@ -197,12 +198,17 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 		return nil
 	}
 	var found *openAICompatOutputSlot
-	if done && id != "" {
-		found = newest(func(slot *openAICompatOutputSlot) bool { return slot.done != nil && slot.done.ID == id })
+	if done && callID != "" {
+		found = newest(func(slot *openAICompatOutputSlot) bool { return matches(slot) && slotCallID(slot) == callID })
+	}
+	if found == nil && done && id != "" {
+		found = newest(func(slot *openAICompatOutputSlot) bool {
+			return slot.done != nil && slot.done.ID == id && matches(slot) && compatibleCall(slot)
+		})
 	}
 	if found == nil && id != "" {
 		found = newest(func(slot *openAICompatOutputSlot) bool {
-			return slot.id == id && matches(slot) && slot.done == nil && (!added || slot.added == nil)
+			return slot.id == id && fits(slot) && slot.done == nil && (!added || slot.added == nil)
 		})
 	}
 	if found == nil {
@@ -223,14 +229,10 @@ func (o *openAICompatOutputSlots) slot(payload []byte, kind, id, callID string, 
 			}
 		case added:
 		case done:
-			if callID != "" {
-				found = newest(func(slot *openAICompatOutputSlot) bool {
-					return slot.done == nil && slot.added != nil && slot.added.CallID == callID && matches(slot)
-				})
-			}
 			for _, slot := range o.slots {
-				if found == nil && !slot.indexed && slot.done == nil && fits(slot) {
+				if !slot.indexed && slot.done == nil && fits(slot) {
 					found = slot
+					break
 				}
 			}
 		default:

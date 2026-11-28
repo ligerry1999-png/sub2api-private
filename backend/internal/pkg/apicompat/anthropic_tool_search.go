@@ -120,7 +120,7 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 			loaded := make([]any, 0, len(reveal.toolNames))
 			for _, name := range reveal.toolNames {
 				t, ok := schemas[name]
-				if !ok {
+				if !ok || !t.DeferLoading {
 					continue
 				}
 				loaded = append(loaded, map[string]any{

@@ -326,13 +326,18 @@ func TestNormalizeCodexPageContextMixedBootstrap(t *testing.T) {
 }
 
 func TestNormalizeCodexPageContextMultipart(t *testing.T) {
-	first := "Companion Page snapshot part 1 of 2:\n" + `{"page_id":"page1","document_view":"hello`
-	second := "Companion Page snapshot part 2 of 2:\n" + ` world"}`
-	body := pageContextRequest(t, pageContextItem("codex_apps_selected_page_part_1_of_2", first), pageContextItem("codex_apps_selected_page_part_2_of_2", second))
+	first := "Companion Page snapshot part 1 of 3:\n" + `{"page_id":"page1","document_view":"hello`
+	second := "Companion Page snapshot part 2 of 3:\n   "
+	third := "Companion Page snapshot part 3 of 3:\n" + `world"}`
+	body := pageContextRequest(t,
+		pageContextItem("codex_apps_selected_page_part_1_of_3", first),
+		pageContextItem("codex_apps_selected_page_part_2_of_3", second),
+		pageContextItem("codex_apps_selected_page_part_3_of_3", third))
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
 	require.Contains(t, gjson.GetBytes(got, "input.0.content.0.text").String(), first)
 	require.Contains(t, gjson.GetBytes(got, "input.1.content.0.text").String(), second)
+	require.Contains(t, gjson.GetBytes(got, "input.2.content.0.text").String(), third)
 }
 
 func TestNormalizeCodexPageContextRejectsUnrelatedOrMalformedItems(t *testing.T) {

@@ -270,16 +270,17 @@ func TestDashboardAggregationRepositorySyncGroupUsageRollupsRebuildsWhenTimezone
 	db, mock := newSQLMock(t)
 	repo := newDashboardAggregationRepositoryWithSQL(db)
 	todayStart := time.Date(2026, 3, 9, 4, 0, 0, 0, time.UTC)
-	retainedFrom := time.Date(2026, 3, 1, 5, 0, 0, 0, time.UTC)
+	earliestRetained := time.Date(2026, 3, 1, 8, 30, 0, 0, time.UTC)
+	localDayStart := time.Date(2026, 3, 1, 5, 0, 0, 0, time.UTC)
 
 	expectGroupRollupPrecheck(mock, "2026-03-09", "Asia/Shanghai", true)
 	expectGroupRollupLock(mock, true)
 	expectGroupRollupRound(mock,
 		groupRollupBeginRows("2026-03-09", groupRollupEpoch, "Asia/Shanghai", groupRollupEpoch, nil),
-		sqlmock.NewRows([]string{"min"}).AddRow(retainedFrom), groupRollupEpoch,
-		[]any{"2026-03-01", retainedFrom, "America/New_York", "2026-03-09"},
+		sqlmock.NewRows([]string{"min"}).AddRow(earliestRetained), groupRollupEpoch,
+		[]any{"2026-03-01", earliestRetained, "America/New_York", "2026-03-09"},
 		[]any{"2026-03-01", "2026-03-01"},
-		[]any{retainedFrom, todayStart, "America/New_York"},
+		[]any{localDayStart, todayStart, "America/New_York"},
 		publishRows("2026-03-01", "2026-03-09", nil),
 		"2026-03-09",
 	)

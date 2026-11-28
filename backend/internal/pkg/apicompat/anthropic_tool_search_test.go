@@ -46,7 +46,7 @@ const toolSearchAfterReveal = `{"model":"gpt-6-astra","max_tokens":64,
  "messages":[
   {"role":"user","content":"fetch the page"},
   {"role":"assistant","content":[{"type":"tool_use","id":"toolu_search","name":"ToolSearch","input":{"query":"select:WebFetch","max_results":5}}]},
-  {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_search","content":[{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"Unknown"}]}]}]}`
+  {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_search","content":[{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"WebFetch"},{"type":"tool_reference","tool_name":"Unknown"},{"type":"tool_reference","tool_name":"Bash"}]}]}]}`
 
 func TestApplyNativeToolSearch_TopLevelToolsStableAcrossReveal(t *testing.T) {
 	before := nativeToolSearchJSON(t, toolSearchTestRequest(t, toolSearchBeforeReveal))
@@ -88,7 +88,7 @@ func TestApplyNativeToolSearch_HistoryMapsToNativeItems(t *testing.T) {
 	require.Equal(t, "client", output.Get("execution").String())
 	require.Equal(t, "completed", output.Get("status").String())
 	revealed := output.Get("tools").Array()
-	require.Len(t, revealed, 1, "duplicate and unknown references are dropped")
+	require.Len(t, revealed, 1, "duplicate, unknown, and already declared references are dropped")
 	require.Equal(t, "function", revealed[0].Get("type").String())
 	require.Equal(t, "WebFetch", revealed[0].Get("name").String())
 	require.Equal(t, "fetch a url", revealed[0].Get("description").String())

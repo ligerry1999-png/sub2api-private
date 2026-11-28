@@ -131,6 +131,20 @@ func TestWebSearchOpenPageReturnsSinglePage(t *testing.T) {
 		got["srvtoolu_ws_1"])
 }
 
+func TestWebSearchExplicitEmptySourcesAreEmittedImmediately(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	var item ResponsesOutput
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"web_search_call","id":"ws_empty","status":"completed","action":{"type":"search","sources":[ ]}}`), &item))
+	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state)
+	for _, event := range events {
+		if event.ContentBlock != nil && event.ContentBlock.Type == "web_search_tool_result" {
+			require.JSONEq(t, "[]", string(event.ContentBlock.Content))
+			return
+		}
+	}
+	t.Fatal("explicit empty search results must not wait for the terminal event")
+}
+
 func TestWebSearchOpenPageRequiresCompletedURL(t *testing.T) {
 	for name, item := range map[string]string{
 		"empty url": `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"open_page","url":""}}`,

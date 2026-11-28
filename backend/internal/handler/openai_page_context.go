@@ -119,7 +119,7 @@ func validCodexPageContext(name, output string) bool {
 		return false
 	}
 	header, snapshot, ok := strings.Cut(output, "\n")
-	if !ok || strings.TrimSuffix(header, "\r") != fmt.Sprintf("Companion Page snapshot part %d of %d:", part, total) || strings.TrimSpace(snapshot) == "" {
+	if !ok || strings.TrimSuffix(header, "\r") != fmt.Sprintf("Companion Page snapshot part %d of %d:", part, total) || snapshot == "" {
 		return false
 	}
 	// A multi-part snapshot may split inside a JSON string; preserve each chunk verbatim.

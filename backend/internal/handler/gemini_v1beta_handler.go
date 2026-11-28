@@ -467,8 +467,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		sessionHash = extractGeminiCLISessionHash(c, body)
 	}
 	if sessionHash == "" && cachedContentBinding == nil {
-		// 其他客户端：按 API Key + 模型 + tools + systemInstruction + 第一条 user contents 的 parts 生成内容哈希
-		sessionHash = service.GenerateGeminiContentSessionHash(apiKey.ID, reqModel, body)
+		// Scope the content anchor to the client even when multiple clients share the API key.
+		if contentHash := service.GenerateGeminiContentSessionHash(apiKey.ID, reqModel, body); contentHash != "" {
+			sessionHash = service.GenerateGeminiPrefixHash(
+				authSubject.UserID, apiKey.ID, ip.GetClientIP(c), c.GetHeader("User-Agent"), "content", contentHash,
+			)
+		}
 	}
 	sessionKey := sessionHash
 	if sessionHash != "" {

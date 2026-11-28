@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/shopspring/decimal"
 )
 
 // EasyPay constants.
@@ -366,7 +367,7 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 	}
 	var resp struct {
 		easyPayQueryData
-		Code any              `json:"code"`
+		Code json.RawMessage  `json:"code"`
 		Msg  string           `json:"msg"`
 		Data easyPayQueryData `json:"data"`
 	}
@@ -375,7 +376,7 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 	}
 	// An explicit failure code wins over any paid-looking status field that
 	// may accompany it.
-	if resp.Code != nil && !easyPayResponseCodeIsSuccess(resp.Code, easypayCodeSuccess) {
+	if len(resp.Code) > 0 && string(resp.Code) != "null" && !easyPayResponseCodeIsSuccess(resp.Code, easypayCodeSuccess) {
 		msg := strings.TrimSpace(resp.Msg)
 		if msg == "" {
 			msg = summarizeEasyPayResponse(body)
@@ -601,8 +602,8 @@ func parseEasyPayRefundResponse(status int, body []byte, successCode int) error 
 	}
 
 	var resp struct {
-		Code any    `json:"code"`
-		Msg  string `json:"msg"`
+		Code json.RawMessage `json:"code"`
+		Msg  string          `json:"msg"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return fmt.Errorf("easypay refund non-JSON response (HTTP %d): %s", status, summary)
@@ -617,16 +618,30 @@ func parseEasyPayRefundResponse(status int, body []byte, successCode int) error 
 	return nil
 }
 
-func easyPayResponseCodeIsSuccess(code any, successCode int) bool {
-	switch v := code.(type) {
-	case float64:
-		return v == float64(successCode)
-	case string:
-		n, err := strconv.Atoi(strings.TrimSpace(v))
-		return err == nil && n == successCode
-	default:
+func easyPayResponseCodeIsSuccess(code json.RawMessage, successCode int) bool {
+	if len(code) == 0 || len(code) > 64 {
 		return false
 	}
+	if code[0] == '"' {
+		var value string
+		if err := json.Unmarshal(code, &value); err != nil {
+			return false
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		return err == nil && n == successCode
+	}
+	value, err := decimal.NewFromString(string(code))
+	if err != nil {
+		return false
+	}
+	if successCode == 0 {
+		return value.IsZero()
+	}
+	// Limit the exact decimal rescale to exponents capable of matching the integer code.
+	if exponent := value.Exponent(); exponent > 19 || exponent < -int32(len(code)) {
+		return false
+	}
+	return value.Equal(decimal.NewFromInt(int64(successCode)))
 }
 
 func summarizeEasyPayResponse(body []byte) string {
