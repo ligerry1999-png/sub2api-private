@@ -398,6 +398,29 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('keeps passive batch caching when an active query replaces the only forced account', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    const passiveAccount = { ...listRow, id: 43, name: 'other account' }
+    listAccounts.mockResolvedValue({ items: [listRow, passiveAccount], total: 2, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView(true, true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    getBatchUsage.mockClear()
+
+    const [manual, passive] = wrapper.findAllComponents({ name: 'AccountUsageCell' })
+    manual.props('requestBatchedUsage')(manual.props('account'), { force: true })
+    passive.props('requestBatchedUsage')(passive.props('account'))
+    manual.vm.$emit('usage-loaded', { five_hour: { utilization: 43 } })
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(getBatchUsage).toHaveBeenCalledTimes(1)
+    expect(getBatchUsage).toHaveBeenCalledWith([43], false)
+    wrapper.unmount()
+  })
+
   it('keeps lite=1 on the initial list request', async () => {
     const wrapper = mountView()
     await flushPromises()

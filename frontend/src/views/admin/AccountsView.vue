@@ -797,9 +797,8 @@ const usageBatchLoadingByAccountId = ref<Record<string, boolean>>({})
 const usageBatchRequestTokenByAccountId = ref<Record<string, number>>({})
 const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
 const USAGE_BATCH_CACHE_TTL = 5 * 60 * 1000
-const pendingUsageBatchIds = new Set<number>()
+const pendingUsageBatch = new Map<number, boolean>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
-let queuedUsageBatchForce = false
 let usageBatchRequestToken = 0
 
 const buildDefaultTodayStats = (): WindowStats => ({
@@ -849,8 +848,7 @@ const advanceUsageBatchToken = (accountID: number) => {
 
 const supersedeUsageBatch = (accountID: number) => {
   advanceUsageBatchToken(accountID)
-  pendingUsageBatchIds.delete(accountID)
-  if (!pendingUsageBatchIds.size) queuedUsageBatchForce = false
+  pendingUsageBatch.delete(accountID)
 }
 
 const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => {
@@ -866,11 +864,10 @@ const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => 
 
 const flushQueuedUsageBatch = async () => {
   usageBatchFlushTimer = null
-  const accountIDs = Array.from(pendingUsageBatchIds)
-  const force = queuedUsageBatchForce
+  const accountIDs = Array.from(pendingUsageBatch.keys())
+  const force = accountIDs.some(accountID => pendingUsageBatch.get(accountID))
   const refreshKeys = new Map(accounts.value.map(account => [account.id, buildAccountUsageRefreshKey(account)]))
-  pendingUsageBatchIds.clear()
-  queuedUsageBatchForce = false
+  pendingUsageBatch.clear()
 
   if (accountIDs.length === 0) return
 
@@ -951,8 +948,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   }
   advanceUsageBatchToken(cacheKey)
   setUsageBatchLoading(cacheKey, true)
-  pendingUsageBatchIds.add(cacheKey)
-  queuedUsageBatchForce = queuedUsageBatchForce || force
+  pendingUsageBatch.set(cacheKey, force || pendingUsageBatch.get(cacheKey) === true)
 
   if (usageBatchFlushTimer !== null) return
   usageBatchFlushTimer = setTimeout(() => {
@@ -2735,7 +2731,7 @@ onUnmounted(() => {
     clearTimeout(usageBatchFlushTimer)
     usageBatchFlushTimer = null
   }
-  pendingUsageBatchIds.clear()
+  pendingUsageBatch.clear()
   window.removeEventListener('scroll', handleScroll, true)
   window.removeEventListener('resize', handleViewportResize)
   document.removeEventListener('click', handleClickOutside)
