@@ -1769,14 +1769,13 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		}
 	}
 	incomingArguments := toolCall.Function.Arguments
-	if toolCall.Index != nil && state.hasUnindexedToolCall {
-		// An upstream can add the index only on a later fragment. A sparse
-		// index may point at a different local slot, so try the last unindexed
-		// call as well if it has no conflicting identity.
-		for _, slot := range [...]int{*toolCall.Index, state.lastUnindexedToolCall} {
+	if toolCall.Index != nil && *toolCall.Index == 0 && state.hasUnindexedToolCall {
+		// Legacy omitted indexes imply zero. Nonzero indexes may identify a
+		// parallel call and require an exact ID match before sharing its slot.
+		for _, slot := range [...]int{0, state.lastUnindexedToolCall} {
 			prior := state.ToolCalls[slot]
 			if prior == nil || prior.Index != nil ||
-				(toolCall.ID != "" && (*toolCall.Index != 0 || state.toolCallHasUpstreamID[slot])) {
+				(toolCall.ID != "" && state.toolCallHasUpstreamID[slot]) {
 				continue
 			}
 			if name := toolCall.Function.Name; name != "" && prior.Function.Name != "" && name != prior.Function.Name {

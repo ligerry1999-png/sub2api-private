@@ -4,6 +4,7 @@ package apicompat
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,32 @@ func TestApplyNativeToolSearch_HistoryMapsToNativeItems(t *testing.T) {
 	require.False(t, revealed[0].Get("strict").Bool())
 	require.True(t, revealed[0].Get("strict").Exists())
 	require.Equal(t, "url", revealed[0].Get("parameters.required.0").String())
+}
+
+func TestNativeToolSearchPreservesUpstreamCallIDThroughReplay(t *testing.T) {
+	const callID = "fc_call_search"
+	item := ResponsesOutput{
+		Type: "tool_search_call", ID: "toolsearch_1", CallID: callID, Execution: "client",
+		Status: "completed", Arguments: `{"query":"select:WebFetch","max_results":5}`,
+	}
+	buffered := ResponsesToAnthropic(&ResponsesResponse{Status: "completed", Output: []ResponsesOutput{item}}, "test")
+	require.Len(t, buffered.Content, 1)
+	require.Equal(t, callID, buffered.Content[0].ID)
+
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &item}, state)
+	require.NotEmpty(t, events)
+	require.NotNil(t, events[0].ContentBlock)
+	require.Equal(t, callID, events[0].ContentBlock.ID)
+
+	req := toolSearchTestRequest(t, strings.ReplaceAll(toolSearchAfterReveal, "toolu_search", buffered.Content[0].ID))
+	content, err := json.Marshal(buffered.Content)
+	require.NoError(t, err)
+	req.Messages[1].Content = content
+	body := nativeToolSearchJSON(t, req)
+	require.Equal(t, callID, gjson.GetBytes(body, "input.1.call_id").String())
+	require.Equal(t, callID, gjson.GetBytes(body, "input.2.call_id").String())
 }
 
 func TestApplyNativeToolSearch_NoToolSearchDeclaredKeepsFunctionTools(t *testing.T) {

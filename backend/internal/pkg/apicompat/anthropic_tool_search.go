@@ -266,7 +266,7 @@ func toolSearchReveals(msgs []AnthropicMessage, deferred map[string]bool) (map[s
 func toolSearchCallToolUse(item ResponsesOutput) AnthropicContentBlock {
 	return AnthropicContentBlock{
 		Type:  "tool_use",
-		ID:    fromResponsesCallID(nonEmpty(item.CallID, item.ID)),
+		ID:    nonEmpty(item.CallID, item.ID),
 		Name:  ToolSearchToolName,
 		Input: jsonObjectOrEmpty(item.Arguments),
 	}

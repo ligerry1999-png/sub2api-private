@@ -146,6 +146,23 @@ func TestStream_UnindexedContinuationSurvivesIndexedToolCall(t *testing.T) {
 	require.JSONEq(t, `{}`, calls[1].Arguments)
 }
 
+func TestStream_ParallelIndexWithoutIDDoesNotAdoptUnindexedCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"read","arguments":""}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"arguments":"{\"key\":2}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	output := requireChatStreamOutputOrder(t, append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, output, 2)
+	require.Equal(t, "call_a", output[0].CallID)
+	require.JSONEq(t, `{"key":1}`, output[0].Arguments)
+	require.Equal(t, "call_b", output[1].CallID)
+	require.JSONEq(t, `{"key":2}`, output[1].Arguments)
+}
+
 func TestStream_NewUnindexedCallDoesNotOverwriteIndexedCallAwaitingID(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{
