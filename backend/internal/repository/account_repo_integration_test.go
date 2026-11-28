@@ -1542,6 +1542,16 @@ func (s *AccountRepoSuite) TestUpdateExtra_ProtectsCurrentPassiveWeeklyUsage() {
 	s.Require().NoError(err)
 	s.Require().Nil(got.Extra["passive_usage_7d_utilization"])
 	s.Require().Equal(0.50, got.Extra["passive_usage_7d_oi_utilization"])
+
+	// A reset-only observation can omit the utilization key entirely.
+	nextReset := reset + 48*3600
+	s.Require().NoError(s.repo.UpdateExtra(s.ctx, account.ID, map[string]any{
+		"passive_usage_7d_oi_reset": nextReset,
+	}))
+	got, err = s.repo.GetByID(s.ctx, account.ID)
+	s.Require().NoError(err)
+	s.Require().Equal(float64(nextReset), got.Extra["passive_usage_7d_oi_reset"])
+	s.Require().Nil(got.Extra["passive_usage_7d_oi_utilization"])
 }
 
 func (s *AccountRepoSuite) TestUpdateExtra_EmptyUpdates() {

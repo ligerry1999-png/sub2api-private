@@ -167,11 +167,12 @@ var finishStickySessionAttemptScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0
 end
-` + stickyAttemptClock + pruneExpiredStickyAttempts + `
-if redis.call('HDEL', KEYS[2], ARGV[2]) == 0 then
+if redis.call('HEXISTS', KEYS[2], ARGV[2]) == 0 then
   return 0
 end
-if ARGV[3] == '1' then
+` + stickyAttemptClock + pruneExpiredStickyAttempts + `
+local activeAttempt = redis.call('HDEL', KEYS[2], ARGV[2])
+if activeAttempt ~= 0 and ARGV[3] == '1' then
   redis.call('HSET', KEYS[2], 'cleanup_requested', 1)
 end
 if redis.call('HLEN', KEYS[2]) == 1 and redis.call('HEXISTS', KEYS[2], 'cleanup_requested') == 1 then

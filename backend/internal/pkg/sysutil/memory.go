@@ -55,7 +55,7 @@ func memoryLimitFromSources(physical, goLimit uint64, cgroup cgroupMemoryBound) 
 // A visible ancestor still provides a hard upper bound in that case.
 func cgroupMemoryLimit(root, selfCgroupFile string) cgroupMemoryBound {
 	unified, memory := cgroupMemoryMounts(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), root)
-	unifiedPath, memoryPath := "/", "/"
+	var unifiedPath, memoryPath string
 	if raw, err := os.ReadFile(selfCgroupFile); err == nil {
 		// Each line is "hierarchy-ID:controller-list:cgroup-path".
 		for _, line := range strings.Split(string(raw), "\n") {
@@ -117,6 +117,10 @@ func cgroupMemoryMounts(mountInfoFile, defaultRoot string) (unified, memory []cg
 
 func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) cgroupMemoryBound {
 	limit := noCgroupMemoryLimit
+	membershipKnown := groupPath != ""
+	if !membershipKnown {
+		groupPath = "/"
+	}
 	resolved := false
 	partial := false
 	for _, mount := range mounts {
@@ -141,7 +145,7 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
 		}
 	}
-	return cgroupMemoryBound{limit: limit, unresolved: partial && !resolved}
+	return cgroupMemoryBound{limit: limit, unresolved: !resolved && (partial || membershipKnown)}
 }
 
 // cgroupPathMemoryLimit walks from the cgroup up to the mount root. Levels not

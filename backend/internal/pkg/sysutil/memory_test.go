@@ -161,14 +161,17 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		require.Equal(t, uint64(512<<20), memoryLimitFromSources(16<<30, 0, bound))
 	})
 
-	t.Run("unrelated mount does not cap memory", func(t *testing.T) {
+	t.Run("unrelated mount leaves the process cgroup unresolved", func(t *testing.T) {
 		root := t.TempDir()
 		proc := t.TempDir()
 		self := filepath.Join(proc, "cgroup")
 		writeFile(t, self, "0::/tenant/relay\n")
 		writeFile(t, filepath.Join(proc, "mountinfo"), "41 31 0:29 /other "+root+" rw - cgroup2 cgroup rw\n")
 		writeFile(t, filepath.Join(root, "memory.max"), "67108864\n")
-		require.Equal(t, noCgroupMemoryLimit, cgroupMemoryLimit(root, self).limit)
+		bound := cgroupMemoryLimit(root, self)
+		require.Equal(t, cgroupMemoryBound{limit: noCgroupMemoryLimit, unresolved: true}, bound)
+		require.Zero(t, memoryLimitFromSources(16<<30, 0, bound))
+		require.Equal(t, uint64(512<<20), memoryLimitFromSources(16<<30, 512<<20, bound))
 	})
 
 	t.Run("namespace can inherit an ancestor mount", func(t *testing.T) {

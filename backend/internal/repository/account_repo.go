@@ -3020,8 +3020,13 @@ func preserveMeasuredPassiveWeeklyUsage(extraExpression string, updates map[stri
 				preserved += ", 'passive_usage_sampled_at', extra -> 'passive_usage_sampled_at'"
 			}
 		}
+		replacement := "'{}'::jsonb"
+		if !hasUtilization {
+			// A new reset without a reading invalidates the previous window's sample.
+			replacement = "jsonb_build_object('" + utilizationKey + "', NULL::jsonb)"
+		}
 		extraExpression += " || CASE WHEN " + condition + " THEN jsonb_build_object(" +
-			preserved + ") ELSE '{}'::jsonb END"
+			preserved + ") ELSE " + replacement + " END"
 	}
 	return extraExpression
 }

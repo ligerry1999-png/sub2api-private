@@ -259,6 +259,38 @@ func TestGatewayCacheExpiredCompatibilityAttemptDoesNotBlockCleanup(t *testing.T
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
 }
 
+func TestGatewayCacheLastExpiredAttemptCompletesPendingCleanup(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9401
+	const session = "compat-pending-cleanup"
+	const attemptTTL = time.Minute
+	now := time.Date(2026, time.November, 28, 12, 0, 0, 0, time.UTC)
+	mr.SetTime(now)
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, time.Hour))
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
+	require.NoError(t, err)
+	require.NotEmpty(t, second)
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
+	require.NoError(t, err)
+	require.False(t, deleted)
+
+	mr.FastForward(attemptTTL + time.Second)
+	mr.SetTime(now.Add(attemptTTL + time.Second))
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, time.Hour))
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, false)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = cache.GetSessionAccountID(ctx, groupID, session)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 	const (
 		groupID    = int64(7)
