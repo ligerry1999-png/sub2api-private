@@ -1409,7 +1409,7 @@ func TestHandleGeminiStreamingResponse_EventSeparatorIsExactlyOneBlankLine(t *te
 	go func() {
 		defer func() { _ = pw.Close() }()
 		// 上游原样：每个 data 行后跟一个空分隔行（第二个事件用 CRLF，覆盖两种换行）
-		fmt.Fprintf(pw, "data: %s\n\n", first)
+		fmt.Fprintf(pw, "data: %s\n\ndata: \n\n", first)
 		fmt.Fprintf(pw, "data: %s\r\n\r\n", second)
 		fmt.Fprint(pw, "data: [DONE]\n\n")
 	}()
