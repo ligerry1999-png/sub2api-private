@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -24,6 +25,42 @@ func forceChatMessagesFallbackAccount() *Account {
 		openai_compat.ExtraKeyResponsesMode: string(openai_compat.ResponsesSupportModeForceChatCompletions),
 	}
 	return account
+}
+
+func TestForwardAsAnthropic_RawChatOnlyForcesUltraFastWhenEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name, model, want string
+		enabled           bool
+	}{
+		{name: "disabled", model: "gpt-6.2-sol"},
+		{name: "enabled eligible", model: "gpt-6.2-sol", want: OpenAIFastTierUltrafast, enabled: true},
+		{name: "enabled unsupported", model: "gpt-5.6-luna", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"model":"` + tc.model + `","max_tokens":16,"messages":[{"role":"user","content":"hello"}]}`
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"id":"chatcmpl_tier","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`,
+				)),
+			}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+			group := &Group{ID: 1, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true, ForceOpenAIUltrafast: tc.enabled}
+			ctx := context.WithValue(t.Context(), ctxkey.Group, group)
+			service := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			result, err := service.ForwardAsAnthropic(ctx, c, forceChatMessagesFallbackAccount(), []byte(body), "", "")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, gjson.GetBytes(upstream.lastBody, "service_tier").String())
+			if tc.want == "" {
+				require.Nil(t, result.ServiceTier)
+			} else {
+				require.NotNil(t, result.ServiceTier)
+				require.Equal(t, tc.want, *result.ServiceTier)
+			}
+		})
+	}
 }
 
 // errTailReader yields the given data, then returns err instead of io.EOF,

@@ -563,6 +563,7 @@ func TestUpdatePaymentConfig_PersistsBalanceRechargeMultiplierWithUpToSixDecimal
 	}{
 		{"six decimals", 0.140845, "0.140845"},
 		{"six decimals on a larger multiplier", 16384.000005, "16384.000005"},
+		{"six decimals near one billion", 1000000000.000001, "1000000000.000001"},
 		{"minimum", 0.000001, "0.000001"},
 		{"two decimals", 0.15, "0.15"},
 		{"float artifact", 0.1 + 0.2, "0.3"},
@@ -588,18 +589,18 @@ func TestUpdatePaymentConfig_PersistsBalanceRechargeMultiplierWithUpToSixDecimal
 }
 
 func TestUpdatePaymentConfig_RejectsBalanceRechargeMultiplierWithMoreThanSixDecimals(t *testing.T) {
-	repo := &paymentConfigSettingRepoStub{}
-	svc := &PaymentConfigService{settingRepo: repo}
-	multiplier := 0.1408454
-
-	err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
-		BalanceRechargeMultiplier: &multiplier,
-	})
-	if err == nil {
-		t.Fatal("expected UpdatePaymentConfig to reject more than 6 decimal places")
-	}
-	if _, ok := repo.updates[SettingBalanceRechargeMult]; ok {
-		t.Fatalf("multiplier was persisted despite validation error: %q", repo.updates[SettingBalanceRechargeMult])
+	for _, multiplier := range []float64{0.1408454, 1000000000.0000001} {
+		repo := &paymentConfigSettingRepoStub{}
+		svc := &PaymentConfigService{settingRepo: repo}
+		err := svc.UpdatePaymentConfig(context.Background(), UpdatePaymentConfigRequest{
+			BalanceRechargeMultiplier: &multiplier,
+		})
+		if err == nil {
+			t.Fatalf("expected UpdatePaymentConfig to reject excess precision in %.10f", multiplier)
+		}
+		if _, ok := repo.updates[SettingBalanceRechargeMult]; ok {
+			t.Fatalf("multiplier was persisted despite validation error: %q", repo.updates[SettingBalanceRechargeMult])
+		}
 	}
 }
 

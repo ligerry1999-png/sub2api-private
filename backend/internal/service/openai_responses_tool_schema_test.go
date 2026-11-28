@@ -458,6 +458,42 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsPreviouslyAllowedArgumen
 	}
 }
 
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_RetiresChangedConditional(t *testing.T) {
+	body := []byte(`{"tools":[{"type":"function","name":"t","parameters":{
+		"type":"object","then":{"required":["letter"]},"properties":{"word":{"type":"string"}},
+		"if":{"properties":{"word":{"pattern":"^\\p{L}+$"}}},"else":{"required":["other"]},
+		"required":["word"]
+	}}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+	require.Equal(t, `["word"]`, schema.Get("required").Raw)
+	for _, branch := range []string{"if", "then", "else"} {
+		require.JSONEq(t, "{}", schema.Get(branch).Raw)
+	}
+	requireJSONSchemaAdmits(t, schema.Raw, `{"word":"123","other":true}`)
+	requireJSONSchemaAdmits(t, schema.Raw, `{"word":"abc","letter":true}`)
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnsafeContainsUpperBound(t *testing.T) {
+	contains := `"contains":{"type":"string","pattern":"^(?<tag>[a-z]+)$"}`
+	for _, property := range []string{
+		`"maxContains":1,` + contains + `,"minContains":1`,
+		contains + `,"minContains":1,"maxContains":1`,
+	} {
+		body := []byte(`{"tools":[{"type":"function","name":"t","parameters":{"type":"object","properties":{"tags":{"type":"array",` +
+			property + `}}}}]}`)
+		sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+		require.NoError(t, err)
+		require.True(t, changed)
+		schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+		require.False(t, schema.Get("properties.tags.maxContains").Exists())
+		require.Equal(t, int64(1), schema.Get("properties.tags.minContains").Int())
+		requireJSONSchemaAdmits(t, schema.Raw, `{"tags":["abc","123"]}`)
+	}
+}
+
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnicodePropertyEscape(t *testing.T) {
 	body := []byte(`{"tools":[{"type":"function","name":"search","parameters":{"type":"object","properties":{"word":{"type":"string","pattern":"^\\p{L}+$"}}}}]}`)
 

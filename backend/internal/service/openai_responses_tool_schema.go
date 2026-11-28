@@ -445,6 +445,10 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 	toolEditStart := len(p.edits)
 	isTool := context == openAIResponsesToolSchemaTool || context == openAIResponsesToolSchemaFunction
 	var additionalPropertiesEdits []openAIResponsesToolSchemaEdit
+	var conditionalBranches []openAIResponsesToolSchemaEdit
+	var maxContainsRemovals []openAIResponsesToolSchemaEdit
+	conditionalSelectorChanged := false
+	containsSelectorChanged := false
 	for {
 		p.skipWhitespace()
 		memberStart := p.pos
@@ -506,8 +510,18 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 					deleteMember = true
 				}
 			}
+			if context == openAIResponsesToolSchema && key.isAny("if", "then", "else") {
+				conditionalBranches = append(conditionalBranches, openAIResponsesToolSchemaEdit{
+					start: valueStart, end: valueEnd, replacement: "{}",
+				})
+				if key.is("if") && len(p.edits) > childEditStart {
+					conditionalSelectorChanged = true
+				}
+			}
 			if context == openAIResponsesToolSchema && len(p.edits) > childEditStart {
 				switch {
+				case key.is("contains"):
+					containsSelectorChanged = true
 				case key.is("not"):
 					// Widening the child of not makes its parent stricter.
 					p.edits = p.edits[:childEditStart]
@@ -551,6 +565,15 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 
 		if p.pos >= len(p.body) {
 			return p.syntaxError("unterminated object")
+		}
+		if p.options.removeUnsupportedRegexPatterns && context == openAIResponsesToolSchema && key.is("maxContains") {
+			start, end := memberStart, p.pos
+			if p.body[p.pos] == ',' {
+				end++
+			} else if previousComma >= 0 {
+				start = previousComma
+			}
+			maxContainsRemovals = append(maxContainsRemovals, openAIResponsesToolSchemaEdit{start: start, end: end})
 		}
 		if deleteMember && context == openAIResponsesToolSchemaPatternPropertiesMap {
 			droppedPatternPropertyKeys++
@@ -616,6 +639,24 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			// upstream accepts; it does not invent constraints.
 			for _, edit := range additionalPropertiesEdits {
 				if err := p.addEdit(edit.start, edit.end, edit.replacement); err != nil {
+					return err
+				}
+			}
+		}
+		if conditionalSelectorChanged {
+			// Widening an if predicate can send an originally valid input to
+			// the other branch. Retire this conditional while keeping siblings.
+			for _, branch := range conditionalBranches {
+				if err := p.addEdit(branch.start, branch.end, branch.replacement); err != nil {
+					return err
+				}
+			}
+		}
+		if containsSelectorChanged {
+			// Relaxing contains only increases its matching item count. Keep
+			// any lower bound and omit an upper bound that could reject input.
+			for _, removal := range maxContainsRemovals {
+				if err := p.addEdit(removal.start, removal.end, ""); err != nil {
 					return err
 				}
 			}

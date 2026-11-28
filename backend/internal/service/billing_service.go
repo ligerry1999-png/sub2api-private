@@ -1626,14 +1626,14 @@ func geminiCarbonRateAfterPromo(rate, intro float64, overridden bool) float64 {
 	return rate
 }
 
-func geminiCarbonRatesAfterPromo(rate, priority, introRate, introPriority float64, overridden bool) (float64, float64) {
+func geminiCarbonRatesAfterPromo(rate, priority, introRate, introPriority float64, overridden, priorityOverridden bool) (float64, float64) {
 	if overridden {
 		return rate, priority
 	}
 	rate = geminiCarbonRateAfterPromo(rate, introRate, false)
 	if rate == introRate*2 {
 		// The catalog can update its standard price before its linked tier.
-		priority = geminiCarbonRateAfterPromo(priority, introPriority, false)
+		priority = geminiCarbonRateAfterPromo(priority, introPriority, priorityOverridden)
 	}
 	return rate, priority
 }
@@ -1653,11 +1653,11 @@ func (s *BillingService) geminiCarbonPricingAt(model string, pricing *ModelPrici
 	}
 	updated := *pricing
 	updated.InputPricePerToken, updated.InputPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.InputPricePerToken, pricing.InputPricePerTokenPriority,
-		intro.InputPricePerToken, intro.InputPricePerTokenPriority, pricing.priceOverrides.input)
+		intro.InputPricePerToken, intro.InputPricePerTokenPriority, pricing.priceOverrides.input, pricing.priceOverrides.inputPriority)
 	updated.OutputPricePerToken, updated.OutputPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.OutputPricePerToken, pricing.OutputPricePerTokenPriority,
-		intro.OutputPricePerToken, intro.OutputPricePerTokenPriority, pricing.priceOverrides.output)
+		intro.OutputPricePerToken, intro.OutputPricePerTokenPriority, pricing.priceOverrides.output, pricing.priceOverrides.outputPriority)
 	updated.CacheReadPricePerToken, updated.CacheReadPricePerTokenPriority = geminiCarbonRatesAfterPromo(pricing.CacheReadPricePerToken, pricing.CacheReadPricePerTokenPriority,
-		intro.CacheReadPricePerToken, intro.CacheReadPricePerTokenPriority, pricing.priceOverrides.cacheRead)
+		intro.CacheReadPricePerToken, intro.CacheReadPricePerTokenPriority, pricing.priceOverrides.cacheRead, pricing.priceOverrides.cacheReadPriority)
 	return &updated
 }
 

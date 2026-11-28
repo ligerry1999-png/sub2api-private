@@ -252,7 +252,8 @@ var (
 // tokenPriceOverrides tracks explicit nonnegative rates from pricing.override_file.
 // Keep this provenance with the parsed card so billing never rereads the file.
 type tokenPriceOverrides struct {
-	input, output, cacheRead bool
+	input, output, cacheRead                         bool
+	inputPriority, outputPriority, cacheReadPriority bool
 }
 
 // LiteLLMModelPricing LiteLLM价格数据结构
@@ -1041,9 +1042,12 @@ func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
 		return json.Unmarshal(fields[field], &rate) == nil && rate != nil && *rate >= 0
 	}
 	return tokenPriceOverrides{
-		input:     explicitRate("input_cost_per_token"),
-		output:    explicitRate("output_cost_per_token"),
-		cacheRead: explicitRate("cache_read_input_token_cost"),
+		input:             explicitRate("input_cost_per_token"),
+		output:            explicitRate("output_cost_per_token"),
+		cacheRead:         explicitRate("cache_read_input_token_cost"),
+		inputPriority:     explicitRate("input_cost_per_token_priority"),
+		outputPriority:    explicitRate("output_cost_per_token_priority"),
+		cacheReadPriority: explicitRate("cache_read_input_token_cost_priority"),
 	}
 }
 

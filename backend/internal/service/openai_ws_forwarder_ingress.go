@@ -1376,6 +1376,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	turnPrevRecoveryTried := false
 	lastTurnFinishedAt := time.Time{}
 	lastTurnResponseID := ""
+	lastTurnStoreDisabled := false
 	lastTurnWindowID := ""
 	lastTurnPayload := []byte(nil)
 	var lastTurnStrictState *openAIWSIngressPreviousTurnStrictState
@@ -1717,10 +1718,15 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		requiresWebSearch := account.IsOpenAIOAuthLike() && openAIWSWebSearchDeclared(currentPayload)
 		if requiresWebSearch && sessionLease.initializedWithoutWebSearch() {
-			if storeDisabled && !currentTurnReplayInputComplete {
+			// store:true applies to this turn only. It cannot make the
+			// previous turn available on a newly opened websocket.
+			previousWasUnstored := lastTurnStoreDisabled && currentPreviousResponseID != "" &&
+				currentPreviousResponseID == lastTurnResponseID
+			replayOnNewSocket := storeDisabled || previousWasUnstored
+			if replayOnNewSocket && !currentTurnReplayInputComplete {
 				return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "web search activation requires complete input history; please reconnect with full input", nil)
 			}
-			if storeDisabled && currentPreviousResponseID != "" {
+			if replayOnNewSocket && currentPreviousResponseID != "" {
 				fullPayload, safe, err := buildOpenAIWSCurrentTurnRetryPayload(currentPayload, currentTurnReplayInput, currentTurnReplayInputExists, "")
 				if err != nil {
 					return fmt.Errorf("rebuild websocket input for web search activation: %w", err)
@@ -1740,7 +1746,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			sessionLease = acquiredLease
 			sessionConnID = strings.TrimSpace(sessionLease.ConnID())
-			pinSessionConn(sessionConnID)
+			if storeDisabled {
+				pinSessionConn(sessionConnID)
+			}
 			forcePreferredConn = false
 		}
 		shouldPreflightPing := turn > 1 && sessionLease != nil && sessionLease.SupportsIdlePingWithoutReader() && turnRetry == 0
@@ -1917,6 +1925,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		}
 		responseID := strings.TrimSpace(result.RequestID)
 		lastTurnResponseID = responseID
+		lastTurnStoreDisabled = storeDisabled
 		if contextWindowBoundary.WindowID != "" {
 			lastTurnWindowID = contextWindowBoundary.WindowID
 		}

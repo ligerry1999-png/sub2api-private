@@ -483,16 +483,14 @@ func formatPositiveFloat(v *float64) string {
 const balanceRechargeMultiplierMaxDecimals = 6
 
 func balanceRechargeMultiplierHasExcessPrecision(v float64) bool {
-	scale := math.Pow10(balanceRechargeMultiplierMaxDecimals)
-	scaled := v * scale
-	if math.IsInf(scaled, 0) || math.Round(scaled) == 0 {
+	if math.IsInf(v*math.Pow10(balanceRechargeMultiplierMaxDecimals), 0) {
 		return true
 	}
-	rounded := math.Round(scaled) / scale
-	// Compare in the original unit so rounding of the scaled float does
-	// not reject valid six-place decimals at larger magnitudes.
-	tolerance := math.Max(1e-12, math.Nextafter(v, math.Inf(1))-v)
-	return math.Abs(v-rounded) > tolerance
+	// Compare with the exact decimal representation that would be stored.
+	// Allow small floating-point artifacts without increasing the tolerance
+	// as the multiplier grows.
+	rounded, err := strconv.ParseFloat(formatBalanceRechargeMultiplier(&v), 64)
+	return err != nil || rounded == 0 || math.Abs(v-rounded) > 1e-12
 }
 
 func formatBalanceRechargeMultiplier(v *float64) string {

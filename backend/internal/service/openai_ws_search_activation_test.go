@@ -23,19 +23,20 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 	const toolOutput = `[{"type":"function_call_output","call_id":"fc_lookup","output":"42"}]`
 	const firstOutput = `[{"type":"reasoning","id":"rs_first","summary":[{"type":"summary_text","text":"Keep this reasoning"}]},{"type":"message","id":"msg_first","role":"assistant","content":[{"type":"output_text","text":"Keep this answer"}]},{"type":"function_call","id":"fc_lookup","call_id":"fc_lookup","name":"lookup","arguments":"{}"}]`
 	for _, tc := range []struct {
-		name          string
-		accountType   string
-		firstFields   string
-		firstInput    string
-		firstOutput   string
-		nextFields    string
-		nextInput     string
-		nextPrevious  string
-		store         bool
-		independent   bool
-		wantReconnect bool
-		wantFailClose bool
-		wantTypes     []string
+		name              string
+		accountType       string
+		firstFields       string
+		firstInput        string
+		firstOutput       string
+		nextFields        string
+		nextInput         string
+		nextPrevious      string
+		store             bool
+		firstTurnUnstored bool
+		independent       bool
+		wantReconnect     bool
+		wantFailClose     bool
+		wantTypes         []string
 	}{
 		{name: "empty OAuth prewarm", accountType: AccountTypeOAuth, firstFields: `,"generate":false`, nextFields: search, nextInput: userInput, wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "Lite search history injection", accountType: AccountTypeOAuth, firstFields: `,"generate":false`, nextFields: `,"client_metadata":{"ws_request_header_x_openai_internal_codex_responses_lite":"true"}`, nextInput: `[{"type":"web_search_call","id":"ws_history","status":"completed","action":{"type":"search","query":"example"}},{"type":"message","role":"user","content":"continue"}]`, wantReconnect: true, wantTypes: []string{"web_search_call", "message", "additional_tools"}},
@@ -45,6 +46,11 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		{name: "function called web_search", accountType: AccountTypeOAuth, nextFields: `,"tools":[{"type":"function","name":"web_search","parameters":{"type":"object"}}]`, nextInput: userInput},
 		{name: "missing tool context fails closed", accountType: AccountTypeOAuth, nextFields: search, nextInput: toolOutput, wantFailClose: true},
 		{name: "unknown response history fails closed", accountType: AccountTypeOAuth, nextFields: search, nextInput: userInput, nextPrevious: "resp_unknown", wantFailClose: true},
+		{name: "storage enabled only on the new socket", accountType: AccountTypeOAuth, store: true, firstTurnUnstored: true,
+			firstFields: `,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]`,
+			firstInput:  `[{"type":"message","role":"user","content":"Run lookup for my original question"}]`, firstOutput: firstOutput,
+			nextFields: search, nextInput: toolOutput, wantReconnect: true,
+			wantTypes: []string{"message", "reasoning", "message", "function_call", "function_call_output"}},
 		{name: "stored continuation survives reconnect", accountType: AccountTypeOAuth, store: true, nextFields: search, nextInput: userInput, nextPrevious: "resp_stored", wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "string input continuation becomes a user message", accountType: AccountTypeOAuth, nextFields: search, nextInput: `"continue"`, wantReconnect: true, wantTypes: []string{"message"}},
 		{name: "independent string input keeps shorthand", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
@@ -108,8 +114,8 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			client, _, err := coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 			require.NoError(t, err)
 			defer func() { _ = client.CloseNow() }()
-			write := func(fields, input string) {
-				payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-6.1-sol","store":%t,"input":%s%s}`, tc.store, input, fields)
+			write := func(store bool, fields, input string) {
+				payload := fmt.Sprintf(`{"type":"response.create","model":"gpt-6.1-sol","store":%t,"input":%s%s}`, store, input, fields)
 				require.NoError(t, client.Write(ctx, coderws.MessageText, []byte(payload)))
 			}
 			read := func(id string) {
@@ -121,7 +127,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			if input == "" {
 				input = "[]"
 			}
-			write(tc.firstFields, input)
+			write(tc.store && !tc.firstTurnUnstored, tc.firstFields, input)
 			read("resp_first")
 			previous := tc.nextPrevious
 			if previous == "" {
@@ -131,7 +137,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			if !tc.independent {
 				nextFields = fmt.Sprintf(`,"previous_response_id":%q`, previous) + nextFields
 			}
-			write(nextFields, tc.nextInput)
+			write(tc.store, nextFields, tc.nextInput)
 			if tc.wantFailClose {
 				_, _, err := client.Read(ctx)
 				require.Error(t, err)
@@ -141,9 +147,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			}
 			read("resp_second")
 			// Removing and restoring search must keep the search-initialized socket.
-			write(`,"previous_response_id":"resp_second"`, userInput)
+			write(tc.store, `,"previous_response_id":"resp_second"`, userInput)
 			read("resp_third")
-			write(`,"previous_response_id":"resp_third"`+tc.nextFields, userInput)
+			write(tc.store, `,"previous_response_id":"resp_third"`+tc.nextFields, userInput)
 			read("resp_fourth")
 			require.NoError(t, client.Close(coderws.StatusNormalClosure, "done"))
 			require.NoError(t, <-serverErr)
@@ -157,7 +163,8 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			require.Len(t, second.writes, 3)
 			forwarded, err := json.Marshal(second.writes[0])
 			require.NoError(t, err)
-			if tc.store {
+			require.Equal(t, tc.store, gjson.GetBytes(forwarded, "store").Bool())
+			if tc.store && !tc.firstTurnUnstored {
 				require.Equal(t, previous, gjson.GetBytes(forwarded, "previous_response_id").String())
 			} else {
 				require.False(t, gjson.GetBytes(forwarded, "previous_response_id").Exists())
