@@ -159,7 +159,8 @@ export function parseHeaderOverrideTemplate(value: string): HeaderOverrideTempla
     rest = rest.slice(open + HEADER_OVERRIDE_VARIABLE_OPEN.length)
     const close = rest.indexOf(HEADER_OVERRIDE_VARIABLE_CLOSE)
     if (close < 0) return null
-    const name = rest.slice(0, close).trim()
+    // Match Go's strings.TrimSpace, including NEL and excluding the BOM.
+    const name = rest.slice(0, close).replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '')
     if (!HEADER_OVERRIDE_VARIABLE_SET.has(name)) return null
     parts.push({ kind: 'variable', name: name as HeaderOverrideVariable })
     rest = rest.slice(close + HEADER_OVERRIDE_VARIABLE_CLOSE.length)

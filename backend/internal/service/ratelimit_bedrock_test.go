@@ -203,7 +203,7 @@ func TestBedrockUpstreamErrors_ThrottlingCoolsOnlyRequestedModel(t *testing.T) {
 			require.Empty(t, repo.rateLimitedAt, "429 不冷却整个账号")
 			require.Len(t, repo.modelRateLimitCalls, 1)
 			call := repo.modelRateLimitCalls[0]
-			require.Equal(t, "claude-sonnet-4-5", call.scope, "冷却键与调度器读取的模型键一致")
+			require.Contains(t, call.scope, "anthropic.claude-sonnet-4-5", "AWS throttles the resolved model")
 			require.Equal(t, bedrockThrottlingReason, call.reason)
 			require.WithinDuration(t, time.Now().Add(defaultRateLimit429CooldownSeconds*time.Second), call.resetAt, 2*time.Second)
 		})
@@ -396,9 +396,13 @@ func TestBedrockUpstreamErrors_ChannelMappedModelCoolsSchedulingKey(t *testing.T
 		require.Contains(t, upstream.lastURL, "claude-sonnet-4-6", "上游按渠道映射后的模型请求")
 		require.Len(t, repo.modelRateLimitCalls, 1)
 		scope := repo.modelRateLimitCalls[0].scope
-		require.Equal(t, "claude-sonnet-4-5", scope, "冷却写在调度器按客户端模型读取的键上")
+		mapped, ok := ResolveBedrockModelID(account, "claude-sonnet-4-6")
+		require.True(t, ok)
+		require.Equal(t, mapped, scope)
 		setAccountModelRateLimitSnapshot(account, scope, time.Now().Add(time.Minute), bedrockThrottlingReason, time.Now())
-		require.False(t, account.IsSchedulableForModelWithContext(context.Background(), "claude-sonnet-4-5"))
+		mappedContext := context.WithValue(context.Background(), bedrockRuntimeModelContextKey{}, mapped)
+		require.False(t, account.IsSchedulableForModelWithContext(mappedContext, "claude-sonnet-4-5"))
+		require.False(t, account.IsSchedulableForModelWithContext(mappedContext, "claude-sonnet-4-6"))
 	})
 
 	t.Run("model scoped rule", func(t *testing.T) {

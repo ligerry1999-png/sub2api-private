@@ -1169,6 +1169,16 @@ func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Conte
 	if account == nil {
 		return false
 	}
+	if account.IsBedrock() && s.channelService != nil {
+		if group, _ := ctx.Value(ctxkey.Group).(*Group); IsGroupContextValid(group) {
+			mapping := s.ResolveChannelMapping(ctx, group.ID, requestedModel)
+			if mapping.Mapped {
+				if runtimeModel, ok := ResolveBedrockModelID(account, mapping.MappedModel); ok {
+					ctx = context.WithValue(ctx, bedrockRuntimeModelContextKey{}, runtimeModel)
+				}
+			}
+		}
+	}
 	return account.IsSchedulableForModelWithContext(ctx, requestedModel)
 }
 

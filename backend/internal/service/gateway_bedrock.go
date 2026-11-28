@@ -130,6 +130,7 @@ func (s *GatewayService) forwardBedrock(
 
 	// 错误/failover 处理
 	if resp.StatusCode >= 400 {
+		ctx = context.WithValue(ctx, bedrockRuntimeModelContextKey{}, mappedModel)
 		return s.handleBedrockUpstreamErrors(ctx, resp, c, account, bedrockSchedulingModelKey(ctx, account, reqModel))
 	}
 

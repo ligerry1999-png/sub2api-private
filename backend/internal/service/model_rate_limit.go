@@ -91,6 +91,11 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		if isAnthropicFableModel(modelKey) && modelKey != anthropicFableRateLimitKey {
 			keys = append(keys, anthropicFableRateLimitKey)
 		}
+		if a.IsBedrock() {
+			if runtimeModel, ok := bedrockThrottleModel(ctx, a, requestedModel); ok && runtimeModel != modelKey {
+				keys = append(keys, runtimeModel)
+			}
+		}
 	case PlatformCline:
 		if walletKey := clineWalletRateLimitKey(modelKey); walletKey != "" {
 			keys = append(keys, walletKey)

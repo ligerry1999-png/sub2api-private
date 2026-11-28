@@ -23,6 +23,16 @@ const (
 )
 
 type gatewaySchedulingModelContextKey struct{}
+type bedrockRuntimeModelContextKey struct{}
+
+func bedrockThrottleModel(ctx context.Context, account *Account, model string) (string, bool) {
+	if ctx != nil {
+		if runtimeModel, _ := ctx.Value(bedrockRuntimeModelContextKey{}).(string); runtimeModel != "" {
+			return runtimeModel, true
+		}
+	}
+	return ResolveBedrockModelID(account, model)
+}
 
 // WithGatewaySchedulingModel 记录选号时使用的客户端模型。请求经渠道模型映射改写模型后转发时，
 // Bedrock 账号的模型级状态按该模型推导调度器读取的键。
@@ -67,6 +77,9 @@ func (s *RateLimitService) handleBedrockUpstreamError(ctx context.Context, accou
 		modelKey = strings.TrimSpace(modelKey)
 		if modelKey == "" {
 			return false, false
+		}
+		if runtimeModel, ok := bedrockThrottleModel(ctx, account, modelKey); ok {
+			modelKey = runtimeModel
 		}
 		s.applyBedrockModelThrottle(ctx, account, modelKey)
 		return true, false

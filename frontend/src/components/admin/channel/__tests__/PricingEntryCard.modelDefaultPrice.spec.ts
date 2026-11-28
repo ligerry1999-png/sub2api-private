@@ -67,6 +67,17 @@ describe('PricingEntryCard default price auto-fill', () => {
     })
   })
 
+  it('keeps the cache write price entered while default pricing is loading', async () => {
+    let finish!: (result: Awaited<ReturnType<typeof channelsAPI.getModelDefaultPricing>>) => void
+    getModelDefaultPricing.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const models = ['gpt-6.2-sol']
+    const wrapper = addModels(createEntry(), models)
+    await wrapper.setProps({ entry: { ...createEntry(models), cache_write_12h_price: 4 } })
+    finish({ found: true, input_price: 3e-6, cache_write_12h_price: 6e-6 })
+    await flushPromises()
+    expect(emittedEntries(wrapper).at(-1)).toMatchObject({ input_price: 3, cache_write_12h_price: 4 })
+  })
+
   it('does not overwrite prices when appending a model to an entry that already has one', async () => {
     const entry = createEntry(['claude-opus-4-7'])
     const wrapper = addModels(entry, ['claude-opus-4-7', 'claude-opus-4-8'])

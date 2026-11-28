@@ -4647,10 +4647,22 @@ const resolvedAdaptiveBaseUrls = computed(() => {
   ]))
 })
 
+const defaultApiKeyBaseUrl = computed(() =>
+  form.platform === 'openai'
+    ? 'https://api.openai.com'
+    : form.platform === 'gemini'
+      ? 'https://generativelanguage.googleapis.com'
+      : form.platform === 'grok'
+        ? 'https://api.x.ai/v1'
+        : form.platform === 'typesafe'
+          ? 'https://api.typesafe.ai'
+          : 'https://api.anthropic.com'
+)
+
 const previewBaseUrl = computed(() =>
   isMultiProtocolPlatform.value && apiProtocol.value === 'adaptive'
     ? resolvedAdaptiveBaseUrls.value.chat_completions
-    : apiKeyBaseUrl.value.trim()
+    : apiKeyBaseUrl.value.trim() || defaultApiKeyBaseUrl.value
 )
 
 const upstreamGroupSource = computed(() => {
@@ -6184,21 +6196,9 @@ const handleSubmit = async () => {
     return
   }
 
-  // Determine default base URL based on platform
-  const defaultBaseUrl =
-    form.platform === 'openai'
-      ? 'https://api.openai.com'
-      : form.platform === 'gemini'
-        ? 'https://generativelanguage.googleapis.com'
-        : form.platform === 'grok'
-          ? 'https://api.x.ai/v1'
-          : form.platform === 'typesafe'
-            ? 'https://api.typesafe.ai'
-          : 'https://api.anthropic.com'
-
   // Build credentials with optional model mapping
   const credentials: Record<string, unknown> = {
-    base_url: apiKeyBaseUrl.value.trim() || defaultBaseUrl,
+    base_url: apiKeyBaseUrl.value.trim() || defaultApiKeyBaseUrl.value,
     api_key: apiKeyValue.value.trim()
   }
   if (form.platform === 'gemini' && isOfficialGeminiBaseUrl(apiKeyBaseUrl.value)) {

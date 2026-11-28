@@ -131,6 +131,17 @@ func TestFetchUpstreamSupportedModelsVertexServiceAccountPaginatesAndKeepsGemini
 	}
 }
 
+func TestFetchUpstreamSupportedModelsVertexUsesConfiguredMultiRegion(t *testing.T) {
+	t.Parallel()
+	upstream := &httpUpstreamRecorder{resp: vertexModelsJSONResponse(http.StatusOK,
+		`{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`)}
+	svc := vertexModelSyncTestService(upstream)
+	models, err := svc.FetchUpstreamSupportedModels(t.Context(), vertexModelSyncTestAccount(map[string]any{"location": "eu"}))
+	require.NoError(t, err)
+	require.Equal(t, []string{"gemini-3.8-flash"}, models)
+	require.Equal(t, "aiplatform.eu.rep.googleapis.com", upstream.lastReq.URL.Hostname())
+}
+
 func TestFetchUpstreamSupportedModelsVertexUpstreamErrorKeepsStatus(t *testing.T) {
 	t.Parallel()
 

@@ -273,6 +273,10 @@ function formatInterval(iv: UserPricingInterval, pricing: UserSupportedModelPric
   const resolved = resolveIntervalPrices(iv, pricing)
   const input = formatScaled(resolved.input_price, perMillionScale)
   const output = formatScaled(resolved.output_price, perMillionScale)
+  if (resolved.cache_write_12h_price != null) {
+    const cacheWrite = formatScaled(resolved.cache_write_12h_price, perMillionScale)
+    return `${input} / ${output} · ${t(prefixKey('cacheWrite12hPrice'))} ${cacheWrite}`
+  }
   return `${input} / ${output}`
 }
 

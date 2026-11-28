@@ -849,6 +849,26 @@ describe('AccountUsageCell', () => {
       wrapper.unmount()
     })
 
+    it('completes a list refresh after an active request finishes', async () => {
+      let rejectActive!: (reason: Error) => void
+      getUsage.mockResolvedValueOnce(snapshot())
+      getUsage.mockReturnValueOnce(new Promise((_, reject) => { rejectActive = reject }))
+      getUsage.mockResolvedValueOnce({ ...snapshot(), seven_day: { utilization: 37, resets_at: null, remaining_seconds: 0 } })
+      const wrapper = mount(AccountUsageCell, {
+        props: { account: makeAccount({ id: 8104, platform: 'openai', type: 'oauth' }) },
+        global: { stubs }
+      })
+      await flushPromises()
+      await wrapper.get('button').trigger('click')
+      await wrapper.setProps({ manualRefreshToken: 1 })
+      expect(getUsage).toHaveBeenCalledTimes(2)
+      rejectActive(new Error('upstream request failed'))
+      await flushPromises()
+      expect(getUsage).toHaveBeenLastCalledWith(8104)
+      expect(wrapper.text()).toContain('7d|37')
+      wrapper.unmount()
+    })
+
     it('shows batch refresh failure alongside the retained snapshot', async () => {
       const wrapper = mount(AccountUsageCell, {
         props: {

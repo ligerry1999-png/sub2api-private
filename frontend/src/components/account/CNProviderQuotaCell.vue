@@ -80,6 +80,7 @@ const loading = ref(false)
 const error = ref<string | null>(null)
 const probeData = ref<CNProviderQuotaProbeResult | null>(null)
 let probeGeneration = 0
+let snapshotGeneration = 0
 
 // 后端周期任务/手动探测写入的 extra 快照键（<provider>_ 前缀，与后端
 // cnQuotaExtraUpdates 对齐）。页面加载即有数据，无需等待探测。
@@ -120,6 +121,7 @@ const snapshotData = computed<CNProviderQuotaProbeResult | null>(() => {
 })
 
 const data = computed(() => probeData.value ?? snapshotData.value)
+const snapshotUpdatedAt = computed(() => Date.parse(readExtraString(`${props.account.platform}_usage_updated_at`)))
 
 // A list refresh replaces account.extra even when its quota snapshot is
 // unchanged. Keep a manual probe until the quota values or snapshot version
@@ -128,10 +130,10 @@ watch(
   [snapshotData, () => readExtraString(`${props.account.platform}_usage_updated_at`)],
   (next, previous) => {
     if (JSON.stringify(next) === JSON.stringify(previous)) return
-    probeGeneration++
+    snapshotGeneration++
+    if (probeData.value?.fetched_at && snapshotUpdatedAt.value < probeData.value.fetched_at * 1000) return
     probeData.value = null
-    error.value = null
-    loading.value = false
+    if (!loading.value) error.value = null
   }
 )
 
@@ -185,12 +187,15 @@ const windowLabel = (window: string) => {
 const handleProbe = async () => {
   if (loading.value) return
   const generation = ++probeGeneration
+  const observedSnapshot = snapshotGeneration
   const accountID = props.account.id
   loading.value = true
   error.value = null
   try {
     const result = await adminAPI.cnProviders.queryQuota(accountID)
     if (generation !== probeGeneration) return
+    if (snapshotGeneration !== observedSnapshot &&
+      (!result.fetched_at || snapshotUpdatedAt.value > result.fetched_at * 1000)) return
     // 失败时保留已渲染的快照条形图（仅显示错误行），成功才覆盖。
     if (result.success) {
       probeData.value = result

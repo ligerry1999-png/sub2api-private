@@ -626,7 +626,10 @@ type upstreamBillingReply struct {
 	retryAfter time.Duration
 }
 
-var errBillingUnsupported = errors.New("unsupported")
+var (
+	errBillingUnsupported       = errors.New("unsupported")
+	errBillingProbeBodyTooLarge = errors.New("response_too_large")
+)
 
 func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account *Account, includeGroup bool, now time.Time) (upstreamBillingReply, error) {
 	var result upstreamBillingReply
@@ -710,7 +713,7 @@ func (s *UpstreamBillingProbeService) fetchBilling(ctx context.Context, account 
 		return result, errors.New("response_read_failed")
 	}
 	if len(body) > upstreamBillingProbeMaxBodyBytes {
-		return result, errors.New("response_too_large")
+		return result, errBillingProbeBodyTooLarge
 	}
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 		return result, errBillingUnsupported
@@ -787,6 +790,12 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	groupSync, _ := account.Extra[UpstreamBillingGroupSyncEnabledExtraKey].(bool)
 	includeGroup := groupSync && upstreamBillingProbeEnabled(account)
 	reply, err := s.fetchBilling(ctx, account, includeGroup, now)
+	if includeGroup && reply.status >= 200 && reply.status < 300 && errors.Is(err, errBillingProbeBodyTooLarge) {
+		// Optional group text can be bigger than the response budget. A
+		// regular probe can still refresh the account's billing rate.
+		includeGroup = false
+		reply, err = s.fetchBilling(ctx, account, false, now)
+	}
 	if errors.Is(err, ErrUpstreamBillingProbeIdentityChanged) {
 		return nil, err
 	}

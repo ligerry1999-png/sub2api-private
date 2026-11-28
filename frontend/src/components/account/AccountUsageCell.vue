@@ -842,6 +842,7 @@ onBeforeUnmount(() => { unmounted.value = true })
 
 const loading = ref(false)
 const activeQueryLoading = ref(false)
+let pendingUsageRefresh = false
 const activeQueryError = ref<string | null>(null)
 const error = ref<string | null>(null)
 let usageRequestGeneration = 0
@@ -1624,6 +1625,23 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
   }
 }
 
+const refreshUsageManually = () => {
+  if (!shouldFetchUsage.value) return
+  if (isBatchManaged.value) {
+    requestParentBatchUsage({ force: true })
+    return
+  }
+  if (activeQueryLoading.value) {
+    pendingUsageRefresh = true
+    return
+  }
+  const source = isAnthropicOAuthOrSetupToken.value ? 'passive' : undefined
+  _usageCache.delete(props.account.id)
+  loadUsage({ source, bypassCache: true }).catch((e) => {
+    console.error('Failed to refresh usage after manual refresh:', e)
+  })
+}
+
 const flushPendingAutoLoad = () => {
   if (!pendingAutoLoad.value) return
   const source = pendingAutoLoadSource.value
@@ -1678,15 +1696,16 @@ const loadActiveUsage = async () => {
   if (activeQueryLoading.value) return
   const accountID = props.account.id
   const generation = ++usageRequestGeneration
+  const refreshKey = usageRefreshKey.value
   activeQueryLoading.value = true
   if (!isBatchManaged.value) loading.value = false
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
-    if (isCurrentUsageRequest(accountID, generation)) {
+    if (isCurrentUsageRequest(accountID, generation) && refreshKey === usageRefreshKey.value) {
       activeQueryError.value = null
       error.value = null
       usageInfo.value = result
-      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
+      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
     }
   } catch (e: any) {
     if (isCurrentUsageRequest(accountID, generation)) {
@@ -1694,7 +1713,13 @@ const loadActiveUsage = async () => {
       console.error('Failed to load active usage:', e)
     }
   } finally {
-    if (isCurrentUsageRequest(accountID, generation)) activeQueryLoading.value = false
+    if (isCurrentUsageRequest(accountID, generation)) {
+      activeQueryLoading.value = false
+      if (pendingUsageRefresh) {
+        pendingUsageRefresh = false
+        refreshUsageManually()
+      }
+    }
   }
 }
 
@@ -1855,6 +1880,7 @@ watch(
     }
     usageRequestGeneration++
     activeQueryLoading.value = false
+    pendingUsageRefresh = false
     activeQueryError.value = null
     loading.value = false
     error.value = null
@@ -1880,25 +1906,17 @@ watch(usageRefreshKey, (nextKey, prevKey) => {
   }
 
   _usageCache.delete(props.account.id)
+  if (activeQueryLoading.value) {
+    pendingUsageRefresh = true
+    return
+  }
   requestAutoLoad(isAnthropicOAuthOrSetupToken.value ? 'passive' : undefined)
 })
 
 watch(
   () => props.manualRefreshToken,
   (nextToken, prevToken) => {
-    if (nextToken === prevToken) return
-    if (!shouldFetchUsage.value) return
-
-    if (isBatchManaged.value) {
-      requestParentBatchUsage({ force: true })
-      return
-    }
-
-    const source = isAnthropicOAuthOrSetupToken.value ? 'passive' : undefined
-    _usageCache.delete(props.account.id)
-    loadUsage({ source, bypassCache: true }).catch((e) => {
-      console.error('Failed to refresh usage after manual refresh:', e)
-    })
+    if (nextToken !== prevToken) refreshUsageManually()
   }
 )
 

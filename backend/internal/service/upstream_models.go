@@ -912,7 +912,7 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 	if _, err := parseVertexServiceAccountKey(account); err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Vertex service account credentials", err)
 	}
-	location := account.VertexLocation("")
+	location := account.vertexAccountLocation()
 	if _, err := buildVertexPublisherModelsURL(location, ""); err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid Vertex location", err)
 	}

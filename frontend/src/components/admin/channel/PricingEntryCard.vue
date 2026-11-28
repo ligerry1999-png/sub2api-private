@@ -420,7 +420,9 @@ function removeInterval(idx: number) {
   emit('update', { ...props.entry, intervals })
 }
 
+let defaultPricingGeneration = 0
 async function onModelsUpdate(newModels: string[]) {
+  const generation = ++defaultPricingGeneration
   const oldModels = props.entry.models
   emit('update', { ...props.entry, models: newModels })
 
@@ -439,19 +441,20 @@ async function onModelsUpdate(newModels: string[]) {
   // 查询第一个新增模型的默认价格
   try {
     const result = await channelsAPI.getModelDefaultPricing(addedModels[0])
-    if (result.found) {
+    if (result.found && generation === defaultPricingGeneration) {
+      const current = props.entry
       emit('update', {
-        ...props.entry,
+        ...current,
         models: newModels,
-        input_price: perTokenToMTok(result.input_price ?? null),
-        output_price: perTokenToMTok(result.output_price ?? null),
-        cache_write_price: perTokenToMTok(result.cache_write_price ?? null),
-        cache_write_1h_price: perTokenToMTok(result.cache_write_1h_price ?? null),
-        cache_write_12h_price: perTokenToMTok(result.cache_write_12h_price ?? null),
-        cache_read_price: perTokenToMTok(result.cache_read_price ?? null),
-        image_input_price: perTokenToMTok(result.image_input_price ?? null),
-        image_output_price: perTokenToMTok(result.image_output_price ?? null),
-        reasoning_effort_multipliers: props.entry.reasoning_effort_multipliers ?? result.reasoning_effort_multipliers ?? null,
+        input_price: current.input_price ?? perTokenToMTok(result.input_price ?? null),
+        output_price: current.output_price ?? perTokenToMTok(result.output_price ?? null),
+        cache_write_price: current.cache_write_price ?? perTokenToMTok(result.cache_write_price ?? null),
+        cache_write_1h_price: current.cache_write_1h_price ?? perTokenToMTok(result.cache_write_1h_price ?? null),
+        cache_write_12h_price: current.cache_write_12h_price ?? perTokenToMTok(result.cache_write_12h_price ?? null),
+        cache_read_price: current.cache_read_price ?? perTokenToMTok(result.cache_read_price ?? null),
+        image_input_price: current.image_input_price ?? perTokenToMTok(result.image_input_price ?? null),
+        image_output_price: current.image_output_price ?? perTokenToMTok(result.image_output_price ?? null),
+        reasoning_effort_multipliers: current.reasoning_effort_multipliers ?? result.reasoning_effort_multipliers ?? null,
       })
     }
   } catch {

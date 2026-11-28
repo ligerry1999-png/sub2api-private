@@ -185,6 +185,22 @@ describe('CNProviderQuotaCell', () => {
     expect(button.attributes('disabled')).toBeUndefined()
   })
 
+  it('keeps a newer probe when a list refresh lands first', async () => {
+    let finish!: (result: { success: boolean; fetched_at: number; tiers: { window: string; used_percent: number }[] }) => void
+    queryQuota.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(CNProviderQuotaCell, { props: { account } })
+    const button = wrapper.get('[data-test="cn-provider-quota-probe"]')
+    await button.trigger('click')
+    await wrapper.setProps({ account: { ...account, extra: {
+      ...account.extra, zhipu_5h_used_percent: 66, zhipu_usage_updated_at: new Date().toISOString(),
+    } } })
+    expect(button.attributes('disabled')).toBeDefined()
+    finish({ success: true, fetched_at: Math.floor(Date.now() / 1000) + 1, tiers: [{ window: '5h', used_percent: 44 }] })
+    await flushPromises()
+    expect(wrapper.findAllComponents(UsageProgressBar).map(bar => bar.props('utilization'))).toEqual([44])
+    expect(button.attributes('disabled')).toBeUndefined()
+  })
+
   it('keeps the new account snapshot when the previous account probe finishes late', async () => {
     let resolveProbe!: (value: unknown) => void
     queryQuota.mockReturnValue(new Promise(resolve => { resolveProbe = resolve }))
