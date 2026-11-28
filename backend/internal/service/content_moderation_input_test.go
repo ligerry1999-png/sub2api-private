@@ -206,7 +206,11 @@ func TestExtractContentModerationInput_AnthropicURLImageSources(t *testing.T) {
 		{name: "unsupported_scheme", url: "file:///etc/passwd"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"describe"},{"type":"image","source":{"type":"url","url":"` + tc.url + `"}}]}]}`)
+			body := []byte(`{"messages":[{"role":"user","content":[
+				{"type":"text","text":"describe"},
+				{"type":"image","source":{"type":"url","url":"` + tc.url + `"}},
+				{"type":"document","source":{"type":"url","url":"https://example.com/document.pdf"}}
+			]}]}`)
 			input := ExtractContentModerationInput(ContentModerationProtocolAnthropicMessages, body)
 			require.Equal(t, "describe", input.Text)
 			if tc.image == "" {
