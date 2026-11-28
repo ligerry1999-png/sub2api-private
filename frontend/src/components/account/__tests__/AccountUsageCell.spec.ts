@@ -267,6 +267,33 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
+  it('keeps desktop batch ownership when an earlier standalone usage request finishes', async () => {
+    const pro = makeAccount({
+      id: 98322, platform: 'gemini', type: 'oauth',
+      credentials: { oauth_type: 'google_one', tier_id: 'google_ai_pro' }
+    })
+    const ultra = { ...pro, credentials: { ...pro.credentials, tier_id: 'google_ai_ultra' } }
+    let finishPro!: (result: unknown) => void
+    getUsage.mockReturnValueOnce(new Promise(resolve => { finishPro = resolve }))
+    const requestBatchedUsage = vi.fn()
+    const wrapper = mount(AccountUsageCell, { props: { account: pro } })
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(pro.id)
+
+    await wrapper.setProps({ requestBatchedUsage, batchedUsageLoading: true })
+    await wrapper.setProps({ account: ultra })
+    expect(requestBatchedUsage).toHaveBeenLastCalledWith(ultra, undefined)
+    finishPro({ gemini_shared_daily: { utilization: 11 } })
+    await flushPromises()
+
+    expect(wrapper.emitted('usage-loaded')).toBeUndefined()
+    expect(wrapper.attributes('aria-busy')).toBe('true')
+    const usage = { gemini_shared_daily: { utilization: 42 } }
+    await wrapper.setProps({ batchedUsage: usage as AccountUsageInfo, batchedUsageLoading: false })
+    expect(wrapper.emitted('usage-loaded')).toEqual([[usage]])
+    wrapper.unmount()
+  })
+
   it.each(['anthropic', 'gemini'] as const)('defers mobile %s snapshot refresh until visible', async (platform) => {
     vi.mocked(window.matchMedia).mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList)
     let notify: IntersectionObserverCallback = () => {}

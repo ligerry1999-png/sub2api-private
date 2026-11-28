@@ -1897,6 +1897,8 @@ watch(
 
 watch(isBatchManaged, (managed, wasManaged) => {
   if (managed && !wasManaged) {
+    // The batch owns passive snapshots now. A current manual query can still finish.
+    if (!activeQueryLoading.value) usageRequestGeneration++
     syncManagedUsageState()
     requestParentBatchUsage()
   }
