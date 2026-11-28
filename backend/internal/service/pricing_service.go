@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1033,8 +1034,8 @@ func (s *PricingService) applyPricingOverrides(rawData map[string]json.RawMessag
 }
 
 func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(patch, &fields) != nil {
+	fields, valid := pricingOverrideFields(patch)
+	if !valid {
 		return tokenPriceOverrides{}
 	}
 	explicitRate := func(field string) bool {
@@ -1049,6 +1050,28 @@ func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
 		outputPriority:    explicitRate("output_cost_per_token_priority"),
 		cacheReadPriority: explicitRate("cache_read_input_token_cost_priority"),
 	}
+}
+
+// The price decoder accepts case variants of these typed fields. Canonicalize
+// them before merging so the price and its explicit-override marker agree.
+func pricingOverrideFields(raw json.RawMessage) (map[string]json.RawMessage, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, false
+	}
+	for _, field := range slices.Backward(slices.Sorted(maps.Keys(fields))) {
+		switch canonical := strings.ToLower(field); canonical {
+		case "input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost",
+			"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority":
+			if field != canonical {
+				if _, set := fields[canonical]; !set {
+					fields[canonical] = fields[field]
+				}
+				delete(fields, field)
+			}
+		}
+	}
+	return fields, true
 }
 
 // loadPricingOverrideEntries 读取 override 文件的原始条目。未配置返回 nil；
@@ -1078,19 +1101,17 @@ func (s *PricingService) loadPricingOverrideEntries() map[string]json.RawMessage
 // 值为 null 的 patch 字段从结果中删除，base 为空时结果即 patch 本身。
 // patch 不是 JSON 对象时返回 ok=false。
 func mergePricingOverrideEntry(base, patch json.RawMessage) (json.RawMessage, bool) {
-	var patchFields map[string]any
-	if err := json.Unmarshal(patch, &patchFields); err != nil || patchFields == nil {
+	patchFields, valid := pricingOverrideFields(patch)
+	if !valid {
 		return nil, false
 	}
-	merged := make(map[string]any, len(patchFields))
-	if len(base) > 0 {
+	merged, valid := pricingOverrideFields(base)
+	if !valid {
 		// base 非对象时忽略，仅以 patch 为准。
-		if err := json.Unmarshal(base, &merged); err != nil {
-			merged = make(map[string]any, len(patchFields))
-		}
+		merged = make(map[string]json.RawMessage, len(patchFields))
 	}
 	for k, v := range patchFields {
-		if v == nil {
+		if bytes.Equal(v, []byte("null")) {
 			delete(merged, k)
 			continue
 		}

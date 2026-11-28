@@ -133,6 +133,24 @@ func TestGeminiCarbonHonorsExplicitPriorityOverrideAfterPromo(t *testing.T) {
 	require.InDelta(t, 24.25, cost.TotalCost, 1e-12)
 }
 
+func TestGeminiCarbonHonorsCaseInsensitiveOverrideAfterPromotion(t *testing.T) {
+	const override = `{"gemini-4-carbon":{"litellm_provider":"gemini","mode":"chat","INPUT_COST_PER_TOKEN":2e-6,"output_cost_per_token":10e-6}}`
+	for _, fallback := range []string{
+		"",
+		`{"gemini-4-carbon":{"litellm_provider":"gemini","mode":"chat","input_cost_per_token":8e-6,"output_cost_per_token":10e-6}}`,
+	} {
+		prices := newHotReloadPricingService(t, fallback, override)
+		billing := NewBillingService(&config.Config{}, prices)
+		cost, err := billing.CalculateCostUnified(CostInput{
+			Model: "gemini-4-carbon", RateMultiplier: 1,
+			PricingAt: time.Date(2026, time.December, 1, 8, 0, 0, 0, time.UTC),
+			Tokens:    UsageTokens{InputTokens: 1_000_000},
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 2, cost.InputCost, 1e-12)
+	}
+}
+
 func TestGeminiCarbonBillsExplicitZeroPriorityComponents(t *testing.T) {
 	const catalog = `{"gemini-4-carbon":{
 		"litellm_provider":"gemini","mode":"chat",
