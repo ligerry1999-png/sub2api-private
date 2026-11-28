@@ -1373,6 +1373,8 @@ func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 		{"oversized group text", http.StatusOK, oversized},
 		{"older upstream rejects the query", http.StatusBadRequest, `{"error":"include is not supported"}`},
 		{"older upstream rejects the value", http.StatusUnprocessableEntity, `{"error":"unsupported include value"}`},
+		{"older upstream cannot route the group query", http.StatusNotFound, `{"error":"not found"}`},
+		{"older upstream disallows the group query", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rate := 1.0

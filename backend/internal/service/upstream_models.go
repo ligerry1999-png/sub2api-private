@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -948,23 +949,29 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 		return body, nil
 	}
 	models, err := listVertexGeminiPublisherModels(location, fetchPage)
-	if err != nil || !isVertexMultiRegion(location) {
-		return models, err
-	}
-	// Multi-region accounts route unsupported models to the global endpoint.
-	// Publish those advertised by their actual route along with regional models.
-	globalModels, err := listVertexGeminiPublisherModels(vertexGlobalLocation, fetchPage)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		slog.Warn("vertex global model catalog unavailable", "account_id", account.ID, "location", location)
-		return models, nil
+		return nil, err
 	}
-	for _, model := range globalModels {
-		if resolveVertexModelLocation(location, model) == vertexGlobalLocation {
-			models = append(models, model)
+	if isVertexMultiRegion(location) {
+		// Use the same route selection as live requests, including account overrides.
+		models = slices.DeleteFunc(models, func(model string) bool {
+			return account.VertexLocation(model) != location
+		})
+		globalModels, err := listVertexGeminiPublisherModels(vertexGlobalLocation, fetchPage)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			slog.Warn("vertex global model catalog unavailable", "account_id", account.ID, "location", location)
 		}
+		for _, model := range globalModels {
+			if account.VertexLocation(model) == vertexGlobalLocation {
+				models = append(models, model)
+			}
+		}
+	}
+	if len(models) == 0 {
+		return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
 	}
 	return dedupeAndSortModelIDs(models), nil
 }
@@ -1006,9 +1013,6 @@ func listVertexGeminiPublisherModels(location string, fetchPage func(page int, l
 
 		pageToken = strings.TrimSpace(response.NextPageToken)
 		if pageToken == "" {
-			if len(models) == 0 {
-				return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
-			}
 			return dedupeAndSortModelIDs(models), nil
 		}
 	}

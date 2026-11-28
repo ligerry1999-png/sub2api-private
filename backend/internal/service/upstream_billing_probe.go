@@ -825,7 +825,8 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	includeGroup := groupSync && upstreamBillingProbeEnabled(account)
 	reply, err := s.fetchBilling(ctx, account, includeGroup, now)
 	groupReplyTooLarge := reply.status >= 200 && reply.status < 300 && errors.Is(err, errBillingProbeBodyTooLarge)
-	groupQueryRejected := reply.status == http.StatusBadRequest || reply.status == http.StatusUnprocessableEntity
+	groupQueryRejected := reply.status == http.StatusBadRequest || reply.status == http.StatusUnprocessableEntity ||
+		reply.status == http.StatusNotFound || reply.status == http.StatusMethodNotAllowed
 	if includeGroup && (groupReplyTooLarge || groupQueryRejected) {
 		// Older upstreams can reject the optional query or exceed the
 		// body budget. The regular probe can still refresh the billing rate.
