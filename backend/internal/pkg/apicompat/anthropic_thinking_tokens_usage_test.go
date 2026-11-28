@@ -13,7 +13,7 @@ func TestAnthropicUsageOutputTokensDetailsRoundtrip(t *testing.T) {
 	var usage AnthropicUsage
 	require.NoError(t, json.Unmarshal([]byte(`{"input_tokens":12,"output_tokens":120,"output_tokens_details":{"thinking_tokens":40}}`), &usage))
 	require.NotNil(t, usage.OutputTokensDetails)
-	require.Equal(t, 40, usage.OutputTokensDetails.ThinkingTokens)
+	require.Equal(t, intPtr(40), usage.OutputTokensDetails.ThinkingTokens)
 
 	encoded, err := json.Marshal(usage)
 	require.NoError(t, err)
@@ -30,9 +30,9 @@ func TestAnthropicThinkingTokensBecomeReasoningTokens(t *testing.T) {
 		details *AnthropicOutputTokensDetails
 		want    int
 	}{
-		{"reported", &AnthropicOutputTokensDetails{ThinkingTokens: 40}, 40},
-		{"bounded by output_tokens", &AnthropicOutputTokensDetails{ThinkingTokens: 500}, 120},
-		{"reported zero", &AnthropicOutputTokensDetails{ThinkingTokens: 0}, 0},
+		{"reported", &AnthropicOutputTokensDetails{ThinkingTokens: intPtr(40)}, 40},
+		{"bounded by output_tokens", &AnthropicOutputTokensDetails{ThinkingTokens: intPtr(500)}, 120},
+		{"reported zero", &AnthropicOutputTokensDetails{ThinkingTokens: intPtr(0)}, 0},
 		{"absent", nil, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -71,6 +71,7 @@ func TestAnthropicStreamThinkingTokensUseLatestReportedValue(t *testing.T) {
 		{"delta reports thinking", `,"output_tokens_details":{"thinking_tokens":40}`, 40},
 		{"delta reports zero", `,"output_tokens_details":{"thinking_tokens":0}`, 0},
 		{"delta omits details", ``, 25},
+		{"delta omits the count within details", `,"output_tokens_details":{}`, 25},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := NewAnthropicEventToResponsesState()

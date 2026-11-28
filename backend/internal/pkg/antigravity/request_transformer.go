@@ -23,16 +23,11 @@ var (
 )
 
 // generateStableSessionID 基于用户消息内容生成稳定的 session ID
-func generateStableSessionID(contents []GeminiContent) string {
-	// 查找第一个 user 消息的文本
-	for _, content := range contents {
-		if content.Role == "user" && len(content.Parts) > 0 {
-			if text := content.Parts[0].Text; text != "" {
-				h := sha256.Sum256([]byte(text))
-				n := int64(binary.BigEndian.Uint64(h[:8])) & 0x7FFFFFFFFFFFFFFF
-				return "-" + strconv.FormatInt(n, 10)
-			}
-		}
+func generateStableSessionID(text string) string {
+	if text != "" {
+		h := sha256.Sum256([]byte(text))
+		n := int64(binary.BigEndian.Uint64(h[:8])) & 0x7FFFFFFFFFFFFFFF
+		return "-" + strconv.FormatInt(n, 10)
 	}
 	// 回退：生成随机 session ID
 	sessionRandMutex.Lock()
@@ -112,7 +107,7 @@ func TransformClaudeToGeminiWithOptions(claudeReq *ClaudeRequest, projectID, map
 	allowDummyThought := strings.HasPrefix(targetModel, "gemini-")
 
 	// 1. 构建 contents
-	contents, messageSystemParts, strippedThinking, err := buildContents(claudeReq.Messages, toolIDToName, isThinkingEnabled, allowDummyThought, gemini.SupportsMultimodalFunctionResponses(targetModel))
+	contents, messageSystemParts, strippedThinking, firstUserText, err := buildContents(claudeReq.Messages, toolIDToName, isThinkingEnabled, allowDummyThought, gemini.SupportsMultimodalFunctionResponses(targetModel))
 	if err != nil {
 		return nil, fmt.Errorf("build contents: %w", err)
 	}
@@ -149,7 +144,7 @@ func TransformClaudeToGeminiWithOptions(claudeReq *ClaudeRequest, projectID, map
 	innerRequest := GeminiRequest{
 		Contents: contents,
 		// 总是生成 sessionId，基于用户消息内容
-		SessionID: generateStableSessionID(contents),
+		SessionID: generateStableSessionID(firstUserText),
 	}
 
 	// toolConfig must always be present: upstream rejects requests without it,
@@ -421,9 +416,10 @@ func buildSystemInstruction(system json.RawMessage, modelName string, opts Trans
 }
 
 // buildContents 构建 contents
-func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isThinkingEnabled, allowDummyThought, multimodalToolResults bool) ([]GeminiContent, []GeminiPart, bool, error) {
+func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isThinkingEnabled, allowDummyThought, multimodalToolResults bool) ([]GeminiContent, []GeminiPart, bool, string, error) {
 	var contents []GeminiContent
 	var systemParts []GeminiPart
+	var firstUserText string
 	strippedThinking := false
 
 	for i, msg := range messages {
@@ -432,9 +428,9 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 			role = "model"
 		}
 
-		parts, strippedThisMsg, err := buildParts(msg.Content, toolIDToName, allowDummyThought, multimodalToolResults)
+		parts, strippedThisMsg, leadingText, err := buildParts(msg.Content, toolIDToName, allowDummyThought, multimodalToolResults)
 		if err != nil {
-			return nil, nil, false, fmt.Errorf("build parts for message %d: %w", i, err)
+			return nil, nil, false, "", fmt.Errorf("build parts for message %d: %w", i, err)
 		}
 		if strippedThisMsg {
 			strippedThinking = true
@@ -443,6 +439,9 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 		if role == "system" {
 			systemParts = append(systemParts, parts...)
 			continue
+		}
+		if role == "user" && firstUserText == "" {
+			firstUserText = leadingText
 		}
 
 		// 只有 Gemini 模型支持 dummy thinking block workaround
@@ -476,7 +475,7 @@ func buildContents(messages []ClaudeMessage, toolIDToName map[string]string, isT
 		})
 	}
 
-	return contents, systemParts, strippedThinking, nil
+	return contents, systemParts, strippedThinking, firstUserText, nil
 }
 
 // DummyThoughtSignature 用于跳过 Gemini 3 thought_signature 验证
@@ -486,7 +485,7 @@ const DummyThoughtSignature = "skip_thought_signature_validator"
 
 // buildParts 构建消息的 parts
 // allowDummyThought: 只有 Gemini 模型支持 dummy thought signature
-func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDummyThought, multimodalToolResults bool) ([]GeminiPart, bool, error) {
+func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDummyThought, multimodalToolResults bool) ([]GeminiPart, bool, string, error) {
 	var parts []GeminiPart
 	strippedThinking := false
 
@@ -494,18 +493,20 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 	var textContent string
 	if err := json.Unmarshal(content, &textContent); err == nil {
 		if textContent != "(no content)" && strings.TrimSpace(textContent) != "" {
-			parts = append(parts, GeminiPart{Text: strings.TrimSpace(textContent)})
+			text := strings.TrimSpace(textContent)
+			return []GeminiPart{{Text: text}}, false, text, nil
 		}
-		return parts, false, nil
+		return nil, false, "", nil
 	}
 
 	// 解析为内容块数组
 	var blocks []ContentBlock
 	if err := json.Unmarshal(content, &blocks); err != nil {
-		return nil, false, fmt.Errorf("parse content blocks: %w", err)
+		return nil, false, "", fmt.Errorf("parse content blocks: %w", err)
 	}
 
 	var toolResults []GeminiPart
+	leadingToolResult := false
 	for _, block := range blocks {
 		switch block.Type {
 		case "text":
@@ -570,6 +571,9 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 			parts = append(parts, part)
 
 		case "tool_result":
+			if len(parts) == 0 && len(toolResults) == 0 {
+				leadingToolResult = true
+			}
 			// 获取函数名
 			funcName := block.Name
 			if funcName == "" {
@@ -600,8 +604,12 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 		}
 	}
 
-	// Keep parallel responses contiguous without changing the order of other parts.
-	return append(toolResults, parts...), strippedThinking, nil
+	// Session affinity uses the leading part before grouping tool responses.
+	var leadingText string
+	if !leadingToolResult && len(parts) > 0 {
+		leadingText = parts[0].Text
+	}
+	return append(toolResults, parts...), strippedThinking, leadingText, nil
 }
 
 // parseToolResultContent 解析 tool_result 的 content

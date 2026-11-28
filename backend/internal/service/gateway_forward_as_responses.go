@@ -356,8 +356,8 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	if src.OutputTokens > 0 {
 		dst.OutputTokens = src.OutputTokens
 	}
-	if src.OutputTokensDetails != nil {
-		dst.thinkingTokens = src.OutputTokensDetails.ThinkingTokens
+	if src.OutputTokensDetails != nil && src.OutputTokensDetails.ThinkingTokens != nil {
+		dst.thinkingTokens = *src.OutputTokensDetails.ThinkingTokens
 		dst.thinkingTokensPresent = true
 	}
 }
@@ -434,7 +434,7 @@ func normalizeAnthropicEventUsageForResponses(event *apicompat.AnthropicStreamEv
 		dst.CacheCreationInputTokensPresent = true
 		dst.CacheCreation = nil
 		if usage.thinkingTokensPresent {
-			dst.OutputTokensDetails = &apicompat.AnthropicOutputTokensDetails{ThinkingTokens: usage.thinkingTokens}
+			dst.OutputTokensDetails = &apicompat.AnthropicOutputTokensDetails{ThinkingTokens: &usage.thinkingTokens}
 		}
 	}
 	normalize(event.Usage)

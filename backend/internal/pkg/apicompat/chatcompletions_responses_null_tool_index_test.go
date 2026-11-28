@@ -129,6 +129,34 @@ func TestStream_LateToolIDDoesNotReserveAnUnannouncedOutputIndex(t *testing.T) {
 	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
 }
 
+func TestStream_IndexedContinuationFindsPreviouslyUnindexedToolCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"key\":"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	output := requireChatStreamOutputOrder(t, events)
+	require.Len(t, output, 1)
+	require.Equal(t, "call_a", output[0].CallID)
+	require.JSONEq(t, `{"key":1}`, output[0].Arguments)
+}
+
+func TestStream_UnannouncedCustomToolAllowsFreeFormInput(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	state.CustomTools = map[string]bool{"edit": true}
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"edit","arguments":"replace that line"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
+	output := requireChatStreamOutputOrder(t, events)
+	require.Len(t, output, 1)
+	require.Equal(t, "custom_tool_call", output[0].Type)
+	require.Equal(t, "replace that line", output[0].Input)
+}
+
 func requireChatStreamOutputOrder(t *testing.T, events []ResponsesStreamEvent) []ResponsesOutput {
 	t.Helper()
 	last := events[len(events)-1]

@@ -56,7 +56,7 @@ func TestBuildParts_ThinkingBlockWithoutSignature(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			toolIDToName := make(map[string]string)
-			parts, _, err := buildParts(json.RawMessage(tt.content), toolIDToName, tt.allowDummyThought, false)
+			parts, _, _, err := buildParts(json.RawMessage(tt.content), toolIDToName, tt.allowDummyThought, false)
 
 			if err != nil {
 				t.Fatalf("buildParts() error = %v", err)
@@ -106,7 +106,7 @@ func TestBuildParts_ToolUseSignatureHandling(t *testing.T) {
 
 	t.Run("Gemini preserves provided tool_use signature", func(t *testing.T) {
 		toolIDToName := make(map[string]string)
-		parts, _, err := buildParts(json.RawMessage(content), toolIDToName, true, false)
+		parts, _, _, err := buildParts(json.RawMessage(content), toolIDToName, true, false)
 		if err != nil {
 			t.Fatalf("buildParts() error = %v", err)
 		}
@@ -123,7 +123,7 @@ func TestBuildParts_ToolUseSignatureHandling(t *testing.T) {
 			{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
 		]`
 		toolIDToName := make(map[string]string)
-		parts, _, err := buildParts(json.RawMessage(contentNoSig), toolIDToName, true, false)
+		parts, _, _, err := buildParts(json.RawMessage(contentNoSig), toolIDToName, true, false)
 		if err != nil {
 			t.Fatalf("buildParts() error = %v", err)
 		}
@@ -137,7 +137,7 @@ func TestBuildParts_ToolUseSignatureHandling(t *testing.T) {
 
 	t.Run("Claude model - preserve valid signature for tool_use", func(t *testing.T) {
 		toolIDToName := make(map[string]string)
-		parts, _, err := buildParts(json.RawMessage(content), toolIDToName, false, false)
+		parts, _, _, err := buildParts(json.RawMessage(content), toolIDToName, false, false)
 		if err != nil {
 			t.Fatalf("buildParts() error = %v", err)
 		}
@@ -652,7 +652,7 @@ func TestBuildParts_DocumentBecomesInlineData(t *testing.T) {
 		{"type":"text","text":"read this"},
 		{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}
 	]`
-	parts, stripped, err := buildParts(json.RawMessage(content), map[string]string{}, true, false)
+	parts, stripped, _, err := buildParts(json.RawMessage(content), map[string]string{}, true, false)
 	require.NoError(t, err)
 	require.False(t, stripped)
 	require.Len(t, parts, 2)
@@ -767,7 +767,7 @@ func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
 				{"type":"text","text":"Caption for the standalone image."},
 				{"type":"tool_result","tool_use_id":"image-2","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"JVBERi0="}}]}
 			]`)
-			parts, stripped, err := buildParts(content, map[string]string{"image-1": "Read", "image-2": "Read"}, true, multimodal)
+			parts, stripped, _, err := buildParts(content, map[string]string{"image-1": "Read", "image-2": "Read"}, true, multimodal)
 			require.NoError(t, err)
 			require.False(t, stripped)
 			for i, id := range []string{"image-1", "image-2"} {
@@ -792,4 +792,23 @@ func TestBuildParts_ParallelResultsWithInterleavedNotice(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTransformClaudeToGemini_ToolGroupingPreservesSessionAffinity(t *testing.T) {
+	request := &ClaudeRequest{
+		Model: "gemini-2.5-flash",
+		Messages: []ClaudeMessage{
+			{Role: "assistant", Content: json.RawMessage(`[{"type":"tool_use","name":"Read","id":"read_1","input":{}}]`)},
+			{Role: "user", Content: json.RawMessage(`[
+				{"type":"text","text":"Stable conversation."},
+				{"type":"tool_result","tool_use_id":"read_1","content":"Result"}
+			]`)},
+		},
+	}
+	body, err := TransformClaudeToGemini(request, "project-1", request.Model)
+	require.NoError(t, err)
+	var converted V1InternalRequest
+	require.NoError(t, json.Unmarshal(body, &converted))
+	require.Equal(t, generateStableSessionID("Stable conversation."), converted.Request.SessionID)
+	require.NotNil(t, converted.Request.Contents[1].Parts[0].FunctionResponse)
 }

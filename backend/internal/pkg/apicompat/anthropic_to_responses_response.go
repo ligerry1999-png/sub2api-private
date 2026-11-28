@@ -162,8 +162,8 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 			CachedTokens: resp.Usage.CacheReadInputTokens,
 		}
 	}
-	if details := resp.Usage.OutputTokensDetails; details != nil {
-		out.Usage.OutputTokensDetails = responsesReasoningTokensDetails(details.ThinkingTokens, resp.Usage.OutputTokens)
+	if details := resp.Usage.OutputTokensDetails; details != nil && details.ThinkingTokens != nil {
+		out.Usage.OutputTokensDetails = responsesReasoningTokensDetails(*details.ThinkingTokens, resp.Usage.OutputTokens)
 	}
 
 	return out
@@ -358,8 +358,8 @@ func anthToResHandleMessageStart(evt *AnthropicStreamEvent, state *AnthropicEven
 		if evt.Message.Usage.CacheReadInputTokens > 0 {
 			state.CacheReadInputTokens = evt.Message.Usage.CacheReadInputTokens
 		}
-		if details := evt.Message.Usage.OutputTokensDetails; details != nil {
-			state.ReasoningTokens = details.ThinkingTokens
+		if details := evt.Message.Usage.OutputTokensDetails; details != nil && details.ThinkingTokens != nil {
+			state.ReasoningTokens = *details.ThinkingTokens
 		}
 		state.mergeCacheCreationUsage(evt.Message.Usage)
 	}
@@ -629,8 +629,8 @@ func anthToResHandleMessageDelta(evt *AnthropicStreamEvent, state *AnthropicEven
 		if evt.Usage.CacheReadInputTokens > 0 {
 			state.CacheReadInputTokens = evt.Usage.CacheReadInputTokens
 		}
-		if details := evt.Usage.OutputTokensDetails; details != nil {
-			state.ReasoningTokens = details.ThinkingTokens
+		if details := evt.Usage.OutputTokensDetails; details != nil && details.ThinkingTokens != nil {
+			state.ReasoningTokens = *details.ThinkingTokens
 		}
 		state.mergeCacheCreationUsage(*evt.Usage)
 	}

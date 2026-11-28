@@ -208,7 +208,7 @@ type AnthropicCacheCreation struct {
 
 // AnthropicOutputTokensDetails is Anthropic's usage.output_tokens_details.
 type AnthropicOutputTokensDetails struct {
-	ThinkingTokens int `json:"thinking_tokens"`
+	ThinkingTokens *int `json:"thinking_tokens,omitempty"`
 }
 
 // AnthropicUsage holds token counts in Anthropic format.

@@ -1712,6 +1712,13 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 		if state.toolIsCustom[idx] || state.toolIsToolSearch[idx] {
 			continue
 		}
+		if !state.toolAnnounced[idx] {
+			name := toolCall.Function.Name
+			_, custom := customToolCallName(name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
+			if custom || (state.ToolSearchDeclared && name == toolSearchProxyName) {
+				continue
+			}
+		}
 		arguments := strings.TrimSpace(toolCall.Function.Arguments)
 		if arguments == "" {
 			continue
@@ -1733,6 +1740,14 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 	if toolCall.Index != nil {
 		if slot, exists := state.toolCallSlotsByIndex[*toolCall.Index]; exists {
 			return slot
+		}
+		if toolCall.Function.Name == "" {
+			slot := *toolCall.Index
+			if prior := state.ToolCalls[slot]; prior != nil && prior.Index == nil &&
+				(toolCall.ID == "" || !state.toolCallHasUpstreamID[slot]) {
+				state.toolCallSlotsByIndex[*toolCall.Index] = slot
+				return slot
+			}
 		}
 	}
 	if toolCall.ID != "" {
