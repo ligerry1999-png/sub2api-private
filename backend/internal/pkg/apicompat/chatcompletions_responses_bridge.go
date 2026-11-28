@@ -1770,6 +1770,11 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		last := state.lastToolCallSlot
 		if state.hasUnindexedToolCall {
 			last = state.lastUnindexedToolCall
+		} else if toolCall.ID == "" && toolCall.Function.Name == "" {
+			// Keep the implicit index zero used by legacy indexed streams.
+			if slot, exists := state.toolCallSlotsByIndex[0]; exists {
+				return slot
+			}
 		}
 		if previous := state.ToolCalls[last]; previous != nil {
 			continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
