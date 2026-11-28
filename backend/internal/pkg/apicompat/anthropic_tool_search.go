@@ -1,9 +1,9 @@
 package apicompat
 
 import (
-	"bytes"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -294,10 +294,9 @@ func sameOptionalJSON(a, b string) bool {
 	if a == "" || b == "" || a == b {
 		return true
 	}
-	var left, right bytes.Buffer
-	return json.Compact(&left, []byte(a)) == nil &&
-		json.Compact(&right, []byte(b)) == nil &&
-		bytes.Equal(left.Bytes(), right.Bytes())
+	left, leftOK := decodeToolJSON([]byte(a))
+	right, rightOK := decodeToolJSON([]byte(b))
+	return leftOK && rightOK && reflect.DeepEqual(left, right)
 }
 
 func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {

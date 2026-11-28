@@ -749,7 +749,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 			return toolOutputMediaMarker, []ChatContentPart{toolOutputImagePart(outputString)}, true
 		}
 
-		nested, ok := decodeToolOutputJSON([]byte(outputString))
+		nested, ok := decodeToolJSON([]byte(outputString))
 		if !ok {
 			return "", nil, false
 		}
@@ -764,7 +764,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 		return string(encoded), media, true
 	}
 
-	value, ok := decodeToolOutputJSON(outputRaw)
+	value, ok := decodeToolJSON(outputRaw)
 	if !ok {
 		return "", nil, false
 	}
@@ -779,7 +779,7 @@ func extractToolOutputMedia(outputRaw json.RawMessage) (string, []ChatContentPar
 	return string(encoded), media, true
 }
 
-func decodeToolOutputJSON(raw []byte) (any, bool) {
+func decodeToolJSON(raw []byte) (any, bool) {
 	if !json.Valid(raw) {
 		return nil, false
 	}
@@ -1795,8 +1795,9 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				zero := state.ToolCalls[slot]
 				name := toolCall.Function.Name
 				zeroName := zero.Function.Name
+				identityOnly := strings.TrimSpace(toolCall.Function.Arguments) == ""
 				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
-					!json.Valid([]byte(zero.Function.Arguments)))
+					identityOnly || !json.Valid([]byte(zero.Function.Arguments)))
 				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) {
 					return slot
 				}

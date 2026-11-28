@@ -173,12 +173,12 @@ func TestBufferedToolSearchCompletesPartialTerminalOutput(t *testing.T) {
 func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
 	doneItem := ResponsesOutput{
 		Type: "tool_search_call", CallID: "call_search", Status: "completed",
-		Execution: "client", Arguments: `{"query":"docs"}`,
+		Execution: "client", Arguments: `{"query":"docs","max_results":5}`,
 	}
 	terminalItem := doneItem
 	terminalItem.CallID = ""
 	terminalItem.ID = "toolsearch_1"
-	terminalItem.Arguments = `{"query": "docs"}`
+	terminalItem.Arguments = `{"max_results": 5, "query": "docs"}`
 	done := &ResponsesStreamEvent{Type: "response.output_item.done", Item: &doneItem}
 	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{terminalItem}}
 	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: resp}
