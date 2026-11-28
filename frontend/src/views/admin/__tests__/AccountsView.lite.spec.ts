@@ -11,6 +11,7 @@ const {
   getById,
   getBatchTodayStats,
   getBatchUsage,
+  getUsage,
   getUpstreamBillingProbeSettings,
   getAllProxies,
   getAllGroups,
@@ -25,6 +26,7 @@ const {
   getById: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getBatchUsage: vi.fn(),
+  getUsage: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
   getAllGroups: vi.fn(),
@@ -43,6 +45,7 @@ vi.mock('@/api/admin', () => ({
       listWithEtag,
       getBatchTodayStats,
       getBatchUsage,
+      getUsage,
       getUpstreamBillingProbeSettings,
       delete: vi.fn(),
       batchClearError: vi.fn(),
@@ -174,6 +177,7 @@ describe('admin AccountsView lite account list', () => {
     getById.mockReset().mockResolvedValue(fullAccount)
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getBatchUsage.mockReset().mockResolvedValue({ usage: { '42': { five_hour: { utilization: 21 }, seven_day: { utilization: 31 } } }, errors: {} })
+    getUsage.mockReset()
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({ enabled: true })
     getAllProxies.mockReset().mockResolvedValue([])
     getAllGroups.mockReset().mockResolvedValue([{ id: 7, name: 'codex', platform: 'openai' }])
@@ -418,6 +422,47 @@ describe('admin AccountsView lite account list', () => {
 
     expect(getBatchUsage).toHaveBeenCalledTimes(1)
     expect(getBatchUsage).toHaveBeenCalledWith([43], false)
+    wrapper.unmount()
+  })
+
+  it('keeps the confirmed Antigravity quota visible through a pending and failed list refresh', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    const account = { ...listRow, platform: 'antigravity' }
+    const quota = (utilization: number) => ({
+      antigravity_quota_groups: [{ key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization }] }]
+    })
+    const freshQuota = quota(72)
+    let failBatch!: (error: Error) => void
+    getBatchUsage.mockResolvedValueOnce({ usage: { '42': quota(51) }, errors: {} })
+    getBatchUsage.mockReturnValueOnce(new Promise((_, reject) => { failBatch = reject }))
+    getUsage.mockResolvedValueOnce(freshQuota)
+    listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapper = mountView(true, true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.text()).toContain('51%')
+
+    await wrapper.get('[data-testid="antigravity-active-query"]').trigger('click')
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledWith(42, 'active', true)
+    expect(wrapper.getComponent({ name: 'AccountUsageCell' }).props('batchedUsage')).toMatchObject(freshQuota)
+    expect(wrapper.text()).toContain('72%')
+
+    await wrapper.get('[data-test="manual-refresh"]').trigger('click')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getBatchUsage).toHaveBeenLastCalledWith([42], true)
+    expect(wrapper.getComponent({ name: 'AccountUsageCell' }).props('batchedUsageLoading')).toBe(true)
+    expect(wrapper.text()).toContain('72%')
+    failBatch(new Error('simulated test failure'))
+    await flushPromises()
+    expect(wrapper.getComponent({ name: 'AccountUsageCell' }).props('batchedUsageLoading')).toBe(false)
+    expect(wrapper.text()).toContain('72%')
+    expect(wrapper.get('[role="alert"]').text()).toBe('Failed')
     wrapper.unmount()
   })
 

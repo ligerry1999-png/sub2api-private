@@ -308,7 +308,7 @@
       </div>
 
       <!-- Loading state -->
-      <div v-else-if="loading" class="space-y-1.5">
+      <div v-else-if="loading && !usageInfo" class="space-y-1.5">
         <div class="flex items-center gap-1">
           <div class="h-3 w-[32px] animate-pulse rounded bg-gray-200 dark:bg-gray-700"></div>
           <div class="h-1.5 w-8 animate-pulse rounded-full bg-gray-200 dark:bg-gray-700"></div>
@@ -317,7 +317,7 @@
       </div>
 
       <!-- Error state -->
-      <div v-else-if="error" class="text-xs text-red-500">
+      <div v-else-if="error && !usageInfo" class="text-xs text-red-500">
         {{ error }}
       </div>
 
@@ -418,7 +418,9 @@
           </svg>
           {{ t('admin.accounts.usageWindow.activeQuery') }}
         </button>
-        <div v-if="activeQueryError" role="alert" class="text-xs text-red-500">{{ activeQueryError }}</div>
+        <div v-if="activeQueryError || (error && usageInfo)" role="alert" class="text-xs text-red-500">
+          {{ activeQueryError || error }}
+        </div>
       </div>
     </template>
 
