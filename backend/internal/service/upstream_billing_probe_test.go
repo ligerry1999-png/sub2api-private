@@ -1362,34 +1362,46 @@ func TestUpstreamBillingGroupSyncSharesOneProbeAndPreservesLocalFields(t *testin
 	}
 }
 
-func TestUpstreamBillingProbeRefreshesRateWhenGroupTextIsTooLarge(t *testing.T) {
-	rate := 1.0
-	account := &Account{ID: 17, Name: "local", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
-		RateMultiplier: &rate,
-		Credentials:    map[string]any{"api_key": "key", "base_url": "https://upstream.example"},
-		Extra: map[string]any{
-			UpstreamBillingProbeEnabledExtraKey:     true,
-			UpstreamBillingRateSyncEnabledExtraKey:  true,
-			UpstreamBillingGroupSyncEnabledExtraKey: true,
-		},
-	}
+func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 	body := `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_rate_multiplier":0.5,"resolved_rate_multiplier":0.5,"effective_rate_multiplier":0.5,"peak_rate_enabled":false,"observed_at":"2026-07-13T01:00:00Z"}`
 	oversized := strings.TrimSuffix(body, "}") + `,"group_description":"` + strings.Repeat("x", upstreamBillingProbeMaxBodyBytes) + `"}`
-	upstream := &httpUpstreamRecorder{responses: []*http.Response{
-		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(oversized))},
-		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))},
-	}}
-	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
-	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+	for _, tc := range []struct {
+		name       string
+		statusCode int
+		body       string
+	}{
+		{"oversized group text", http.StatusOK, oversized},
+		{"older upstream rejects the query", http.StatusBadRequest, `{"error":"include is not supported"}`},
+		{"older upstream rejects the value", http.StatusUnprocessableEntity, `{"error":"unsupported include value"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rate := 1.0
+			account := &Account{ID: 17, Name: "local", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+				RateMultiplier: &rate,
+				Credentials:    map[string]any{"api_key": "key", "base_url": "https://upstream.example"},
+				Extra: map[string]any{
+					UpstreamBillingProbeEnabledExtraKey:     true,
+					UpstreamBillingRateSyncEnabledExtraKey:  true,
+					UpstreamBillingGroupSyncEnabledExtraKey: true,
+				},
+			}
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				{StatusCode: tc.statusCode, Body: io.NopCloser(strings.NewReader(tc.body))},
+				{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))},
+			}}
+			repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+			svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
 
-	snapshot, err := svc.probeScheduledAccount(t.Context(), account.ID, 30)
-	require.NoError(t, err)
-	require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
-	require.Len(t, upstream.requests, 2)
-	require.Equal(t, "group", upstream.requests[0].URL.Query().Get("include"))
-	require.Empty(t, upstream.requests[1].URL.Query().Get("include"))
-	require.Equal(t, "local", account.Name)
-	require.Equal(t, 0.5, *account.RateMultiplier)
+			snapshot, err := svc.probeScheduledAccount(t.Context(), account.ID, 30)
+			require.NoError(t, err)
+			require.Equal(t, UpstreamBillingProbeStatusOK, snapshot.Status)
+			require.Len(t, upstream.requests, 2)
+			require.Equal(t, "group", upstream.requests[0].URL.Query().Get("include"))
+			require.Empty(t, upstream.requests[1].URL.Query().Get("include"))
+			require.Equal(t, "local", account.Name)
+			require.Equal(t, 0.5, *account.RateMultiplier)
+		})
+	}
 }
 
 func TestUpstreamBillingGroupInfoNeverReturnsTextPostgresRejects(t *testing.T) {
