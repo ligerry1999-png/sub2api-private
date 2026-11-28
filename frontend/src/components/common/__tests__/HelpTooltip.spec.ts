@@ -113,6 +113,26 @@ describe('HelpTooltip', () => {
     expect(getTooltipElement().style.display).toBe('none')
   })
 
+  it.each([true, false])('skips CSS-hidden tooltip links when tabbing, visible link %s', async (showLink) => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      slots: {
+        trigger: '<button type="button">Help</button>',
+        default: '<a href="#hidden" style="display:none">Hidden</a>' +
+          '<div style="display:none"><a href="#hidden-parent">Hidden parent</a></div>' +
+          (showLink ? '<a href="#shown">Shown</a>' : '')
+      }
+    })
+    const trigger = wrapper.get('button').element
+    trigger.focus()
+    await nextTick()
+    const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    trigger.dispatchEvent(event)
+    const expectedFocus = showLink ? getTooltipElement().querySelector('[href="#shown"]') : trigger
+    expect(document.activeElement).toBe(expectedFocus)
+    expect(event.defaultPrevented).toBe(showLink)
+  })
+
   it('does not include the hover bridge when fitting the tooltip above its trigger', async () => {
     const wrapper = mount(HelpTooltip, { props: { content: 'copyable details' } })
     const trigger = wrapper.get('.group')

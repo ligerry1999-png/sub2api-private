@@ -77,23 +77,33 @@ function onFocusOut(event: FocusEvent) {
   closeTooltip()
 }
 
+function hasHiddenDisplay(element: HTMLElement): boolean {
+  for (let current: HTMLElement | null = element; current; current = current.parentElement) {
+    if (getComputedStyle(current).display === 'none') return true
+  }
+  return false
+}
+
 function tooltipTabStops() {
   const candidates = tooltipRef.value?.querySelectorAll<HTMLElement>(
     'a[href], button, input:not([type="hidden"]), select, textarea, [tabindex]'
   )
   return Array.from(candidates ?? []).filter((element) => (
     element.tabIndex >= 0 && !element.matches(':disabled') &&
-    !element.closest('[hidden], [inert]') && getComputedStyle(element).visibility === 'visible'
+    !element.closest('[hidden], [inert]') && getComputedStyle(element).visibility === 'visible' &&
+    !hasHiddenDisplay(element)
   ))
 }
 
 function onTriggerTab(event: KeyboardEvent) {
   if (!show.value || props.trigger !== 'hover' || event.shiftKey || !(event.target instanceof HTMLElement)) return
-  const first = tooltipTabStops()[0]
-  if (!first) return
-  tabOrigin = event.target
-  event.preventDefault()
-  first.focus()
+  for (const stop of tooltipTabStops()) {
+    stop.focus()
+    if (document.activeElement !== stop) continue
+    tabOrigin = event.target
+    event.preventDefault()
+    return
+  }
 }
 
 function onTooltipTab(event: KeyboardEvent) {
