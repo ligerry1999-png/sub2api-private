@@ -95,11 +95,10 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID bool) 
 	if parts > 0 {
 		// A form preamble can start with a brace or bracket. Only a valid
 		// leading JSON value participates in the JSON member scan.
-		var firstValue json.RawMessage
-		if err := json.NewDecoder(bytes.NewReader(doc)).Decode(&firstValue); err != nil {
+		doc = leadingJSONValue(doc)
+		if doc == nil {
 			return field, conflict
 		}
-		doc = firstValue
 	}
 	if jsonField, jsonConflict := scanDuplicateMember(doc, foldMetadataUserID); jsonConflict {
 		return jsonField, true
@@ -114,6 +113,14 @@ func conflictingField(contentType string, body []byte, foldMetadataUserID bool) 
 	}
 	// The same body has different JSON and multipart interpretations.
 	return "Content-Type", true
+}
+
+func leadingJSONValue(doc []byte) []byte {
+	var firstValue json.RawMessage
+	if err := json.NewDecoder(bytes.NewReader(doc)).Decode(&firstValue); err != nil {
+		return nil
+	}
+	return firstValue
 }
 
 // maxConflictDepth 与 encoding/json 的嵌套上限一致。

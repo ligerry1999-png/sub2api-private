@@ -40,9 +40,9 @@ func MemoryLimitBytes() uint64 {
 }
 
 // cgroupMemoryLimit returns the tightest memory limit on this process's cgroup
-// path, or noCgroupMemoryLimit when unlimited or unavailable. A parent's limit applies to its
-// children (e.g. a systemd slice), so every level up to the mount root is
-// checked, for both the v2 unified hierarchy and the v1 memory controller.
+// path, noCgroupMemoryLimit when unlimited or unavailable, or 0 when the process
+// path cannot be resolved across an inherited namespace mount. A parent's limit
+// applies to its children, so each visible ancestor is checked.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	unified, memory := cgroupMemoryMounts(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), root)
 	unifiedPath, memoryPath := "/", "/"
@@ -108,6 +108,8 @@ func cgroupMemoryMounts(mountInfoFile, defaultRoot string) (unified, memory []cg
 
 func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string) uint64 {
 	limit := noCgroupMemoryLimit
+	resolved := false
+	inherited := false
 	for _, mount := range mounts {
 		root := strings.TrimSuffix(mount.root, "/")
 		relative, ok := strings.CutPrefix(groupPath, root+"/")
@@ -115,12 +117,19 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 			relative, ok = "", true
 		}
 		if ok {
+			resolved = true
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, relative, limitFile))
 		} else if root != "" && strings.ReplaceAll(root, "/..", "") == "" {
 			// A mount inherited across a cgroup namespace boundary can expose
-			// an ancestor root as /.. (or multiple parent components).
+			// an ancestor root as /.. without exposing the namespace root's name.
+			inherited = true
 			limit = min(limit, cgroupPathMemoryLimit(mount.point, "", limitFile))
 		}
+	}
+	if inherited && !resolved {
+		// The ancestor cap cannot establish the process cap. Use the existing
+		// default ingress budget when no visible mount exposes the process path.
+		return 0
 	}
 	return limit
 }

@@ -253,7 +253,10 @@ func TestFromBodyCandidatesMultipartDuplicateFields(t *testing.T) {
 	_ = writer.WriteField("session", `{"model":"live-b"}`)
 	_ = writer.Close()
 
-	models, sessions := multipartModelCandidates(writer.FormDataContentType(), body.Bytes())
+	models, sessions, hasParts := multipartModelCandidates(writer.FormDataContentType(), body.Bytes())
+	if !hasParts {
+		t.Fatal("expected parseable multipart fields")
+	}
 	if len(models) != 2 || models[0] != "gpt-image-1" || models[1] != "gpt-image-1.5" {
 		t.Fatalf("duplicate model fields must all be candidates, got %#v", models)
 	}
@@ -309,9 +312,11 @@ func TestFromBodyCandidatesFollowsWhatJSONHandlersParse(t *testing.T) {
 // 回归：multipart handler 跳过首个 boundary 之前的前导内容，前导内容是 JSON 时
 // 白名单必须同时看到表单里的 model，不能只取 JSON 解读。
 func TestFromBodyCandidatesMultipartWithJSONPreamble(t *testing.T) {
-	body := []byte("{}\r\n--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-2\r\n--B--\r\n")
-	got := FromBodyCandidates("/v1/images/edits", "multipart/form-data; boundary=B", body)
-	if len(got) != 1 || got[0] != "gpt-image-2" {
-		t.Fatalf("candidates = %v, want [gpt-image-2]", got)
+	for _, preamble := range []string{"{}", `{"model":"draft", invalid example}`} {
+		body := []byte(preamble + "\r\n--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-2\r\n--B--\r\n")
+		got := FromBodyCandidates("/v1/images/edits", "multipart/form-data; boundary=B", body)
+		if len(got) != 1 || got[0] != "gpt-image-2" {
+			t.Fatalf("preamble %q: candidates = %v, want [gpt-image-2]", preamble, got)
+		}
 	}
 }

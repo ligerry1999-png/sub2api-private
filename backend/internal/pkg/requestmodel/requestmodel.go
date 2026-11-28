@@ -14,7 +14,6 @@ package requestmodel
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -45,7 +44,14 @@ func IsLiveRequestRoute(routePath string) bool {
 // （为空回落 session 候选）。候选包含重复键、大小写变体的全部出现。
 func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 	var topLevel, session []string
-	if doc := TrimUTF8BOM(body); LooksLikeJSON(doc) {
+	models, sessions, hasParts := multipartModelCandidates(contentType, body)
+	doc := TrimUTF8BOM(body)
+	if hasParts && LooksLikeJSON(doc) {
+		// A form can have a text preamble. Only valid leading JSON can supply
+		// an additional interpretation of an otherwise parseable form.
+		doc = leadingJSONValue(doc)
+	}
+	if LooksLikeJSON(doc) {
 		// 按内容识别 JSON，不看 Content-Type：JSON handler 不校验请求头，且宽容
 		// 读取会剥掉 BOM，两者都不能成为绕过准入的手段。gjson 只读首个顶层值。
 		// 同步解析时复用请求字节，返回的模型名独立拥有字符串。
@@ -53,14 +59,8 @@ func FromBodyCandidates(routePath, contentType string, body []byte) []string {
 		topLevel = jsonModelCandidates(root)
 		session = jsonSessionModelCandidates(root)
 	}
-	if isMultipartContentType(contentType) {
-		// multipart handler 跳过首个 boundary 之前的前导内容（可以是任意 JSON），
-		// 所以两种解读的候选都要收集。只有声明为 multipart 时才按 multipart 解析，
-		// 不对非 multipart 字节流做 gjson 部分扫描。
-		models, sessions := multipartModelCandidates(contentType, body)
-		topLevel = append(topLevel, models...)
-		session = append(session, sessionModelCandidates(sessions)...)
-	}
+	topLevel = append(topLevel, models...)
+	session = append(session, sessionModelCandidates(sessions)...)
 
 	if IsLiveRequestRoute(routePath) {
 		if len(session) > 0 {
@@ -172,24 +172,22 @@ func sessionModelCandidates(rawSessions []string) []string {
 
 // multipartModelCandidates 返回 multipart 表单中全部 "model" 字段值与全部
 // "session" 字段原始值，按出现顺序保留重复，覆盖取首个或末个字段的两类 handler。
-func multipartModelCandidates(contentType string, body []byte) (models, sessions []string) {
+func multipartModelCandidates(contentType string, body []byte) (models, sessions []string, hasParts bool) {
 	mediaType, params, err := mime.ParseMediaType(strings.TrimSpace(contentType))
 	if err != nil || !strings.EqualFold(mediaType, "multipart/form-data") {
-		return nil, nil
+		return nil, nil, false
 	}
 	boundary := strings.TrimSpace(params["boundary"])
 	if boundary == "" {
-		return nil, nil
+		return nil, nil, false
 	}
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
 	for {
 		part, err := reader.NextPart()
-		if errors.Is(err, io.EOF) {
-			return models, sessions
-		}
 		if err != nil {
-			return models, sessions
+			return models, sessions, hasParts
 		}
+		hasParts = true
 		fieldName := strings.TrimSpace(part.FormName())
 		if part.FileName() != "" || (fieldName != "model" && fieldName != "session") {
 			continue
