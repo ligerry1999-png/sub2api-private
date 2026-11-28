@@ -282,7 +282,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		account = latest
 		selection.Account = latest
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, selection.StickyGroupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
@@ -307,7 +307,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			if reqStream {
-				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(requestCtx, apiKey.GroupID, sessionHash, account.ID)
+				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(requestCtx, selection.StickyGroupID, sessionHash, account.ID)
 			}
 			result, err = h.antigravityGatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
 		} else {
@@ -390,7 +390,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			)
 			// The response is already committed, so the client retries; send that
 			// retry through scheduling again instead of back to this account.
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), apiKey.GroupID, sessionHash, account.ID, stickyRevision, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), selection.StickyGroupID, sessionHash, account.ID, stickyRevision, err)
 			if result != nil {
 				submitForwardUsage(result)
 			}
@@ -398,6 +398,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		h.gatewayService.ConfirmAntigravityCompatStickyBinding(context.WithoutCancel(requestCtx), selection.StickyGroupID, sessionHash, account.ID, stickyRevision)
 		submitForwardUsage(result)
 		return
 	}

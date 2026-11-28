@@ -113,6 +113,40 @@ func (c *compatStickyRevisionCache) CompareAndDeleteSessionAccountID(_ context.C
 	return true, nil
 }
 
+func (c *compatStickyRevisionCache) CompareAndBindSessionAccountID(_ context.Context, _ int64, sessionHash string, accountID int64, _ time.Duration) (bool, error) {
+	if current := c.sessionBindings[sessionHash]; current != 0 && current != accountID {
+		return false, nil
+	}
+	c.sessionBindings[sessionHash] = accountID
+	c.revision = ""
+	return true, nil
+}
+
+func TestAntigravityCompatibleStickyBindingSurvivesSuccessfulStream(t *testing.T) {
+	ctx := t.Context()
+	const session = "overlapping-streams"
+	emptyStream := newAntigravityCompatCommittedNoContentError("empty stream")
+	for _, failureFirst := range []bool{false, true} {
+		cache := &compatStickyRevisionCache{
+			stubGatewayCache: stubGatewayCache{sessionBindings: map[string]int64{session: 5}},
+			revision:         "successful-stream",
+		}
+		svc := &GatewayService{cache: cache}
+		revision := svc.MarkAntigravityCompatStickyBinding(ctx, nil, session, 5)
+		cache.revision = "failed-stream"
+		if failureFirst {
+			require.True(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, nil, session, 5, "failed-stream", emptyStream))
+		}
+		svc.ConfirmAntigravityCompatStickyBinding(ctx, nil, session, 5, revision)
+		require.False(t, svc.ReleaseStickySessionAfterCommittedNoContent(ctx, nil, session, 5, "failed-stream", emptyStream))
+		require.Equal(t, int64(5), cache.sessionBindings[session])
+
+		cache.sessionBindings[session] = 6
+		svc.ConfirmAntigravityCompatStickyBinding(ctx, nil, session, 5, revision)
+		require.Equal(t, int64(6), cache.sessionBindings[session])
+	}
+}
+
 func TestReleaseStickySessionAfterCommittedNoContent(t *testing.T) {
 	ctx := context.Background()
 	groupID := int64(10)

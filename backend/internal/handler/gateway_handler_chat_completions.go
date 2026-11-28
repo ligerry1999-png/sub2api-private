@@ -280,7 +280,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		account = latest
 		selection.Account = latest
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, selection.StickyGroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
@@ -322,7 +322,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			if reqStream {
-				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(c.Request.Context(), apiKey.GroupID, selectionSessionHash, account.ID)
+				stickyRevision = h.gatewayService.MarkAntigravityCompatStickyBinding(c.Request.Context(), selection.StickyGroupID, selectionSessionHash, account.ID)
 			}
 			result, err = h.antigravityGatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, parsedReq)
 		} else {
@@ -402,7 +402,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				zap.Bool("upstream_error_response_already_written", upstreamErrorAlreadyCommunicated),
 				zap.Error(err),
 			)
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), apiKey.GroupID, selectionSessionHash, account.ID, stickyRevision, err)
+			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), selection.StickyGroupID, selectionSessionHash, account.ID, stickyRevision, err)
 			if result != nil {
 				submitForwardUsage(result)
 			}
@@ -410,6 +410,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		h.gatewayService.ConfirmAntigravityCompatStickyBinding(context.WithoutCancel(c.Request.Context()), selection.StickyGroupID, selectionSessionHash, account.ID, stickyRevision)
 		submitForwardUsage(result)
 		return
 	}

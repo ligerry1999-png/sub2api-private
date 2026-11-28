@@ -53,6 +53,22 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 	return revision
 }
 
+// ConfirmAntigravityCompatStickyBinding retains affinity for a stream that
+// served content. A concurrent request may have marked or removed the same
+// account's binding, which must not override a successful response.
+func (s *GatewayService) ConfirmAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) {
+	if revision == "" {
+		return
+	}
+	cache, ok := s.cache.(GatewayStickySessionCompareCache)
+	if !ok {
+		return
+	}
+	if _, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL); err != nil {
+		slog.Warn("antigravity_compat_sticky_confirmation_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
+	}
+}
+
 // ReleaseStickySessionAfterCommittedNoContent removes only the binding marked
 // by this stream. Another stream or a later refresh can keep the same account.
 func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, err error) bool {

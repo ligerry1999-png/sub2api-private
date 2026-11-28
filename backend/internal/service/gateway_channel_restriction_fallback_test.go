@@ -126,5 +126,7 @@ func TestSelectAccountWithLoadAwareness_UsesFallbackGroupForChannelRestriction(t
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Account)
+	require.NotNil(t, result.StickyGroupID)
+	require.Equal(t, fallbackID, *result.StickyGroupID)
 	require.Equal(t, int64(1), result.Account.ID)
 }
