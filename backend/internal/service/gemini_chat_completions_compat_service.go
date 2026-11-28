@@ -258,11 +258,13 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 	var firstTokenMs *int
 	clientDisconnect := false
 	streamFinished := false
+	var streamErr error
 	if clientStream {
 		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage)
-		if err != nil {
+		if streamRes == nil {
 			return nil, err
 		}
+		streamErr = err
 		usage = streamRes.usage
 		firstTokenMs = streamRes.firstTokenMs
 		clientDisconnect = streamRes.clientDisconnect
@@ -298,7 +300,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		imageCount = 1
 	}
 	// 客户端在收到结束分片前断开时只计已送达的图片：Chat 流不向客户端转发图片。
-	if clientDisconnect && !streamFinished {
+	if (clientDisconnect || streamErr != nil) && !streamFinished {
 		imageCount = 0
 	}
 
@@ -319,7 +321,7 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		ClientDisconnect: clientDisconnect,
 
 		UpstreamPriceMultiplier: VertexUpstreamPriceMultiplier(account, mappedModel, ""),
-	}, nil
+	}, streamErr
 }
 
 func (s *GeminiMessagesCompatService) buildGeminiChatCompletionsUpstreamRequestFunc(
@@ -613,6 +615,8 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	openToolName := ""
 	var toolBoundary geminiToolCallBoundary
 	var seenToolJSON geminiTextDelta
+	var toolParts geminiToolPartQueue
+	toolPartsLimit := resolveUpstreamResponseReadLimit(s.cfg)
 
 	closeOpenBlock := func() bool {
 		if openBlockIndex < 0 {
@@ -664,7 +668,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							usage = *u
 						}
 
-						for _, part := range extractGeminiParts(geminiResp) {
+						parts, partErr := toolParts.add(extractGeminiParts(geminiResp), len(rawBytes), toolPartsLimit)
+						if partErr != nil {
+							finishReason = ""
+							return streamResult(), partErr
+						}
+						for _, part := range parts {
 							if text, ok := part["text"].(string); ok && isGeminiThoughtPart(part) {
 								delta := seenThought.next(text)
 								if delta == "" {
@@ -807,6 +816,10 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		}
 	}
 
+	if len(toolParts.waiting) > 0 {
+		finishReason = ""
+		return streamResult(), errors.New("upstream ended before completing Gemini tool arguments")
+	}
 	if closeOpenBlock() {
 		return streamResult(), nil
 	}

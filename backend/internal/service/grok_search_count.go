@@ -93,7 +93,9 @@ func grokSearchCountFromUsage(usage gjson.Result) (int, bool) {
 func grokSearchCountFromTerminalUsage(data []byte) (int, bool) {
 	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
 	case "response.completed", "response.incomplete", "response.done":
-		return grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage"))
+		if gjson.ValidBytes(data) {
+			return grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage"))
+		}
 	}
 	return 0, false
 }
@@ -171,15 +173,17 @@ func collectGrokNativeSearchCallKeys(data []byte) []string {
 	}
 	// An empty type means a bare item object without an SSE envelope; anything
 	// else that is not a completion event carries no billable call.
-	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
-	case "response.output_item.done", "response.completed", "response.done", "":
+	eventType := strings.TrimSpace(gjson.GetBytes(data, "type").String())
+	switch eventType {
+	case "response.output_item.done", "response.completed", "response.incomplete", "response.done", "":
 	default:
 		return nil
 	}
 	var keys []string
 	syntheticOrdinals := make(map[string]int)
 	consider := func(item gjson.Result) {
-		if !isGrokNativeSearchOutputItem(item) {
+		if !isGrokNativeSearchOutputItem(item) ||
+			(eventType == "response.incomplete" && !strings.EqualFold(strings.TrimSpace(item.Get("status").String()), "completed")) {
 			return
 		}
 		key := firstNonEmpty(
@@ -223,15 +227,17 @@ func countGrokNativeSearchCallsInSSEDataWithKeys(data []byte) (int, []string) {
 	}
 	// Count once on item completion / completed response, not on every delta.
 	// An empty type is a bare item object without an SSE envelope.
-	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
-	case "response.output_item.done", "response.completed", "response.done", "":
+	eventType := strings.TrimSpace(gjson.GetBytes(data, "type").String())
+	switch eventType {
+	case "response.output_item.done", "response.completed", "response.incomplete", "response.done", "":
 	default:
 		return 0, nil
 	}
 	var keys []string
 	n := 0
 	consider := func(item gjson.Result) {
-		if !isGrokNativeSearchOutputItem(item) {
+		if !isGrokNativeSearchOutputItem(item) ||
+			(eventType == "response.incomplete" && !strings.EqualFold(strings.TrimSpace(item.Get("status").String()), "completed")) {
 			return
 		}
 		n++

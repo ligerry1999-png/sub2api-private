@@ -26,6 +26,7 @@ type refreshAPIAccountRepo struct {
 	getByIDErr              error
 	getByIDCalls            int
 	getByIDErrAfterCall     int
+	getByIDErrOnCall        int
 	getByIDErrAfterCallErr  error
 	updateErr               error
 	updateCalls             int
@@ -45,6 +46,9 @@ func (r *refreshAPIAccountRepo) GetByID(ctx context.Context, _ int64) (*Account,
 		return nil, ctx.Err()
 	}
 	r.getByIDCalls++
+	if r.getByIDCalls == r.getByIDErrOnCall {
+		return nil, context.DeadlineExceeded
+	}
 	if r.getByIDErrAfterCall > 0 && r.getByIDCalls >= r.getByIDErrAfterCall {
 		return nil, r.getByIDErrAfterCallErr
 	}
@@ -872,6 +876,22 @@ func TestRefreshIfNeeded_OpenAICASKeepsConcurrentReauthorization(t *testing.T) {
 	require.Equal(t, "reauthorized-refresh", result.Account.GetOpenAIRefreshToken())
 	require.Equal(t, expected, repo.lastExpectedCredentials)
 	require.Zero(t, repo.updateCalls)
+}
+
+func TestRefreshIfNeeded_OpenAIRetriesReadAfterConfirmedCommit(t *testing.T) {
+	account := openAIRefreshTestAccount()
+	repo := &refreshAPIAccountRepo{account: account, getByIDErrOnCall: 2}
+	executor := &refreshAPIExecutorStub{
+		needsRefresh: true,
+		credentials:  map[string]any{"access_token": "rotated-access", "refresh_token": "rotated-refresh"},
+	}
+	result, err := NewOAuthRefreshAPI(repo, nil).RefreshIfNeeded(t.Context(), account, executor, time.Hour)
+	require.NoError(t, err)
+	require.True(t, result.Refreshed)
+	require.Equal(t, "rotated-access", result.Account.GetOpenAIAccessToken())
+	require.Equal(t, 3, repo.getByIDCalls)
+	require.Equal(t, 1, repo.openAISuccessCASCalls)
+	require.Equal(t, 1, executor.refreshCalls)
 }
 
 func TestRefreshIfNeeded_OpenAIPersistenceFailureContainsProvider(t *testing.T) {

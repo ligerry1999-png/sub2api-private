@@ -26,6 +26,17 @@ func TestGeminiParallelToolStreams(t *testing.T) {
 		{"same_name_no_ids_one_event", [][]string{{`{"name":"read_file","args":{"path":"a"}}`, `{"name":"read_file","args":{"path":"b"}}`}}, []string{`{"path":"a"}`, `{"path":"b"}`}},
 		{"same_name_no_ids_identical_separate_events", [][]string{{`{"name":"read_file","args":{}}`}, {`{"name":"read_file","args":{}}`}}, []string{`{}`, `{}`}},
 		{"same_id_incremental_strings", [][]string{{`{"id":"a","name":"read_file","args":"{\"path\":"}`}, {`{"id":"a","name":"read_file","args":"\"a\"}"}`}}, []string{`{"path":"a"}`}},
+		{"interleaved_identified_fragments", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"two_interleaved_calls_finish_out_of_order", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":"\"b\"}"}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
 		{"no_id_incremental_strings", [][]string{{`{"name":"read_file","args":"{\"path\":"}`}, {`{"name":"read_file","args":"\"a\"}"}`}}, []string{`{"path":"a"}`}},
 		{"same_id_cumulative_and_duplicate", [][]string{{`{"id":"a","name":"read_file","args":"{\"path\":"}`}, {`{"id":"a","name":"read_file","args":"{\"path\":\"a\"}"}`}, {`{"id":"a","name":"read_file","args":{"path":"a"}}`}}, []string{`{"path":"a"}`}},
 		{"anonymous_incremental_then_final_snapshot", [][]string{{`{"name":"read_file","args":"{\"path\":"}`}, {`{"name":"read_file","args":"\"a\"}"}`}, {`{"name":"read_file","args":{"path":"a"}}`}}, []string{`{"path":"a"}`}},

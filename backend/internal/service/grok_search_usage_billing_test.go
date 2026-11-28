@@ -105,6 +105,23 @@ func withGrokUsage(sse, details string) string {
 	return strings.Replace(sse, `"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}`, `"usage":`+grokUsageJSON(details), 1)
 }
 
+func TestGrokSearchCountIgnoresTruncatedTerminalUsage(t *testing.T) {
+	stream := `data: {"type":"response.output_item.done","item":{"type":"web_search_call","call_id":"search_1","status":"completed"}}` + "\n\n" +
+		`data: {"type":"response.output_item.done","item":{"type":"web_search_call","call_id":"search_2","status":"completed"}}` + "\n\n" +
+		`data: {"type":"response.completed","response":{"usage":{"server_side_tool_usage_details":{"web_search_calls":0}}}` + "\n\n"
+	require.Equal(t, 2, countGrokNativeSearchCallsFromSSEBody(stream))
+}
+
+func TestGrokSearchCountIncludesCompletedItemsInIncompleteResponse(t *testing.T) {
+	stream := `data: {"type":"response.incomplete","response":{"output":[
+		{"type":"custom_tool_call","call_id":"xs_completed","status":"completed"},
+		{"type":"custom_tool_call","call_id":"as_pending","status":"in_progress"},
+		{"type":"web_search_call","status":"completed"}
+	]}}`
+	stream = strings.ReplaceAll(stream, "\n", "") + "\n\n"
+	require.Equal(t, 2, countGrokNativeSearchCallsFromSSEBody(stream))
+}
+
 func TestGrokSearchCountFromUsageAcrossEndpoints(t *testing.T) {
 	account := healthyGrokOAuthGatewayTestAccount(4243, "access-token")
 	for _, tc := range grokUsageCases() {

@@ -47,9 +47,13 @@ func TestCollectedGeminiAnswerKeepsOnePartPerToolCallID(t *testing.T) {
 	parts := extractGeminiParts(response)
 	require.Len(t, parts, 2)
 	require.Equal(t, "sig", parts[0]["thoughtSignature"])
-	require.Equal(t, "call_1", parts[0]["functionCall"].(map[string]any)["id"])
-	require.Equal(t, map[string]any{"q": "a"}, parts[0]["functionCall"].(map[string]any)["args"])
-	require.Equal(t, "call_2", parts[1]["functionCall"].(map[string]any)["id"])
+	first, ok := parts[0]["functionCall"].(map[string]any)
+	require.True(t, ok)
+	second, ok := parts[1]["functionCall"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "call_1", first["id"])
+	require.Equal(t, map[string]any{"q": "a"}, first["args"])
+	require.Equal(t, "call_2", second["id"])
 }
 
 func (s *geminiCompatHTTPUpstreamStub) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {

@@ -44,6 +44,7 @@ const (
 	defaultRefreshLockReleaseTimeout        = 2 * time.Second
 	defaultRefreshPostPersistCleanupTimeout = 2 * time.Second
 	defaultOpenAIRefreshPersistTimeout      = 10 * time.Second
+	defaultOpenAIRefreshReadbackTimeout     = 2 * time.Second
 	// Repository snapshot propagation uses its own detached timeout after CAS.
 	defaultRefreshRepositorySyncTimeout = 2 * time.Second
 )
@@ -216,7 +217,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
 				// Reserve lease time for the irreversible rotation's detached save,
 				// cache invalidation and lock release, including request-path calls.
-				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
+				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultOpenAIRefreshReadbackTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
 				if budget <= 0 {
 					return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
 				}
@@ -439,6 +440,13 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		// Read the durable row rather than publishing the pre-refresh scheduling
 		// snapshot; an administrator may have changed the account while we waited.
 		current, err := repo.GetByID(ctx, attempted.ID)
+		if applied && err != nil && !errors.Is(err, ErrAccountNotFound) {
+			// A committed rotation needs only a fresh read retry. Keep the
+			// database write and provider request exactly once.
+			readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(parent), defaultOpenAIRefreshReadbackTimeout)
+			current, err = repo.GetByID(readCtx, attempted.ID)
+			cancelRead()
+		}
 		if err != nil || current == nil || current.ID != attempted.ID {
 			return nil, applied, &providerCycleContainmentRefreshError{err: fmt.Errorf("%w: durable account unavailable after OpenAI refresh", errOAuthRefreshCredentialPersist)}
 		}
