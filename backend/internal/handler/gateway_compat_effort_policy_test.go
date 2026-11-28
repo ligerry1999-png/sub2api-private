@@ -86,13 +86,14 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 		for _, platform := range []string{service.PlatformAnthropic, service.PlatformComposite} {
 			for _, stream := range []bool{false, true} {
 				for _, tc := range []struct {
-					name      string
-					effort    string
-					ceiling   string
-					overLimit string
-					mappings  []service.ReasoningEffortMapping
-					want      string
-					denied    bool
+					name          string
+					effort        string
+					ceiling       string
+					overLimit     string
+					mappings      []service.ReasoningEffortMapping
+					want          string
+					denied        bool
+					invalidStream bool
 				}{
 					{name: "ceiling", effort: "high", ceiling: "medium", want: "medium"},
 					{name: "mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "low"}}, want: "low"},
@@ -101,6 +102,7 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 					{name: "other model mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "low", MatchType: "exact", Model: "other-model"}}, want: "high"},
 					{name: "deny ceiling", effort: "high", ceiling: "medium", overLimit: service.ReasoningEffortOverLimitDeny, denied: true},
 					{name: "deny mapping", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "deny"}}, denied: true},
+					{name: "invalid stream with denied effort", effort: "high", mappings: []service.ReasoningEffortMapping{{From: "high", To: "deny"}}, invalidStream: true},
 					{name: "within ceiling", effort: "low", ceiling: "medium", want: "low"},
 					{name: "no policy", effort: "high", want: "high"},
 					{name: "omitted", ceiling: "medium"},
@@ -136,6 +138,9 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 						}
 
 						request := map[string]any{"model": model, "stream": stream}
+						if tc.invalidStream {
+							request["stream"] = fmt.Sprint(stream)
+						}
 						if endpoint == "chat/completions" {
 							request["messages"] = []map[string]string{{"role": "user", "content": "hello"}}
 							if tc.effort != "" {
@@ -166,15 +171,20 @@ func TestGatewayCompatibilityHandlersReasoningEffortPolicy(t *testing.T) {
 							h.Responses(c)
 						}
 
-						if tc.denied {
-							require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+						if tc.denied || tc.invalidStream {
+							wantStatus, wantError := http.StatusForbidden, "permission_error"
+							if tc.invalidStream {
+								wantStatus, wantError = http.StatusBadRequest, "invalid_request_error"
+								require.Equal(t, invalidStreamFieldTypeMessage, gjson.Get(recorder.Body.String(), "error.message").String())
+							}
+							require.Equal(t, wantStatus, recorder.Code, recorder.Body.String())
 							errorField := "error.type"
 							if endpoint == "responses" {
 								errorField = "error.code"
 							}
-							require.Equal(t, "permission_error", gjson.Get(recorder.Body.String(), errorField).String())
+							require.Equal(t, wantError, gjson.Get(recorder.Body.String(), errorField).String())
 							require.Empty(t, upstream.bodies)
-							require.Zero(t, cache.snapshotCalls.Load(), "local policy denial precedes account selection")
+							require.Zero(t, cache.snapshotCalls.Load(), "local rejection precedes account selection")
 							require.Empty(t, usageRepo.created)
 							require.Empty(t, billingRepo.commands)
 							return
