@@ -183,13 +183,14 @@ func (a *Account) HeaderOverrideValue(lowerName string) (string, bool) {
 // 开启覆写变量后才用 ctx 中的入站请求身份替换；规则见
 // account_header_override_vars.go：非 api_key 账号、或变量取不到值时，该请求头
 // 整条不发送（既有同名头照样删除，客户端无法伪造上报头）。
-func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) {
+// 返回值表示是否有变量请求头未能发送，供缺少用户身份的后台连接测试判断。
+func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) (omittedVariable bool) {
 	if h == nil {
-		return
+		return false
 	}
 	overrides := a.GetHeaderOverrides()
 	if len(overrides) == 0 {
-		return
+		return false
 	}
 	// 覆写名两两不同（大小写不敏感）且各自只操作同名键，应用顺序不影响结果。
 	// 全量 EqualFold 扫描兜底删除任意 casing 的既有键：透传链路可能保留客户端
@@ -203,10 +204,12 @@ func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) {
 		}
 		if variablesEnabled && headerOverrideHasVariable(value) {
 			if !a.supportsHeaderOverrideVariables() {
+				omittedVariable = true
 				continue
 			}
 			expanded, loggable, ok := expandHeaderOverrideTemplate(ctx, value)
 			if !ok {
+				omittedVariable = true
 				continue
 			}
 			value = expanded
@@ -214,6 +217,7 @@ func (a *Account) ApplyHeaderOverrides(ctx context.Context, h http.Header) {
 		}
 		h[resolveWireCasing(name)] = []string{value}
 	}
+	return omittedVariable
 }
 
 // NormalizeHeaderOverrideCredentials 校验并原地规范化 credentials 中的请求头覆写字段。

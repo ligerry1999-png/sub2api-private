@@ -419,8 +419,8 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatch(t *testing.T) {
 	}
 
 	mock.ExpectQuery("DELETE FROM usage_logs").
-		WithArgs(start, end, userID, "gpt-4", 2).
-		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(start.Add(time.Hour)).AddRow(start.Add(2 * time.Hour)))
+		WithArgs(start, end, userID, "gpt-4", 2, "Asia/Shanghai").
+		WillReturnRows(sqlmock.NewRows([]string{"deleted_count"}).AddRow(int64(2)))
 
 	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 2)
 	require.NoError(t, err)
@@ -428,9 +428,7 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatch(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-// 分组日桶失效由 usage_logs 的行级触发器完成，删除批次不显式锁定汇总状态行，
-// 因而不与 usage_logs 写入串行。
-func TestUsageCleanupRepositoryDeleteUsageLogsBatchDoesNotLockGroupRollupState(t *testing.T) {
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchInvalidatesInApplicationTimezone(t *testing.T) {
 	setUsageCleanupRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := &usageCleanupRepository{sql: db}
@@ -439,11 +437,9 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchDoesNotLockGroupRollupState(t
 	end := start.Add(24 * time.Hour)
 	filters := service.UsageCleanupFilters{StartTime: start, EndTime: end}
 
-	mock.ExpectQuery(`(?s)WITH target AS.*DELETE FROM usage_logs.*RETURNING created_at`).
-		WithArgs(start, end, 2).
-		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).
-			AddRow(start.Add(3 * time.Hour)).
-			AddRow(start.Add(4 * time.Hour)))
+	mock.ExpectQuery(`(?s)WITH target AS.*DELETE FROM usage_logs.*RETURNING created_at, group_id.*CROSS JOIN LATERAL invalidate_group_usage_rollups_at\(earliest_group_log, \$4\)`).
+		WithArgs(start, end, 2, "Asia/Shanghai").
+		WillReturnRows(sqlmock.NewRows([]string{"deleted_count"}).AddRow(int64(2)))
 
 	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 2)
 	require.NoError(t, err)
@@ -452,6 +448,7 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchDoesNotLockGroupRollupState(t
 }
 
 func TestUsageCleanupRepositoryDeleteUsageLogsBatchQueryError(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := &usageCleanupRepository{sql: db}
 
@@ -460,7 +457,7 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchQueryError(t *testing.T) {
 	filters := service.UsageCleanupFilters{StartTime: start, EndTime: end}
 
 	mock.ExpectQuery("DELETE FROM usage_logs").
-		WithArgs(start, end, 5).
+		WithArgs(start, end, 5, "Asia/Shanghai").
 		WillReturnError(sql.ErrConnDone)
 
 	_, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 5)

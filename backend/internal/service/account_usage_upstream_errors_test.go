@@ -21,13 +21,16 @@ type upstreamErrorUsageLogRepoStub struct {
 	batchCalls   int
 	dailyCalls   int
 	batchStartAt time.Time
+	windowStart  time.Time
 }
 
-func (r *upstreamErrorUsageLogRepoStub) GetAccountWindowStatsBatch(_ context.Context, _ []int64, _ time.Time) (map[int64]*usagestats.AccountStats, error) {
+func (r *upstreamErrorUsageLogRepoStub) GetAccountWindowStatsBatch(_ context.Context, _ []int64, startTime time.Time) (map[int64]*usagestats.AccountStats, error) {
+	r.windowStart = startTime
 	return r.windowStats, nil
 }
 
-func (r *upstreamErrorUsageLogRepoStub) GetAccountTodayStats(context.Context, int64) (*usagestats.AccountStats, error) {
+func (r *upstreamErrorUsageLogRepoStub) GetAccountWindowStats(_ context.Context, _ int64, startTime time.Time) (*usagestats.AccountStats, error) {
+	r.windowStart = startTime
 	return &usagestats.AccountStats{Requests: 3}, nil
 }
 
@@ -60,7 +63,7 @@ func TestGetTodayStatsBatch_AttachesUpstreamErrorsWhenMonitoringEnabled(t *testi
 	result, err := svc.GetTodayStatsBatch(context.Background(), []int64{1, 2})
 	require.NoError(t, err)
 	require.Equal(t, 1, repo.batchCalls)
-	require.Equal(t, timezone.Today(), repo.batchStartAt)
+	require.Equal(t, repo.windowStart, repo.batchStartAt)
 	require.NotNil(t, result[1].UpstreamErrors)
 	require.Equal(t, int64(4), *result[1].UpstreamErrors)
 	require.NotNil(t, result[2].UpstreamErrors)
@@ -95,6 +98,7 @@ func TestGetTodayStats_UpstreamErrorQueryFailureKeepsUsageStats(t *testing.T) {
 	result, err := svc.GetTodayStats(context.Background(), 1)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), result.Requests)
+	require.Equal(t, repo.windowStart, repo.batchStartAt)
 	require.Nil(t, result.UpstreamErrors)
 }
 

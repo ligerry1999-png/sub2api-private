@@ -53,6 +53,12 @@ var socks5ForwardDialer = &net.Dialer{
 // 返回：
 //   - error: 代理配置错误（协议不支持或 dialer 创建失败）
 func ConfigureTransportProxy(transport *http.Transport, proxyURL *url.URL) error {
+	return ConfigureTransportProxyWithDialer(transport, proxyURL, socks5ForwardDialer)
+}
+
+// ConfigureTransportProxyWithDialer configures the proxy using forward to dial
+// SOCKS5 proxies. HTTP and HTTPS proxies use the transport's DialContext.
+func ConfigureTransportProxyWithDialer(transport *http.Transport, proxyURL *url.URL, forward *net.Dialer) error {
 	if proxyURL == nil {
 		return nil
 	}
@@ -64,7 +70,7 @@ func ConfigureTransportProxy(transport *http.Transport, proxyURL *url.URL) error
 		return nil
 
 	case "socks5", "socks5h":
-		dialer, err := proxy.FromURL(proxyURL, socks5ForwardDialer)
+		dialer, err := proxy.FromURL(proxyURL, forward)
 		if err != nil {
 			return fmt.Errorf("create socks5 dialer: %w", err)
 		}

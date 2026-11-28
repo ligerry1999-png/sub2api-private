@@ -1568,6 +1568,21 @@ func TestAntigravityCompatHeaderWaitExceedingPreContentLimitDoesNotAbortStream(t
 	}
 }
 
+func TestAntigravityCompatLateHeadersWithEmptyStreamAllowFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	resp := &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}
+	result, err := svc.handleResponsesStreamingFromAntigravity(
+		c, resp, time.Now().Add(-3*time.Minute), "gemini-4-argon-high",
+	)
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Empty(t, recorder.Body.String())
+	require.False(t, IsResponseCommitted(c))
+}
+
 func TestAntigravityCompatInterleavedThoughtChunksResetIdleTimeout(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := newAntigravityCompatService(config.GatewayConfig{

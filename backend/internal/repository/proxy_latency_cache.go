@@ -3,7 +3,9 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -66,9 +68,65 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 	if info == nil {
 		return nil
 	}
-	payload, err := json.Marshal(info)
-	if err != nil {
-		return err
+	key := proxyLatencyKey(proxyID)
+	for range 4 {
+		err := c.rdb.Watch(ctx, func(tx *redis.Tx) error {
+			merged := *info
+			raw, err := tx.Get(ctx, key).Bytes()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+			var existing service.ProxyLatencyInfo
+			if err == nil && json.Unmarshal(raw, &existing) == nil {
+				merged = mergeProxyLatencySnapshot(existing, merged)
+			}
+			payload, err := json.Marshal(merged)
+			if err != nil {
+				return err
+			}
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Set(ctx, key, payload, 0)
+				return nil
+			})
+			return err
+		}, key)
+		if !errors.Is(err, redis.TxFailedErr) {
+			return err
+		}
 	}
-	return c.rdb.Set(ctx, proxyLatencyKey(proxyID), payload, 0).Err()
+	return redis.TxFailedErr
+}
+
+func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) service.ProxyLatencyInfo {
+	if existing.UpdatedAt.After(merged.UpdatedAt) {
+		merged.Success = existing.Success
+		merged.LatencyMs = existing.LatencyMs
+		merged.Message = existing.Message
+		merged.IPAddress = existing.IPAddress
+		merged.Country = existing.Country
+		merged.CountryCode = existing.CountryCode
+		merged.Region = existing.Region
+		merged.City = existing.City
+		merged.UpdatedAt = existing.UpdatedAt
+	}
+	if merged.QualityCheckedAt == nil || proxyQualityObservationTime(existing).After(proxyQualityObservationTime(merged)) {
+		merged.QualityStatus = existing.QualityStatus
+		merged.QualityScore = existing.QualityScore
+		merged.QualityGrade = existing.QualityGrade
+		merged.QualitySummary = existing.QualitySummary
+		merged.QualityCheckedAt = existing.QualityCheckedAt
+		merged.QualityObservedAt = existing.QualityObservedAt
+		merged.QualityCFRay = existing.QualityCFRay
+	}
+	return merged
+}
+
+func proxyQualityObservationTime(info service.ProxyLatencyInfo) time.Time {
+	if info.QualityObservedAt != nil {
+		return *info.QualityObservedAt
+	}
+	if info.QualityCheckedAt != nil {
+		return time.Unix(*info.QualityCheckedAt, 0)
+	}
+	return time.Time{}
 }

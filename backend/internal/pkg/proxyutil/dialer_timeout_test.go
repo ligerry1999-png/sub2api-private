@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
 	"time"
 
@@ -35,6 +36,19 @@ func TestConfigureTransportProxySOCKS5SetsDialContext(t *testing.T) {
 			require.Nil(t, transport.Proxy, "SOCKS5 不应设置 Transport.Proxy")
 		})
 	}
+}
+
+func TestConfigureTransportProxySOCKS5UsesForwardDialer(t *testing.T) {
+	proxyURL, err := url.Parse("socks5h://127.0.0.1:1080")
+	require.NoError(t, err)
+	dialer := &net.Dialer{Control: func(_, addr string, _ syscall.RawConn) error {
+		require.Equal(t, proxyURL.Host, addr)
+		return errStub
+	}}
+	transport := &http.Transport{}
+	require.NoError(t, ConfigureTransportProxyWithDialer(transport, proxyURL, dialer))
+	_, err = transport.DialContext(context.Background(), "tcp", "example.invalid:443")
+	require.ErrorIs(t, err, errStub)
 }
 
 // HTTP 代理走 Transport.Proxy，不得覆盖调用方设置的 DialContext。

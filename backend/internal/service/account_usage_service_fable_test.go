@@ -85,6 +85,7 @@ func TestCachedFableUsageDoesNotOverwritePassiveState(t *testing.T) {
 func TestBuildUsageInfo_ScopedFableLimits(t *testing.T) {
 	resetAt := time.Now().Add(72 * time.Hour).In(time.FixedZone("UTC+8", 8*60*60)).Truncate(time.Microsecond)
 	entry := fmt.Sprintf(`{"kind":"weekly_scoped","group":"weekly","percent":5.25,"resets_at":%q,"scope":{"model":{"display_name":"Fable"},"surface":null},"is_active":false}`, resetAt.Format(time.RFC3339Nano))
+	expiredAt := time.Now().Add(-time.Hour).Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		name       string
 		limits     string
@@ -98,6 +99,7 @@ func TestBuildUsageInfo_ScopedFableLimits(t *testing.T) {
 		{name: "zero percent", limits: strings.Replace(entry, `"percent":5.25`, `"percent":0`, 1), wantWindow: true},
 		{name: "over quota percent", limits: strings.Replace(entry, `"percent":5.25`, `"percent":105.25`, 1), wantWindow: true, wantUsage: 105.25},
 		{name: "legacy takes precedence", limits: entry, legacy: fmt.Sprintf(`{"utilization":56,"resets_at":%q}`, resetAt.Format(time.RFC3339Nano)), wantWindow: true, wantUsage: 56},
+		{name: "expired legacy uses current scoped window", limits: strings.Replace(entry, `"percent":5.25`, `"percent":0`, 1), legacy: fmt.Sprintf(`{"utilization":100,"resets_at":%q}`, expiredAt), wantWindow: true},
 		{name: "invalid legacy reset uses scoped window", limits: entry, legacy: `{"utilization":56,"resets_at":"not-a-time"}`, wantWindow: true, wantUsage: 5.25},
 		{name: "null legacy", limits: entry, legacy: "null", wantWindow: true, wantUsage: 5.25},
 		{name: "other model", limits: strings.Replace(entry, `"Fable"`, `"Sonnet"`, 1)},
@@ -111,6 +113,7 @@ func TestBuildUsageInfo_ScopedFableLimits(t *testing.T) {
 		{name: "missing reset", limits: strings.Replace(entry, resetAt.Format(time.RFC3339Nano), "", 1)},
 		{name: "invalid reset", limits: strings.Replace(entry, resetAt.Format(time.RFC3339Nano), "not-a-time", 1)},
 		{name: "invalid entry before valid", limits: strings.Replace(entry, resetAt.Format(time.RFC3339Nano), "not-a-time", 1) + "," + entry, wantWindow: true, wantUsage: 5.25},
+		{name: "expired entry before current", limits: strings.Replace(entry, resetAt.Format(time.RFC3339Nano), expiredAt, 1) + "," + entry, wantWindow: true, wantUsage: 5.25},
 		{name: "unknown entry before valid", limits: `null,{"kind":"future_limit"},` + entry, wantWindow: true, wantUsage: 5.25},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

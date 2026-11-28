@@ -43,7 +43,7 @@ func TestApplyHeaderOverridesExpandsVariables(t *testing.T) {
 	h := http.Header{}
 	h.Set("X-End-User", "spoofed-by-client")
 
-	acc.ApplyHeaderOverrides(ctx, h)
+	require.False(t, acc.ApplyHeaderOverrides(ctx, h))
 
 	require.Equal(t, []string{"7"}, h["x-end-user"])
 	require.Equal(t, []string{"u=7;k=31;g=9;r=req-abc"}, h["x-trace"])
@@ -57,6 +57,33 @@ func TestApplyHeaderOverridesExpandsVariables(t *testing.T) {
 		"x-trace":    "…user_id=7…api_key_id=31…group_id=9…request_id=req-abc",
 	}, headerOverrideReportedHeaders(ctx, acc.ID))
 	require.Nil(t, headerOverrideReportedHeaders(ctx, acc.ID+1))
+}
+
+func TestClaudeAccountProbeDoesNotDisableAccountWhenIdentityIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		override       string
+		wantHeader     string
+		wantErrorState bool
+	}{
+		{name: "variable omitted", override: "{{user_id}}"},
+		{name: "literal sent", override: "configured", wantHeader: "configured", wantErrorState: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			account := headerOverrideVarsAccount(PlatformAnthropic, AccountTypeAPIKey, map[string]any{"x-end-user": tc.override})
+			account.Credentials["api_key"] = "test-key"
+			repo := &openAIAccountTestRepo{}
+			upstream := &queuedHTTPUpstream{responses: []*http.Response{newJSONResponse(http.StatusForbidden, "{}")}}
+			svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: &config.Config{}}
+			c, recorder := newTestContext()
+
+			require.Error(t, svc.testClaudeAccountConnection(c, account, "claude-sonnet-4-6"))
+			require.Contains(t, recorder.Body.String(), "API returned 403")
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, tc.wantHeader, strings.Join(headerValuesFold(upstream.requests[0].Header, "x-end-user"), ","))
+			require.Equal(t, tc.wantErrorState, repo.setErrorID == account.ID)
+		})
+	}
 }
 
 func TestApplyHeaderOverridesPreservesLegacyLiterals(t *testing.T) {

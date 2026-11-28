@@ -262,6 +262,7 @@ func (r *dashboardAggregationRepository) cleanupUsageLogsBatches(ctx context.Con
 				WHERE created_at < $1
 				ORDER BY created_at ASC, id ASC
 				LIMIT $2
+				FOR UPDATE
 			)
 			DELETE FROM usage_logs
 			WHERE (tableoid, ctid) IN (SELECT tableoid, ctid FROM victims)

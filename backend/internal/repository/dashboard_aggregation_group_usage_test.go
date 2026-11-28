@@ -488,7 +488,7 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsExpiresWholeDaysBeforeDel
 	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*ORDER BY created_at ASC, id ASC.*DELETE FROM usage_logs`).
 		WithArgs(alignedCutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, usageLogsCleanupBatchSize))
-	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*DELETE FROM usage_logs`).
+	mock.ExpectExec(`(?s)SELECT tableoid, ctid.*FOR UPDATE.*DELETE FROM usage_logs`).
 		WithArgs(alignedCutoff, usageLogsCleanupBatchSize).
 		WillReturnResult(sqlmock.NewResult(0, 3))
 	expectGroupRollupPrecheck(mock, service.GroupUsageDate(service.GroupUsageTodayStart(fixedNow)), "Asia/Shanghai", true)

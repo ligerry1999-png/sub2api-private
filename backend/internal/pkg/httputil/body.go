@@ -85,6 +85,17 @@ func (b *requestBodyBuffer) release(ctx context.Context) {
 	releaseRequestBodyMemory(ctx, charged)
 }
 
+type requestBodyLimitKey struct{}
+
+// WithRequestBodyLimit carries the wire limit through body decoding and reuse.
+func WithRequestBodyLimit(ctx context.Context, maxBytes int64) context.Context {
+	maxBytes = max(0, maxBytes)
+	if previous, ok := ctx.Value(requestBodyLimitKey{}).(int64); ok {
+		maxBytes = min(previous, maxBytes)
+	}
+	return context.WithValue(ctx, requestBodyLimitKey{}, maxBytes)
+}
+
 func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 	if req == nil || req.Body == nil {
 		return requestBodyBuffer{}, nil
@@ -93,7 +104,11 @@ func readRequestBodyWithBudget(req *http.Request) (requestBodyBuffer, error) {
 		return requestBodyBuffer{}, err
 	}
 	if preread, ok := req.Body.(*PrereadBody); ok {
-		return requestBodyBuffer{data: preread.Bytes()}, nil
+		body := preread.Bytes()
+		if limit, ok := req.Context().Value(requestBodyLimitKey{}).(int64); ok && int64(len(body)) > limit {
+			return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
+		}
+		return requestBodyBuffer{data: body}, nil
 	}
 
 	capHint := requestBodyReadInitCap
@@ -264,13 +279,17 @@ func decompressRequestBodyWithBudget(ctx context.Context, encoding string, raw [
 	default:
 		return requestBodyBuffer{}, errors.New("unsupported Content-Encoding")
 	}
-	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, maxDecompressedBodySize+1), requestBodyReadInitCap, -1)
+	limit := int64(maxDecompressedBodySize)
+	if requested, ok := ctx.Value(requestBodyLimitKey{}).(int64); ok {
+		limit = min(limit, requested)
+	}
+	decoded, err := readRequestBodyChunksWithBudget(ctx, io.LimitReader(reader, limit+1), requestBodyReadInitCap, -1)
 	if err != nil {
 		return requestBodyBuffer{}, err
 	}
-	if len(decoded.data) > maxDecompressedBodySize {
+	if int64(len(decoded.data)) > limit {
 		decoded.release(ctx)
-		return requestBodyBuffer{}, &http.MaxBytesError{Limit: maxDecompressedBodySize}
+		return requestBodyBuffer{}, &http.MaxBytesError{Limit: limit}
 	}
 	return decoded, nil
 }

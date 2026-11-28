@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/migrations"
+	"github.com/lib/pq"
 )
 
 // schemaMigrationsTableDDL 定义迁移记录表的 DDL。
@@ -245,6 +246,9 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 			}
 			if partitionedCostIndex {
 				err = dropInvalidIndex(ctx, lockConn, usageLogsAPIKeyCostIndex, false)
+				if err == nil {
+					err = prepareUsageLogPartitionCostIndexes(ctx, lockConn)
+				}
 			} else {
 				err = prepareNonTransactionalMigration(ctx, lockConn, name)
 			}
@@ -264,9 +268,8 @@ func applyMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 					continue
 				}
 				if partitionedCostIndex {
-					// PostgreSQL rejects CONCURRENTLY on the partitioned parent.
-					// Build its equivalent recursive index and keep the pinned
-					// upstream migration and checksum on disk.
+					// The leaf indexes are ready. PostgreSQL attaches them when
+					// creating the partitioned index, without rescanning their rows.
 					trimmed = strings.Replace(trimmed, "CREATE INDEX CONCURRENTLY ", "CREATE INDEX ", 1)
 				}
 				if _, err := lockConn.ExecContext(ctx, trimmed); err != nil {
@@ -312,6 +315,65 @@ type migrationConnection interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
+}
+
+func prepareUsageLogPartitionCostIndexes(ctx context.Context, db migrationConnection) error {
+	rows, err := db.QueryContext(ctx, `
+		SELECT child.oid, ns.nspname, child.relname
+		FROM pg_partition_tree(to_regclass('usage_logs')) AS tree
+		JOIN pg_class AS child ON child.oid = tree.relid
+		JOIN pg_namespace AS ns ON ns.oid = child.relnamespace
+		WHERE tree.isleaf AND child.relkind = 'r'
+		ORDER BY child.oid
+	`)
+	if err != nil {
+		return err
+	}
+	type partition struct {
+		oid          uint32
+		schema, name string
+	}
+	var partitions []partition
+	for rows.Next() {
+		var leaf partition
+		if err := rows.Scan(&leaf.oid, &leaf.schema, &leaf.name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		partitions = append(partitions, leaf)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, leaf := range partitions {
+		indexName := fmt.Sprintf("%s_%d", usageLogsAPIKeyCostIndex, leaf.oid)
+		var valid bool
+		err := db.QueryRowContext(ctx, `
+			SELECT i.indisvalid
+			FROM pg_index AS i
+			JOIN pg_class AS idx ON idx.oid = i.indexrelid
+			WHERE i.indrelid = $1 AND idx.relname = $2
+		`, leaf.oid, indexName).Scan(&valid)
+		if err == nil && valid {
+			continue
+		}
+		if err == nil {
+			if _, err := db.ExecContext(ctx, "DROP INDEX CONCURRENTLY "+pq.QuoteIdentifier(leaf.schema)+"."+pq.QuoteIdentifier(indexName)); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		query := fmt.Sprintf("CREATE INDEX CONCURRENTLY %s ON %s.%s (api_key_id, created_at) INCLUDE (actual_cost)",
+			pq.QuoteIdentifier(indexName), pq.QuoteIdentifier(leaf.schema), pq.QuoteIdentifier(leaf.name))
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func prepareNonTransactionalMigration(ctx context.Context, db migrationConnection, name string) error {

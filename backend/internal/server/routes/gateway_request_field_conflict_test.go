@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"bytes"
+	"compress/gzip"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -179,6 +181,19 @@ func TestGatewayRoutesTextBodyLimitAppliesBeforeGroupMiddleware(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, "POST %s: %s", path, w.Body.String())
+		require.Contains(t, w.Body.String(), "limit is 256B", "POST %s", path)
+
+		var compressed bytes.Buffer
+		encoder := gzip.NewWriter(&compressed)
+		_, err := encoder.Write([]byte(`{"model":"a","input":"` + strings.Repeat("x", 1024) + `"}`))
+		require.NoError(t, err)
+		require.NoError(t, encoder.Close())
+		req = httptest.NewRequest(http.MethodPost, path, &compressed)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Encoding", "gzip")
+		w = httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, "POST %s: %s", path, w.Body.String())
 		require.Contains(t, w.Body.String(), "limit is 256B", "POST %s", path)

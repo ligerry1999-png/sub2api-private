@@ -1575,7 +1575,8 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 	if err := scopedAccountIDAccess(ctx, s.accountRepo, accountID, "accounts.stats.read", false); err != nil {
 		return nil, err
 	}
-	stats, err := s.usageLogRepo.GetAccountTodayStats(ctx, accountID)
+	startTime := timezone.Today()
+	stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, accountID, startTime)
 	if err != nil {
 		return nil, fmt.Errorf("get today stats failed: %w", err)
 	}
@@ -1587,7 +1588,7 @@ func (s *AccountUsageService) GetTodayStats(ctx context.Context, accountID int64
 		StandardCost: stats.StandardCost,
 		UserCost:     stats.UserCost,
 	}
-	s.attachTodayUpstreamErrors(ctx, map[int64]*WindowStats{accountID: result}, []int64{accountID})
+	s.attachTodayUpstreamErrors(ctx, map[int64]*WindowStats{accountID: result}, []int64{accountID}, startTime)
 	return result, nil
 }
 
@@ -1605,12 +1606,12 @@ func (s *AccountUsageService) upstreamErrorStatsReader(ctx context.Context) acco
 }
 
 // attachTodayUpstreamErrors 为今日统计补充上游错误次数；查询失败仅记录日志，不影响主统计。
-func (s *AccountUsageService) attachTodayUpstreamErrors(ctx context.Context, result map[int64]*WindowStats, accountIDs []int64) {
+func (s *AccountUsageService) attachTodayUpstreamErrors(ctx context.Context, result map[int64]*WindowStats, accountIDs []int64, startTime time.Time) {
 	reader := s.upstreamErrorStatsReader(ctx)
 	if reader == nil || len(accountIDs) == 0 {
 		return
 	}
-	counts, err := reader.GetAccountUpstreamErrorCountsBatch(ctx, accountIDs, timezone.Today())
+	counts, err := reader.GetAccountUpstreamErrorCountsBatch(ctx, accountIDs, startTime)
 	if err != nil {
 		slog.Warn("account_today_upstream_errors_query_failed", "accounts", len(accountIDs), "error", err)
 		return
@@ -1662,7 +1663,7 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 			for _, accountID := range uniqueIDs {
 				result[accountID] = windowStatsFromAccountStats(statsByAccount[accountID])
 			}
-			s.attachTodayUpstreamErrors(ctx, result, uniqueIDs)
+			s.attachTodayUpstreamErrors(ctx, result, uniqueIDs, startTime)
 			return result, nil
 		}
 	}
@@ -1692,7 +1693,7 @@ func (s *AccountUsageService) GetTodayStatsBatch(ctx context.Context, accountIDs
 			result[accountID] = &WindowStats{}
 		}
 	}
-	s.attachTodayUpstreamErrors(ctx, result, uniqueIDs)
+	s.attachTodayUpstreamErrors(ctx, result, uniqueIDs, startTime)
 	return result, nil
 }
 
@@ -1965,8 +1966,9 @@ func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedA
 
 	// 7天Fable窗口（响应头 7d_oi 对应的窗口）
 	fable := resp.SevenDayOverageIncluded
-	_, legacyResetErr := parseTime(fable.ResetsAt)
-	if legacyResetErr != nil || fable.Utilization == nil || *fable.Utilization < 0 {
+	now := time.Now()
+	legacyReset, legacyResetErr := parseTime(fable.ResetsAt)
+	if legacyResetErr != nil || !legacyReset.After(now) || fable.Utilization == nil || *fable.Utilization < 0 {
 		// 新版 usage 将模型周窗口放在 limits[]。仅投影无 surface 限定的
 		// Fable 周额度；percent 已是百分比，显式 0 也必须覆盖旧被动采样。
 		for _, limit := range resp.Limits {
@@ -1977,7 +1979,7 @@ func (s *AccountUsageService) buildUsageInfo(resp *ClaudeUsageResponse, updatedA
 			if surface := bytes.TrimSpace(limit.Scope.Surface); len(surface) > 0 && !bytes.Equal(surface, []byte("null")) {
 				continue
 			}
-			if _, err := parseTime(limit.ResetsAt); err != nil {
+			if reset, err := parseTime(limit.ResetsAt); err != nil || !reset.After(now) {
 				continue
 			}
 			fable = ClaudeUsageWindow{Utilization: limit.Percent, ResetsAt: limit.ResetsAt}

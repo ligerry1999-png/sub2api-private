@@ -291,7 +291,9 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 		return 0, fmt.Errorf("cleanup filters missing time range")
 	}
 	args = append(args, limit)
-	// usage_logs 的行级触发器按被删记录的日期使分组日桶失效。
+	limitArg := len(args)
+	args = append(args, service.GroupUsageTimezoneName())
+	// Invalidate in the application timezone, in the same statement as the delete.
 	query := fmt.Sprintf(`
 		WITH target AS (
 			SELECT id
@@ -299,23 +301,21 @@ func (r *usageCleanupRepository) DeleteUsageLogsBatch(ctx context.Context, filte
 			WHERE %s
 			ORDER BY created_at ASC, id ASC
 			LIMIT $%d
+		), removed AS (
+			DELETE FROM usage_logs
+			WHERE id IN (SELECT id FROM target)
+			RETURNING created_at, group_id
+		), affected AS (
+			SELECT COUNT(*) AS deleted_count,
+				MIN(created_at) FILTER (WHERE group_id IS NOT NULL) AS earliest_group_log
+			FROM removed
 		)
-		DELETE FROM usage_logs
-		WHERE id IN (SELECT id FROM target)
-		RETURNING created_at
-	`, whereClause, len(args))
-
-	rows, err := r.sql.QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = rows.Close() }()
+		SELECT deleted_count FROM affected
+		CROSS JOIN LATERAL invalidate_group_usage_rollups_at(earliest_group_log, $%d)
+	`, whereClause, limitArg, len(args))
 
 	var deleted int64
-	for rows.Next() {
-		deleted++
-	}
-	if err := rows.Err(); err != nil {
+	if err := scanSingleRow(ctx, r.sql, query, args, &deleted); err != nil {
 		return 0, err
 	}
 	return deleted, nil

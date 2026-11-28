@@ -504,15 +504,16 @@ func (s *adminServiceImpl) saveProxyQualitySnapshot(ctx context.Context, proxyID
 	score := result.Score
 	checkedAt := result.CheckedAt
 	info := &ProxyLatencyInfo{
-		Success:          proxyQualityBaseConnectivityPass(result),
-		Message:          result.Summary,
-		QualityStatus:    proxyQualityOverallStatus(result),
-		QualityScore:     &score,
-		QualityGrade:     result.Grade,
-		QualitySummary:   result.Summary,
-		QualityCheckedAt: &checkedAt,
-		QualityCFRay:     proxyQualityFirstCFRay(result),
-		UpdatedAt:        time.Unix(checkedAt, 0),
+		Success:           proxyQualityBaseConnectivityPass(result),
+		Message:           result.Summary,
+		QualityStatus:     proxyQualityOverallStatus(result),
+		QualityScore:      &score,
+		QualityGrade:      result.Grade,
+		QualitySummary:    result.Summary,
+		QualityCheckedAt:  &checkedAt,
+		QualityObservedAt: result.LatencyCheckedAt,
+		QualityCFRay:      proxyQualityFirstCFRay(result),
+		UpdatedAt:         time.Unix(checkedAt, 0),
 	}
 	if result.LatencyCheckedAt != nil {
 		info.UpdatedAt = *result.LatencyCheckedAt
@@ -609,33 +610,7 @@ func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxyID int64, 
 		return
 	}
 
-	merged := *info
-	if latencies, err := s.proxyLatencyCache.GetProxyLatencies(ctx, []int64{proxyID}); err == nil {
-		if existing := latencies[proxyID]; existing != nil {
-			if existing.UpdatedAt.After(merged.UpdatedAt) {
-				merged.Success = existing.Success
-				merged.LatencyMs = existing.LatencyMs
-				merged.Message = existing.Message
-				merged.IPAddress = existing.IPAddress
-				merged.Country = existing.Country
-				merged.CountryCode = existing.CountryCode
-				merged.Region = existing.Region
-				merged.City = existing.City
-				merged.UpdatedAt = existing.UpdatedAt
-			}
-			if merged.QualityCheckedAt == nil ||
-				(existing.QualityCheckedAt != nil && *existing.QualityCheckedAt > *merged.QualityCheckedAt) {
-				merged.QualityStatus = existing.QualityStatus
-				merged.QualityScore = existing.QualityScore
-				merged.QualityGrade = existing.QualityGrade
-				merged.QualitySummary = existing.QualitySummary
-				merged.QualityCheckedAt = existing.QualityCheckedAt
-				merged.QualityCFRay = existing.QualityCFRay
-			}
-		}
-	}
-
-	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxyID, &merged); err != nil {
+	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxyID, info); err != nil {
 		logger.LegacyPrintf("service.admin", "Warning: store proxy latency cache failed: %v", err)
 	}
 }

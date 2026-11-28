@@ -357,11 +357,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	if keepaliveTicker != nil {
 		defer keepaliveTicker.Stop()
 	}
-	keepaliveStart := startTime
-	if session.preContentKeepaliveSent {
-		keepaliveStart = streamStart
-	}
-	preContentDelay := time.Until(keepaliveStart.Add(interval))
+	// Give the scanner one interval from header arrival to detect an empty
+	// upstream response before the first downstream keepalive commits it.
+	preContentDelay := time.Until(streamStart.Add(interval))
 	if preContentDelay < 0 {
 		preContentDelay = 0
 	}
