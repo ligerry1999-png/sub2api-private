@@ -920,11 +920,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 选号按客户端模型，转发按渠道映射后的模型：模型级账号状态按选号模型记录。
 				requestCtx = service.WithGatewaySchedulingModel(requestCtx, reqModel)
 			}
+			var stickyReservation string
 			if reqStream && selection.ProfitGateActive() && sessionKey != "" {
 				bindCtx := requestCtx
 				requestCtx = service.WithGatewayStreamAccepted(requestCtx, func() {
-					if err := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID); err != nil {
-						reqLog.Warn("gateway.bind_accepted_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+					revision, err := h.gatewayService.ReserveStickySessionForAcceptedStream(bindCtx, selection.StickyGroupID, sessionKey, account.ID)
+					if err != nil {
+						reqLog.Warn("gateway.reserve_accepted_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+					}
+					if revision != "" {
+						stickyReservation = revision
 					}
 				})
 			}
@@ -945,6 +950,14 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
+			}
+			if err != nil && result == nil && stickyReservation != "" {
+				releaseCtx, cancelRelease := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
+				releaseErr := h.gatewayService.ReleaseStickySessionReservation(releaseCtx, selection.StickyGroupID, sessionKey, account.ID, stickyReservation)
+				cancelRelease()
+				if releaseErr != nil {
+					reqLog.Warn("gateway.release_failed_stream_session_failed", zap.Int64("account_id", account.ID), zap.Error(releaseErr))
+				}
 			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
@@ -1014,7 +1027,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				upstreamServedSession = true
 				if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
 					bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-					bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, currentAPIKey.GroupID, sessionKey, account.ID)
+					bindErr := h.gatewayService.BindStickySessionUnlessRebound(bindCtx, selection.StickyGroupID, sessionKey, account.ID)
 					cancelBind()
 					if bindErr != nil {
 						reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))

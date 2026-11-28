@@ -85,6 +85,37 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 	}
 }
 
+func TestGatewayCacheReservedStickyBindingBelongsToOneAttempt(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, firstAccount, secondAccount int64 = 7, 9401, 9499
+	const session = "provisional-stream"
+	const ttl = time.Minute
+
+	revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl)
+	require.NoError(t, err)
+	require.NotEmpty(t, revision)
+	account, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, firstAccount, account)
+	reused, err := cache.ReserveSessionAccountID(ctx, groupID, session, firstAccount, ttl)
+	require.NoError(t, err)
+	require.Empty(t, reused)
+	require.Equal(t, ttl, mr.TTL(sessionRevisionKey(buildSessionKey(groupID, session))))
+	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, firstAccount, revision)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, secondAccount, ttl)
+	require.NoError(t, err)
+	require.True(t, bound)
+	reused, err = cache.ReserveSessionAccountID(ctx, groupID, session, secondAccount, ttl)
+	require.NoError(t, err)
+	require.Empty(t, reused)
+}
+
 func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 	const (
 		groupID    = int64(7)

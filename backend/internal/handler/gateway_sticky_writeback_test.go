@@ -44,6 +44,8 @@ type stickyWritebackCache struct {
 	finished bool
 	calls    []stickyWritebackCall
 	lookups  []int64
+	revision string
+	reserved int
 }
 
 func (s *stickyWritebackCache) GetSessionAccountID(_ context.Context, groupID int64, _ string) (int64, error) {
@@ -79,7 +81,32 @@ func (s *stickyWritebackCache) SetSessionAccountID(ctx context.Context, groupID 
 		return nil
 	}
 	s.accountID = account
+	s.revision = ""
 	return nil
+}
+
+func (s *stickyWritebackCache) ReserveSessionAccountID(ctx context.Context, _ int64, _ string, accountID int64, _ time.Duration) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if s.accountID != 0 {
+		return "", nil
+	}
+	s.accountID = accountID
+	s.reserved++
+	s.revision = fmt.Sprintf("attempt-%d", s.reserved)
+	return s.revision, nil
+}
+
+func (s *stickyWritebackCache) CompareAndDeleteSessionAccountID(ctx context.Context, _ int64, _ string, accountID int64, revision string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if s.accountID != accountID || s.revision != revision {
+		return false, nil
+	}
+	s.accountID, s.revision = 0, ""
+	return true, nil
 }
 
 // CompareAndBindSessionAccountID mirrors the production Redis comparison.
@@ -254,8 +281,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 			// mirroring a request that switches accounts mid-flight.
 			failover bool
 			// Profit-controlled streams publish a binding after acceptance.
-			profitGate      bool
-			boundBeforeRead int64
+			profitGate         bool
+			boundBeforeRead    int64
+			earlyStreamFailure bool
 			// readErr fails the binding lookup at request start.
 			readErr bool
 			during  func(*stickyWritebackCache)
@@ -303,6 +331,17 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
 			{
+				name: "accepted stream fails before usable content", failover: true, profitGate: true,
+				earlyStreamFailure: true, boundBeforeRead: 9401,
+				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
+			},
+			{
+				name: "failed stream preserves another request's confirmed affinity", failover: true, profitGate: true,
+				earlyStreamFailure: true, boundBeforeRead: 9401,
+				wantSeen: []int64{9401, 9499}, checkFinal: true, wantFinal: 9401,
+				during: func(c *stickyWritebackCache) { c.revision = "" },
+			},
+			{
 				name: "profit gate failed start lookup failover", failover: true, profitGate: true, readErr: true,
 				wantSeen: []int64{9401, 9499}, wantWrites: 1, checkFinal: true, wantFinal: 9499, wantSecondLookup: 9499,
 			},
@@ -336,7 +375,7 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 				during: func(c *stickyWritebackCache) { c.accountID = 9401 },
 			},
 		} {
-			if tt.partial && !stream {
+			if (tt.partial || tt.earlyStreamFailure) && !stream {
 				continue
 			}
 			t.Run(name+"/"+tt.name, func(t *testing.T) {
@@ -358,6 +397,9 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 					}
 				}
 				account := newAccount(9401, 0, true)
+				if tt.earlyStreamFailure {
+					delete(account.Extra, "anthropic_passthrough")
+				}
 				other := newAccount(9499, 1, tt.failover)
 				// third is only bound by the other request; it only has to resolve
 				// as a known account.
@@ -439,6 +481,10 @@ func TestGatewayMessagesStickyWritebackAfterForward(t *testing.T) {
 						failingFinish = func() {}
 					}
 					responses[account.ID] = respond(http.StatusInternalServerError, "application/json", `{"type":"error","error":{"type":"api_error","message":"upstream boom"}}`, failingFinish)
+					if tt.earlyStreamFailure {
+						const failureEvent = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream failed\"}}\n\n"
+						responses[account.ID] = respond(http.StatusOK, "text/event-stream", failureEvent, failingFinish)
+					}
 					responses[other.ID] = respond(status, contentType, responseBody, finish)
 				} else {
 					responses[account.ID] = respond(status, contentType, responseBody, finish)

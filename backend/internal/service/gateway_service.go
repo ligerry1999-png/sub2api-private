@@ -573,6 +573,11 @@ type GatewayStickySessionCompareCache interface {
 	CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (bool, error)
 }
 
+type gatewayStickySessionReservationCache interface {
+	ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (string, error)
+	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error)
+}
+
 // derefGroupID safely dereferences *int64 to int64, returning 0 if nil
 func derefGroupID(groupID *int64) int64 {
 	if groupID == nil {
@@ -1081,6 +1086,25 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 		return err
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
+}
+
+// ReserveStickySessionForAcceptedStream advertises a missing affinity binding
+// while a stream is in flight and returns the revision allowed to remove it.
+func (s *GatewayService) ReserveStickySessionForAcceptedStream(ctx context.Context, groupID *int64, sessionHash string, accountID int64) (string, error) {
+	cache, ok := s.cache.(gatewayStickySessionReservationCache)
+	if !ok || sessionHash == "" || accountID <= 0 {
+		return "", nil
+	}
+	return cache.ReserveSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
+}
+
+func (s *GatewayService) ReleaseStickySessionReservation(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) error {
+	cache, ok := s.cache.(gatewayStickySessionReservationCache)
+	if !ok || revision == "" {
+		return nil
+	}
+	_, err := cache.CompareAndDeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, revision)
+	return err
 }
 
 // bindGatewayStickySessionDuringSelection preserves the normal eager sticky

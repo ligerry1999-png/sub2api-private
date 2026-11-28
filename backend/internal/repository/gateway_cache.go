@@ -123,6 +123,27 @@ func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, gro
 	return deleted == 1, err
 }
 
+// An accepted streaming attempt can advertise a missing binding immediately.
+// A later failure may remove it only while this attempt's revision still owns it.
+var reserveStickySessionScript = redis.NewScript(`
+if redis.call('EXISTS', KEYS[1]) ~= 0 then
+  return 0
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
+redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+return 1
+`)
+
+func (c *gatewayCache) ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (string, error) {
+	key := buildSessionKey(groupID, sessionHash)
+	revision := uuid.NewString()
+	marked, err := reserveStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key)}, strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Int()
+	if err != nil || marked != 1 {
+		return "", err
+	}
+	return revision, nil
+}
+
 // compareAndBindStickySessionScript writes a missing binding or refreshes an
 // existing binding to the served account. A different account is preserved.
 var compareAndBindStickySessionScript = redis.NewScript(`
