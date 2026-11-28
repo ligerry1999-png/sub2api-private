@@ -2593,7 +2593,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 	var last map[string]any
 	var lastWithParts map[string]any
 	var collectedParts []any
-	var toolsByID map[string]*geminiCollectedToolPart
+	toolsByID := make(map[string]*geminiCollectedToolPart)
 	var lastSoloTool *geminiCollectedToolPart
 	var plainText strings.Builder
 	var retainedBytes int64
@@ -2621,19 +2621,24 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		id, _ := call["id"].(string)
 		argsSize := int64(len(gjson.GetBytes(encoded, "functionCall.args").Raw))
 		existing := toolsByID[id]
-		if existing == nil && id == "" && solo && lastSoloTool != nil {
-			// A lone provisional call can get a populated snapshot without
-			// an ID. Complete anonymous calls and parallel calls stay distinct.
+		if existing == nil && solo && lastSoloTool != nil {
+			// A lone provisional call can gain parameters and an ID in a
+			// later snapshot. Distinct known IDs and complete calls stay separate.
 			previous, _ := collectedParts[lastSoloTool.position].(map[string]any)
 			prior, _ := previous["functionCall"].(map[string]any)
 			name, _ := call["name"].(string)
 			oldName, _ := prior["name"].(string)
+			priorID, _ := prior["id"].(string)
 			empty, isObject := prior["args"].(map[string]any)
 			incoming, hasInput := call["args"].(map[string]any)
-			if name != "" && name == oldName && ((isObject && len(empty) == 0 && hasInput && len(incoming) > 0) ||
-				(geminiIncompleteArguments(prior["args"]) && call["args"] != nil)) {
+			nameMatches := oldName != "" && (name == oldName || (name == "" && id != ""))
+			completesCall := (isObject && len(empty) == 0 && hasInput && len(incoming) > 0) ||
+				(geminiIncompleteArguments(prior["args"]) && call["args"] != nil)
+			if nameMatches && completesCall && (id == "" || priorID == "") {
 				existing = lastSoloTool
-				if priorID, ok := prior["id"].(string); ok && priorID != "" {
+				if id != "" {
+					toolsByID[id] = existing
+				} else if priorID != "" {
 					call["id"] = priorID
 					size += int64(len(priorID)) + 8
 				}
@@ -2685,9 +2690,6 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		flushText()
 		entry := &geminiCollectedToolPart{position: len(collectedParts), size: size, argsSize: argsSize}
 		if id != "" {
-			if toolsByID == nil {
-				toolsByID = make(map[string]*geminiCollectedToolPart)
-			}
 			toolsByID[id] = entry
 		}
 		collectedParts = append(collectedParts, part)

@@ -112,6 +112,31 @@ func TestCollectedGeminiAnswerCompletesLoneProvisionalCallWithoutID(t *testing.T
 	}
 }
 
+func TestCollectedGeminiOAuthAnswerBindsAnIDToTheExistingProvisionalCall(t *testing.T) {
+	for name, provisional := range map[string]string{"partial string": `"{\"q\":"`, "empty object": `{}`} {
+		t.Run(name, func(t *testing.T) {
+			reply := `data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":` + provisional + `},"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
+				`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"one","args":{"q":"a"}}}]}}]}}` + "\n\n" +
+				`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"one"}},{"functionCall":{"id":"two","name":"lookup","args":{"q":"a"}}}]},"finishReason":"STOP"}]}}` + "\n\n"
+			response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
+			require.NoError(t, err)
+			parts := extractGeminiParts(response)
+			require.Len(t, parts, 2)
+			require.Equal(t, "sig", parts[0]["thoughtSignature"])
+			require.Equal(t, "one", parts[0]["functionCall"].(map[string]any)["id"])
+			require.Equal(t, "two", parts[1]["functionCall"].(map[string]any)["id"])
+			chat, _, err := geminiResponseToChatCompletions(response, "gemini-test", nil, nil)
+			require.NoError(t, err)
+			calls := chat.Choices[0].Message.ToolCalls
+			require.Len(t, calls, 2)
+			require.NotEmpty(t, calls[0].ID)
+			require.NotEqual(t, calls[0].ID, calls[1].ID)
+			require.Equal(t, "lookup", calls[0].Function.Name)
+			require.JSONEq(t, `{"q":"a"}`, calls[0].Function.Arguments)
+		})
+	}
+}
+
 func TestCollectedGeminiAnswerBoundsRetainedToolSnapshots(t *testing.T) {
 	frame := `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"tool_a","name":"lookup","args":{"q":"` +
 		strings.Repeat("x", 256) + `"}}}]}}]}`
