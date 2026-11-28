@@ -1676,8 +1676,8 @@ type ChatCompletionsToResponsesStreamState struct {
 	// codex 按 namespace+name 路由。
 	NamespaceTools map[string]NamespacedToolName
 
-	// toolIsCustom 记录每个工具调用宣告时的类型判定，保证 added/done 事件的
-	// 项类型一致。
+	// toolIsCustom records the kind as soon as the name arrives, then freezes
+	// it at announcement so fragments and added/done events use the same kind.
 	toolIsCustom map[int]bool
 
 	// toolIsToolSearch 记录工具调用是否判定为 tool_search 代理调用。
@@ -2191,6 +2191,8 @@ func announceChatToolItem(
 	if state.toolAnnounced[idx] {
 		return nil
 	}
+	customName, isCustom := customToolCallName(stored.Function.Name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
+	state.toolIsCustom[idx] = isCustom
 	if !force && stored.Index == nil && !state.toolCallHasUpstreamID[idx] {
 		// Wait for a possible late ID before exposing this unindexed call.
 		return nil
@@ -2200,9 +2202,7 @@ func announceChatToolItem(
 	}
 	state.toolAnnounced[idx] = true
 	state.ToolOutputIndex[idx] = state.allocOutputIndex()
-	customName, isCustom := customToolCallName(stored.Function.Name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
 	isToolSearch := !isCustom && state.ToolSearchDeclared && stored.Function.Name == toolSearchProxyName
-	state.toolIsCustom[idx] = isCustom
 	state.toolIsToolSearch[idx] = isToolSearch
 	itemType := "function_call"
 	if isCustom {

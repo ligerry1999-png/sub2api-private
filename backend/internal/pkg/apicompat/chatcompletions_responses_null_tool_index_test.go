@@ -422,14 +422,15 @@ func TestStream_UnannouncedCustomToolAllowsFreeFormInput(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	state.CustomTools = map[string]bool{"edit": true}
 	events := feedChatChunks(t, state, []string{
-		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"edit","arguments":"replace that line"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"edit","arguments":"1"}}]}}]}`,
+		`{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":" + 2"}}]}}]}`,
 	})
 	require.NoError(t, state.ValidateToolCallArguments())
 	events = append(events, FinalizeChatCompletionsResponsesStream(state)...)
 	output := requireChatStreamOutputOrder(t, events)
 	require.Len(t, output, 1)
 	require.Equal(t, "custom_tool_call", output[0].Type)
-	require.Equal(t, "replace that line", output[0].Input)
+	require.Equal(t, "1 + 2", output[0].Input)
 }
 
 func requireChatStreamOutputOrder(t *testing.T, events []ResponsesStreamEvent) []ResponsesOutput {
