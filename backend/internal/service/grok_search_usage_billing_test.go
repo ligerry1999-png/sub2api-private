@@ -113,13 +113,16 @@ func TestGrokSearchCountIgnoresTruncatedTerminalUsage(t *testing.T) {
 }
 
 func TestGrokSearchCountIncludesCompletedItemsInIncompleteResponse(t *testing.T) {
-	stream := `data: {"type":"response.incomplete","response":{"output":[
+	output := `[
 		{"type":"custom_tool_call","call_id":"xs_completed","status":"completed"},
 		{"type":"custom_tool_call","call_id":"as_pending","status":"in_progress"},
 		{"type":"web_search_call","status":"completed"}
-	]}}`
-	stream = strings.ReplaceAll(stream, "\n", "") + "\n\n"
+	]`
+	envelope := `{"type":"response.incomplete","response":{"output":` + output + `}}`
+	stream := "data: " + strings.ReplaceAll(envelope, "\n", "") + "\n\n"
 	require.Equal(t, 2, countGrokNativeSearchCallsFromSSEBody(stream))
+	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes([]byte(envelope)))
+	require.Equal(t, 2, countGrokNativeSearchCallsFromJSONBytes([]byte(`{"status":"incomplete","output":`+output+`}`)))
 }
 
 func TestGrokSearchCountFromUsageAcrossEndpoints(t *testing.T) {

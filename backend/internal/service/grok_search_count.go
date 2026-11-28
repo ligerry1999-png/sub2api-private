@@ -29,10 +29,16 @@ func countGrokNativeSearchCallsFromJSONBytes(body []byte) int {
 	// or response.output (terminal SSE payload). Compatibility layers can retain
 	// both copies; counting both would bill the same search twice. Prefer the
 	// canonical nested response when present and fall back to top-level output.
-	if nested := gjson.GetBytes(body, "response.output"); nested.IsArray() {
-		return countGrokNativeSearchCallsInOutputArray(nested)
+	output := gjson.GetBytes(body, "response.output")
+	status := strings.TrimSpace(gjson.GetBytes(body, "status").String())
+	if output.IsArray() {
+		status = firstNonEmpty(strings.TrimSpace(gjson.GetBytes(body, "response.status").String()), status)
+	} else {
+		output = gjson.GetBytes(body, "output")
 	}
-	return countGrokNativeSearchCallsInOutputArray(gjson.GetBytes(body, "output"))
+	completedOnly := strings.EqualFold(status, "incomplete") ||
+		strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "type").String()), "response.incomplete")
+	return countGrokNativeSearchCallsInOutputArray(output, completedOnly)
 }
 
 func countGrokNativeSearchCallsFromSSEBody(body string) int {
@@ -269,13 +275,14 @@ func countGrokNativeSearchCallsInSSEDataWithKeys(data []byte) (int, []string) {
 	return n, keys
 }
 
-func countGrokNativeSearchCallsInOutputArray(output gjson.Result) int {
+func countGrokNativeSearchCallsInOutputArray(output gjson.Result, completedOnly bool) int {
 	if !output.IsArray() {
 		return 0
 	}
 	count := 0
 	output.ForEach(func(_, item gjson.Result) bool {
-		if isGrokNativeSearchOutputItem(item) {
+		if isGrokNativeSearchOutputItem(item) &&
+			(!completedOnly || strings.EqualFold(strings.TrimSpace(item.Get("status").String()), "completed")) {
 			count++
 		}
 		return true
