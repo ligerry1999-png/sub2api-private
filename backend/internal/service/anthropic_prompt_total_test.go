@@ -124,6 +124,37 @@ func TestAnthropicPassthroughKeepsTopLevelCacheCreation(t *testing.T) {
 	require.Equal(t, 15, usage.CacheCreation1hTokens)
 }
 
+func TestAnthropicMissOnlySnapshotWithoutTotalClearsEarlierCacheRead(t *testing.T) {
+	for _, parser := range []string{"typed", "raw", "generic"} {
+		t.Run(parser, func(t *testing.T) {
+			usage := &ClaudeUsage{}
+			merge := func(data string, start bool) {
+				if parser == "typed" {
+					var snapshot apicompat.AnthropicUsage
+					require.NoError(t, json.Unmarshal([]byte(data), &snapshot))
+					mergeAnthropicUsage(usage, snapshot)
+					return
+				}
+				event := `{"type":"message_delta","usage":` + data + `}`
+				if start {
+					event = `{"type":"message_start","message":{"usage":` + data + `}}`
+				}
+				if parser == "raw" {
+					parseSSEUsagePassthrough(event, usage)
+				} else {
+					(&GatewayService{}).parseSSEUsage(event, usage)
+				}
+			}
+			merge(`{"input_tokens":70,"cache_read_input_tokens":30}`, true)
+			require.Equal(t, 30, usage.CacheReadInputTokens)
+			merge(`{"prompt_cache_miss_tokens":100,"output_tokens":7}`, false)
+			require.Equal(t, 100, usage.InputTokens)
+			require.Zero(t, usage.CacheReadInputTokens)
+			require.Equal(t, 7, usage.OutputTokens)
+		})
+	}
+}
+
 func TestAnthropicPromptTotalCacheReadZeroForwardBoundary(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, field := range []string{"cache_read_input_tokens", "cached_tokens"} {

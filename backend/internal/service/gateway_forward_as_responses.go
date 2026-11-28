@@ -380,6 +380,11 @@ func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptC
 		}
 	}
 	if promptCacheMissTokens != nil {
+		if knownPromptTokens <= 0 && !hasCacheReadTokens {
+			// Preserve the legacy miss-only snapshot behavior when no
+			// reported total supports carrying an earlier read bucket.
+			usage.CacheReadInputTokens = 0
+		}
 		usage.promptTotalPresent = false
 		usage.InputTokens = max(*promptCacheMissTokens, 0)
 		return
@@ -418,7 +423,9 @@ func mergeAnthropicCacheCreationUsage(dst *ClaudeUsage, src apicompat.AnthropicU
 	}
 }
 
-func mergeRawAnthropicCacheCreationUsage(node gjson.Result, dst *ClaudeUsage) {
+// mergeRawAnthropicCacheCreationUsage reports whether this node supplied cache
+// creation usage. A bare zero without a prompt total may be a placeholder.
+func mergeRawAnthropicCacheCreationUsage(node gjson.Result, dst *ClaudeUsage) bool {
 	aggregate := node.Get("cache_creation_input_tokens")
 	usage := apicompat.AnthropicUsage{
 		PromptTokens:                    int(node.Get("prompt_tokens").Int()),
@@ -435,6 +442,8 @@ func mergeRawAnthropicCacheCreationUsage(node gjson.Result, dst *ClaudeUsage) {
 		usage.CacheCreation.Ephemeral1hInputTokens = &value
 	}
 	mergeAnthropicCacheCreationUsage(dst, usage)
+	return usage.CacheCreationInputTokens > 0 || (usage.PromptTokens > 0 && usage.HasCacheCreationInputTokens()) ||
+		usage.CacheCreation.Ephemeral5mInputTokens != nil || usage.CacheCreation.Ephemeral1hInputTokens != nil
 }
 
 func syncAnthropicResponsesUsage(state *apicompat.AnthropicEventToResponsesState, usage ClaudeUsage) {

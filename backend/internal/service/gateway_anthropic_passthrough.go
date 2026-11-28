@@ -680,11 +680,11 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage)
 		}
 	default:
-		usageNode := parsed.Get("usage")
-		if !usageNode.Exists() || usageNode.Type == gjson.Null {
-			usageNode = parsed.Get("message.usage")
+		// An event-level usage object can carry output only. Fall back to
+		// the message's cache buckets regardless of prior cumulative usage.
+		if !mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage) {
+			mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage)
 		}
-		mergeRawAnthropicCacheCreationUsage(usageNode, usage)
 	}
 
 	// Kimi's Anthropic-compatible stream uses input_tokens with two meanings:

@@ -1432,7 +1432,7 @@ func TestGatewayService_ParseSSEUsagePassthrough_OtherEventCacheCreation(t *test
 		},
 	}
 	for _, test := range tests {
-		for _, location := range []string{"usage", "message.usage", "null usage with message.usage"} {
+		for _, location := range []string{"usage", "message.usage", "null usage with message.usage", "output-only usage with message.usage"} {
 			t.Run(test.name+"/"+location, func(t *testing.T) {
 				usage := &ClaudeUsage{}
 				if test.start != "" {
@@ -1445,6 +1445,8 @@ func TestGatewayService_ParseSSEUsagePassthrough_OtherEventCacheCreation(t *test
 						data = `{"type":"content_block_delta","message":{"usage":` + snapshot + `}}`
 					case "null usage with message.usage":
 						data = `{"type":"content_block_delta","usage":null,"message":{"usage":` + snapshot + `}}`
+					case "output-only usage with message.usage":
+						data = `{"type":"content_block_delta","usage":{"output_tokens":2},"message":{"usage":` + snapshot + `}}`
 					}
 					parseSSEUsagePassthrough(data, usage)
 					previous := *usage
