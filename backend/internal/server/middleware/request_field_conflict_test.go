@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ func newRequestFieldConflictTestRouter(apiKey *service.APIKey) (*gin.Engine, *[]
 		c.Next()
 	})
 	router.Use(GroupModelAllowlist())
-	router.Use(RejectConflictingRequestFields())
+	router.Use(RejectConflictingRequestFields(0))
 	handler := func(c *gin.Context) {
 		body, _ := httputil.ReadRequestBodyWithPrealloc(c.Request)
 		handlerBodies = append(handlerBodies, string(body))
@@ -201,7 +202,7 @@ func TestRejectConflictingRequestFieldsLiveSessionModel(t *testing.T) {
 func TestRejectConflictingRequestFieldsDoesNotReadBodylessMethods(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	router.Use(RejectConflictingRequestFields())
+	router.Use(RejectConflictingRequestFields(0))
 	called := false
 	router.GET("/v1/models", func(c *gin.Context) {
 		called = true
@@ -291,6 +292,32 @@ func TestRejectConflictingRequestFieldsStripsBOMForDownstream(t *testing.T) {
 	}
 }
 
+func TestRejectConflictingRequestFieldsReleasesRawBufferAfterNormalization(t *testing.T) {
+	const limit = 300
+	raw := "{\"model\":\"gpt-5.4\",\"input\":\"line one\nline two\"}"
+	normalized := `{"model":"gpt-5.4","input":"line one\u000aline two"}`
+	budget := httputil.NewBodyMemoryBudget(limit)
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.Use(RequestBodyLimit(limit, budget), RejectConflictingRequestFields(limit))
+	router.POST("/v1/responses", func(c *gin.Context) {
+		body, err := httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, limit)
+		require.NoError(t, err)
+		require.Equal(t, normalized, string(body))
+
+		otherRequest, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+		defer release()
+		require.NoError(t, httputil.ReserveRequestBodyMemory(otherRequest, limit-int64(len(body))))
+		c.Status(http.StatusOK)
+	})
+	w := doJSON(t, router, http.MethodPost, "/v1/responses", raw)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	nextRequest, release := httputil.WithRequestBodyMemoryBudget(context.Background(), budget)
+	defer release()
+	require.NoError(t, httputil.ReserveRequestBodyMemory(nextRequest, limit))
+}
+
 func TestRejectConflictingRequestFieldsMarksIngressReject(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -299,7 +326,7 @@ func TestRejectConflictingRequestFieldsMarksIngressReject(t *testing.T) {
 		c.Next()
 		reason, _ = c.Get(ingressRejectReasonContextKey)
 	})
-	router.Use(RejectConflictingRequestFields())
+	router.Use(RejectConflictingRequestFields(0))
 	router.POST("/v1/responses", func(c *gin.Context) { c.Status(http.StatusOK) })
 
 	w := doJSON(t, router, http.MethodPost, "/v1/responses", `{"model":"a","model":"b"}`)

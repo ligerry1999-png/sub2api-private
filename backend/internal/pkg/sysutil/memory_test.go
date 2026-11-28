@@ -158,7 +158,10 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		writeFile(t, filepath.Join(proc, "mountinfo"), inherited)
 		writeFile(t, filepath.Join(root, "memory.max"), "8589934592\n")
 		writeFile(t, filepath.Join(root, "namespace", "relay", "memory.max"), "536870912\n")
-		require.Zero(t, cgroupMemoryLimit(root, self))
+		unresolved := cgroupMemoryLimit(root, self)
+		require.Equal(t, unresolvedCgroupMemoryLimit, unresolved)
+		require.Zero(t, memoryLimitFromSources(16<<30, 0, unresolved))
+		require.Equal(t, uint64(512<<20), memoryLimitFromSources(16<<30, 512<<20, unresolved))
 
 		writeFile(t, filepath.Join(proc, "mountinfo"), inherited+"42 31 0:29 / "+localMount+" rw - cgroup2 cgroup rw\n")
 		writeFile(t, filepath.Join(localMount, "relay", "memory.max"), "536870912\n")

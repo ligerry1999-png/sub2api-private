@@ -481,6 +481,8 @@ func (c *schedulerCache) loadSnapshotEntry(ctx context.Context, bucket service.S
 	reusable := previous.masterIndex()
 	masters := make([]*service.Account, len(values))
 	payloads := make([]string, len(values))
+	var legacyOpenAIKeys []string
+	var legacyOpenAIIndices []int
 	for i, val := range values {
 		if val == nil {
 			c.dropSnapshotEntry(bucketKey)
@@ -499,10 +501,42 @@ func (c *schedulerCache) loadSnapshotEntry(ctx context.Context, bucket service.S
 		if err != nil {
 			return nil, err
 		}
-		// 母本发布进缓存前由本 goroutine 完成预处理，发布后只读。
-		account.PrepareSharedSnapshot()
+		if _, projected := account.Credentials["openai_capabilities"]; account.IsOpenAI() && account.Type == service.AccountTypeAPIKey && !projected {
+			legacyOpenAIKeys = append(legacyOpenAIKeys, schedulerAccountKey(ids[i]))
+			legacyOpenAIIndices = append(legacyOpenAIIndices, i)
+		} else {
+			// 母本发布进缓存前由本 goroutine 完成预处理，发布后只读。
+			account.PrepareSharedSnapshot()
+		}
 		masters[i] = account
 		payloads[i] = payload
+	}
+	// Older Redis metadata did not include OpenAI capabilities. Batch-read
+	// the existing full records before admitting these snapshot candidates.
+	if len(legacyOpenAIKeys) > 0 {
+		fullRecords, err := c.mgetChunked(ctx, legacyOpenAIKeys)
+		if err != nil {
+			return nil, err
+		}
+		if len(fullRecords) != len(legacyOpenAIKeys) {
+			return nil, fmt.Errorf("unexpected scheduler account count: got %d, want %d", len(fullRecords), len(legacyOpenAIKeys))
+		}
+		for n, i := range legacyOpenAIIndices {
+			account := masters[i]
+			if fullRecords[n] != nil {
+				full, err := decodeCachedAccount(fullRecords[n])
+				if err != nil {
+					return nil, err
+				}
+				if full.ID == account.ID && full.Platform == account.Platform && full.Type == account.Type {
+					if account.Credentials == nil {
+						account.Credentials = make(map[string]any)
+					}
+					account.Credentials["openai_capabilities"] = full.Credentials["openai_capabilities"]
+				}
+			}
+			account.PrepareSharedSnapshot()
+		}
 	}
 
 	entry := &schedulerSnapshotEntry{
@@ -1393,6 +1427,15 @@ func (c *schedulerCache) mgetChunked(ctx context.Context, keys []string) ([]any,
 }
 
 func buildSchedulerMetadataAccount(account service.Account) service.Account {
+	credentials := filterSchedulerCredentials(account.Credentials)
+	if account.IsOpenAI() && account.Type == service.AccountTypeAPIKey {
+		if credentials == nil {
+			credentials = make(map[string]any)
+		}
+		// A present null marks a current projection with no configured
+		// restriction. It is equivalent to no capability for Seedance.
+		credentials["openai_capabilities"] = account.Credentials["openai_capabilities"]
+	}
 	return service.Account{
 		ID:                      account.ID,
 		Name:                    account.Name,
@@ -1419,7 +1462,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		QuotaDimension:          account.QuotaDimension,
 		AccountGroups:           filterSchedulerAccountGroups(account.AccountGroups),
 		GroupIDs:                filterSchedulerGroupIDs(account.GroupIDs, account.AccountGroups),
-		Credentials:             filterSchedulerCredentials(account.Credentials),
+		Credentials:             credentials,
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
 }

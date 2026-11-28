@@ -15,6 +15,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSchedulerCacheReadsCapabilitiesFromLegacyOpenAIAccountProjection(t *testing.T) {
+	ctx := t.Context()
+	cache := newSchedulerCacheUnit(t)
+	bucket := service.SchedulerBucket{GroupID: 1, Platform: service.PlatformOpenAI, Mode: service.SchedulerModeSingle}
+	account := service.Account{
+		ID: 12, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"base_url":            "https://seedance.example",
+			"openai_capabilities": []any{"seedance"},
+			"operator_note":       "full record only",
+		},
+	}
+	token, err := cache.CaptureBucketWriteToken(ctx, bucket)
+	require.NoError(t, err)
+	require.NoError(t, cache.SetSnapshot(ctx, bucket, token, []service.Account{account}))
+
+	meta := buildSchedulerMetadataAccount(account)
+	delete(meta.Credentials, "openai_capabilities")
+	raw, err := json.Marshal(meta)
+	require.NoError(t, err)
+	require.NoError(t, cache.rdb.Set(ctx, schedulerAccountMetaKey("12"), raw, 0).Err())
+	accounts, hit, err := cache.GetSnapshot(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Len(t, accounts, 1)
+	require.True(t, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilitySeedance))
+	require.NotContains(t, accounts[0].Credentials, "operator_note")
+
+	delete(account.Credentials, "openai_capabilities")
+	require.NoError(t, cache.SetAccount(ctx, &account))
+	accounts, hit, err = cache.GetSnapshot(ctx, bucket)
+	require.NoError(t, err)
+	require.True(t, hit)
+	require.Len(t, accounts, 1)
+	require.Contains(t, accounts[0].Credentials, "openai_capabilities")
+	require.False(t, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilitySeedance))
+}
+
 func TestSchedulerCacheAccountOmitsExpandedGroups(t *testing.T) {
 	for _, groupCount := range []int{1, 10, 100, 241} {
 		t.Run(strconv.Itoa(groupCount), func(t *testing.T) {

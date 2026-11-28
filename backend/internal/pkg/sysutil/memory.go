@@ -15,6 +15,7 @@ import (
 
 const cgroupRoot = "/sys/fs/cgroup"
 const noCgroupMemoryLimit = uint64(math.MaxUint64)
+const unresolvedCgroupMemoryLimit = noCgroupMemoryLimit - 1
 
 // MemoryLimitBytes returns the memory available to this process: the smallest
 // of physical memory, the cgroup (container/systemd) limit and GOMEMLIMIT.
@@ -28,9 +29,18 @@ func MemoryLimitBytes() uint64 {
 	if vm, err := mem.VirtualMemory(); err == nil {
 		physical = vm.Total
 	}
-	limit := minPositive(physical, goMemoryLimit(goLimit))
-	cgroupLimit := cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup")
+	return memoryLimitFromSources(physical, goMemoryLimit(goLimit), cgroupMemoryLimit(cgroupRoot, "/proc/self/cgroup"))
+}
+
+func memoryLimitFromSources(physical, goLimit, cgroupLimit uint64) uint64 {
+	limit := minPositive(physical, goLimit)
 	if cgroupLimit == noCgroupMemoryLimit {
+		return limit
+	}
+	if cgroupLimit == unresolvedCgroupMemoryLimit {
+		if goLimit == 0 {
+			return 0
+		}
 		return limit
 	}
 	if limit == 0 {
@@ -40,9 +50,9 @@ func MemoryLimitBytes() uint64 {
 }
 
 // cgroupMemoryLimit returns the tightest memory limit on this process's cgroup
-// path, noCgroupMemoryLimit when unlimited or unavailable, or 0 when the process
-// path cannot be resolved across an inherited namespace mount. A parent's limit
-// applies to its children, so each visible ancestor is checked.
+// path, noCgroupMemoryLimit when unlimited or unavailable, or
+// unresolvedCgroupMemoryLimit when an inherited namespace obscures the path.
+// A parent's limit applies to its children, so each visible ancestor is checked.
 func cgroupMemoryLimit(root, selfCgroupFile string) uint64 {
 	unified, memory := cgroupMemoryMounts(filepath.Join(filepath.Dir(selfCgroupFile), "mountinfo"), root)
 	unifiedPath, memoryPath := "/", "/"
@@ -127,9 +137,9 @@ func memoryLimitAtMounts(mounts []cgroupMemoryMount, groupPath, limitFile string
 		}
 	}
 	if inherited && !resolved {
-		// The ancestor cap cannot establish the process cap. Use the existing
-		// default ingress budget when no visible mount exposes the process path.
-		return 0
+		// The ancestor cap cannot establish the process cap. An unresolved
+		// cgroup estimate must not erase an explicit Go memory limit.
+		return unresolvedCgroupMemoryLimit
 	}
 	return limit
 }

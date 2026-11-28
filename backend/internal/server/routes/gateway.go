@@ -63,7 +63,7 @@ func RegisterGatewayRoutes(
 	// 请求体字段歧义拒绝：同名字段重复且取值不一致（如两个不同的 model）时，
 	// 计费读到的值和实际转发的值会分叉。对所有分组生效，紧跟在白名单准入之后、
 	// 合成路由改写之前，白名单的拒绝响应保持不变。
-	rejectConflictingFields := middleware.RejectConflictingRequestFields()
+	rejectConflictingFields := middleware.RejectConflictingRequestFields(cfg.Gateway.MaxBodySize)
 
 	isOpenAIResponsesCompatibleGatewayPlatform := func(c *gin.Context) bool {
 		// openai、grok 与多协议 API Key 供应商经 OpenAI 网关转发（平台清单）。

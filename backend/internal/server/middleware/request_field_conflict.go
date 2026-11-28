@@ -28,13 +28,15 @@ const compositeMetadataConflictKey = "gateway_composite_metadata_conflict"
 //   - JSON 按内容识别（不看 Content-Type），开头的 UTF-8 BOM 在这里剥掉后回填
 //     （PrereadBody，下游零拷贝重读），与 handler 宽容读取的规则一致，保证
 //     合成路由、handler 与这里检查的是同一份字节。
+//   - Responses 和 Chat Completions 的常用 JSON 入口在回填前完成宽容规范化，
+//     以便在原始缓冲区仍由读取者拥有时释放它。
 //   - 判定规则见 requestmodel.ConflictingField；不是 JSON 也不是 multipart 的
 //     请求体放行，交给 handler 自己校验。
 //   - 拒绝：按入口协议格式返回 400，标记 ingress 拒绝原因
 //     conflicting_request_fields，请求不会进入合成路由、调度和计费。
 //
 // Responses WebSocket 的帧不经过这里，由 ResponsesWebSocket 对每一帧执行同一规则。
-func RejectConflictingRequestFields() gin.HandlerFunc {
+func RejectConflictingRequestFields(maxNormalizedBytes int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request == nil || c.Request.Body == nil || c.Request.Body == http.NoBody {
 			c.Next()
@@ -47,7 +49,15 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 			return
 		}
 
-		body, err := httputil.ReadRequestBodyWithPrealloc(c.Request)
+		openAIJSONRoute := openAIMetadataRoute(c)
+		contentType := c.GetHeader("Content-Type")
+		var body []byte
+		var err error
+		if openAIJSONRoute && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "multipart/") {
+			body, err = httputil.ReadLenientJSONRequestBodyWithPrealloc(c.Request, maxNormalizedBytes)
+		} else {
+			body, err = httputil.ReadRequestBodyWithPrealloc(c.Request)
+		}
 		if err != nil {
 			if RejectRequestBodyReadError(c, "middleware.request_field_conflict", err) {
 				return
@@ -64,8 +74,7 @@ func RejectConflictingRequestFields() gin.HandlerFunc {
 		if key, ok := GetAPIKeyFromContext(c); ok && key != nil && key.Group != nil {
 			platform = key.Group.Platform
 		}
-		checkOpenAIMetadata := (platform == service.PlatformOpenAI || platform == service.PlatformComposite) && openAIMetadataRoute(c)
-		contentType := c.GetHeader("Content-Type")
+		checkOpenAIMetadata := openAIJSONRoute && (platform == service.PlatformOpenAI || platform == service.PlatformComposite)
 		var field string
 		var conflict bool
 		if checkOpenAIMetadata && platform == service.PlatformOpenAI {
