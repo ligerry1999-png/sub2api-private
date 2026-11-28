@@ -434,11 +434,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 
 	// Antigravity 平台：使用 AntigravityQuotaFetcher 获取额度
 	if account.Platform == PlatformAntigravity {
-		usage, err := s.getAntigravityUsage(ctx, account, forceProbe)
-		if err == nil && usage != nil && usage.Error == "" && usage.ErrorCode == "" {
-			s.tryClearRecoverableAccountError(ctx, account)
-		}
-		return usage, err
+		return s.getAntigravityUsage(ctx, account, forceProbe)
 	}
 
 	if account.Platform == PlatformGrok {
@@ -1202,25 +1198,25 @@ func (s *AccountUsageService) cachedAntigravityUsage(accountID int64, force bool
 	return &usage, true
 }
 
-func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) {
+func (c *UsageCache) storeAntigravityUsage(accountID int64, entry *antigravityUsageCache) bool {
 	for {
 		existing, loaded := c.antigravityCache.LoadOrStore(accountID, entry)
 		if !loaded {
-			return
+			return true
 		}
 		if previous, ok := existing.(*antigravityUsageCache); ok {
 			if entry.degraded && !previous.degraded && previous.usageInfo != nil &&
 				time.Since(previous.timestamp) < antigravityCacheTTL(previous.usageInfo) {
 				// A forced refresh still reports its failure to the caller. Keep
 				// recent good quota available for later ordinary reads.
-				return
+				return false
 			}
 			if (entry.degraded || !previous.degraded) && !previous.startedAt.Before(entry.startedAt) {
-				return
+				return false
 			}
 		}
 		if c.antigravityCache.CompareAndSwap(accountID, existing, entry) {
-			return
+			return true
 		}
 	}
 }
@@ -1262,12 +1258,20 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		// a confirmed authentication failure visible to subsequent reads.
 		degraded := err != nil && !usage.NeedsReauth
 		enrichUsageWithAccountError(usage, account)
-		s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
+		accepted := s.cache.storeAntigravityUsage(account.ID, &antigravityUsageCache{
 			usageInfo: usage,
 			timestamp: time.Now(),
 			startedAt: startedAt,
 			degraded:  degraded,
 		})
+		if accepted && err == nil && usage.Error == "" && usage.ErrorCode == "" {
+			s.tryClearRecoverableAccountError(fetchCtx, account)
+		}
+		if !accepted {
+			if cached, ok := s.cachedAntigravityUsage(account.ID, force); ok {
+				return cached, nil
+			}
+		}
 		return usage, nil
 	})
 

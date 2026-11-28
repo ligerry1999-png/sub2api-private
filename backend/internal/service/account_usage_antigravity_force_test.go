@@ -3,8 +3,10 @@
 package service
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +107,82 @@ func TestAntigravityForcedUnauthorizedReplacesFreshQuota(t *testing.T) {
 	require.True(t, ordinary.NeedsReauth)
 	require.Equal(t, errorCodeUnauthenticated, ordinary.ErrorCode)
 	require.Nil(t, ordinary.FiveHour)
+}
+
+func TestAntigravityOlderSuccessfulProbeCannotRecoverAfterUnauthorized(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	var probes atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if req.URL.Path != "/v1internal:fetchAvailableModels" {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		switch probes.Add(1) {
+		case 1:
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return
+			}
+		case 2:
+			http.Error(w, "UNAUTHENTICATED", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"models":{"gemini-3-flash":{"quotaInfo":{"remainingFraction":0.25}}}}`))
+	}))
+	t.Cleanup(upstream.Close)
+	baseURLs := antigravity.BaseURLs
+	t.Cleanup(func() { antigravity.BaseURLs = baseURLs })
+	antigravity.BaseURLs = []string{upstream.URL}
+	account := Account{
+		ID: 7, Platform: PlatformAntigravity, Type: AccountTypeOAuth, Status: StatusError,
+		ErrorMessage: "token refresh failed",
+		Credentials:  map[string]any{"access_token": "fixture", "project_id": "fixture"},
+	}
+	repo := &usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}}
+	svc := &AccountUsageService{
+		accountRepo: repo, cache: NewUsageCache(),
+		antigravityQuotaFetcher: NewAntigravityQuotaFetcher(nil, &config.Config{}),
+	}
+	type result struct {
+		usage *UsageInfo
+		err   error
+	}
+	ordinaryDone := make(chan result, 1)
+	go func() {
+		ordinaryAccount := account
+		usage, err := svc.getUsageForAccount(ctx, &ordinaryAccount, false)
+		ordinaryDone <- result{usage: usage, err: err}
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("ordinary probe did not start")
+	}
+	forcedAccount := account
+	forced, err := svc.getUsageForAccount(ctx, &forcedAccount, true)
+	require.NoError(t, err)
+	require.True(t, forced.NeedsReauth)
+	release <- struct{}{}
+	select {
+	case ordinary := <-ordinaryDone:
+		require.NoError(t, ordinary.err)
+		require.True(t, ordinary.usage.NeedsReauth)
+	case <-ctx.Done():
+		t.Fatal("ordinary probe did not finish")
+	}
+	require.Zero(t, repo.clearCalls)
+
+	recovered, err := svc.getUsageForAccount(ctx, &forcedAccount, true)
+	require.NoError(t, err)
+	require.False(t, recovered.NeedsReauth)
+	require.Equal(t, 1, repo.clearCalls)
 }
 
 func TestCachedAntigravityUsage_ExpiredOrMissing(t *testing.T) {
