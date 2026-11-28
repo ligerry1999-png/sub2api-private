@@ -130,6 +130,13 @@ done
 assert_contains "$database_rehearsal" "validate_v0220_migrations"
 test -f backend/migrations/249_mcp_oauth.sql || fail "v0.2.20 MCP OAuth migration missing"
 assert_contains "$database_rehearsal" "249_mcp_oauth.sql"
+assert_contains "$database_rehearsal" "validate_v0226_migrations"
+for migration in 249_add_usage_logs_api_key_cost_index_notx.sql 250_openai_cache_write_ttl.sql \
+  251_group_force_openai_ultrafast.sql 251_group_usage_rollup_nonblocking_build.sql \
+  252_channel_pricing_ultrafast_multiplier.sql; do
+  test -f "backend/migrations/$migration" || fail "v0.2.26 migration missing: $migration"
+  assert_contains "$database_rehearsal" "$migration"
+done
 # Keep paid-generation recovery and shared finalization from private releases #16/#17.
 assert_contains "backend/internal/service/openai_images_delivery_recovery.go" "finalization"
 test -f backend/internal/service/openai_images_delivery_recovery_test.go || fail "image delivery recovery tests missing"
@@ -189,7 +196,7 @@ fi
 test "$actual_migration_sha" = "$expected_migration_sha" || \
   fail "backend/migrations/136_image_logs.sql checksum changed"
 
-test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.20-private.1" || \
+test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.26-private.1" || \
   fail "private version marker changed unexpectedly"
 
 printf 'private upgrade guards passed\n'

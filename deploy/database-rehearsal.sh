@@ -257,12 +257,42 @@ disable_mutating_background_jobs() {
 # which do not yet have the opt-in per-image billing column.
 image_policy_snapshot() {
   docker exec "$postgres" psql -U sub2api -d sub2api -Atqc \
-    "SELECT COALESCE(jsonb_agg(jsonb_build_array(id,
+    "SELECT md5(COALESCE(jsonb_agg(jsonb_build_array(id,
+       platform,
        CASE WHEN platform IN ('gemini', 'antigravity') AND NOT EXISTS (
          SELECT 1 FROM schema_migrations WHERE filename = '246_enable_gemini_image_generation_groups.sql'
        ) THEN true ELSE allow_image_generation END,
-       COALESCE((to_jsonb(groups) ->> 'image_count_billing')::boolean, false)
-     ) ORDER BY id)::text, '[]') FROM groups;"
+       COALESCE((to_jsonb(groups) ->> 'image_count_billing')::boolean, false),
+       image_price_1k, image_price_2k, image_price_4k,
+       rate_multiplier, image_rate_independent, image_rate_multiplier
+     ) ORDER BY id)::text, '[]')) FROM groups;"
+}
+
+validate_v0226_migrations() {
+  assert_query_equal "v0.2.26 cumulative migration records" 5 \
+    "SELECT COUNT(*) FROM schema_migrations WHERE filename IN (
+       '249_add_usage_logs_api_key_cost_index_notx.sql',
+       '250_openai_cache_write_ttl.sql',
+       '251_group_force_openai_ultrafast.sql',
+       '251_group_usage_rollup_nonblocking_build.sql',
+       '252_channel_pricing_ultrafast_multiplier.sql');"
+  assert_query_equal "usage cost covering index is valid" t \
+    "SELECT COALESCE((SELECT indisvalid FROM pg_index WHERE indexrelid =
+      to_regclass('public.idx_usage_logs_api_key_created_cost')), false);"
+  assert_query_equal "new usage and channel pricing columns" 7 \
+    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public'
+       AND ((table_name = 'usage_logs' AND column_name IN ('cache_creation_30m_tokens', 'cache_creation_12h_tokens'))
+         OR (table_name = 'channel_model_pricing' AND column_name = 'ultrafast_multiplier')
+         OR (table_name IN ('channel_model_pricing', 'channel_pricing_intervals',
+               'channel_account_stats_model_pricing', 'channel_account_stats_pricing_intervals')
+             AND column_name = 'cache_write_12h_price'));"
+  assert_query_equal "forced Ultra Fast defaults to off" t \
+    "SELECT COUNT(*) = 1 AND bool_and(is_nullable = 'NO' AND column_default = 'false')
+      FROM information_schema.columns WHERE table_schema = 'public'
+        AND table_name = 'groups' AND column_name = 'force_openai_ultrafast';"
+  assert_query_equal "group rollup build tracking columns" 2 \
+    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public'
+       AND table_name = 'usage_group_rollup_state' AND column_name IN ('building_until', 'build_dirty_from');"
 }
 
 validate_v0220_migrations() {
@@ -287,7 +317,7 @@ validate_v0219_migrations() {
     "SELECT COUNT(*) = 1 AND bool_and(is_nullable = 'NO' AND column_default = 'false')
      FROM information_schema.columns WHERE table_schema = 'public'
        AND table_name = 'groups' AND column_name = 'image_count_billing';"
-  assert_equal "existing image access and billing policy" "$before_image_policy_snapshot" "$(image_policy_snapshot)"
+  assert_equal "existing image access, billing mode, prices and multipliers" "$before_image_policy_snapshot" "$(image_policy_snapshot)"
 }
 
 validate_v0217_migrations() {
@@ -624,6 +654,7 @@ validate_v021_migrations
 validate_v0217_migrations
 validate_v0219_migrations
 validate_v0220_migrations
+validate_v0226_migrations
 
 after_migrations="$(docker exec "$postgres" psql -U sub2api -d sub2api -Atqc 'SELECT COUNT(*) FROM schema_migrations;')"
 if git -C "$CANDIDATE_DIR" diff --quiet "$PREVIOUS_SHA" "$CANDIDATE_SHA" -- backend/migrations; then
@@ -660,6 +691,7 @@ validate_v021_migrations
 validate_v0217_migrations
 validate_v0219_migrations
 validate_v0220_migrations
+validate_v0226_migrations
 assert_query_equal "invalid database indexes" 0 \
   "SELECT COUNT(*) FROM pg_index WHERE NOT indisvalid;"
 
