@@ -200,6 +200,7 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	defer localMu.Unlock()
 
 	// 1. 获取分布式锁
+	openAILeaseTooShort := false
 	if api.tokenCache != nil {
 		acquired, lockErr := api.tokenCache.AcquireRefreshLock(ctx, cacheKey, api.lockTTL)
 		if lockErr != nil {
@@ -213,17 +214,23 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			// 锁被其他 worker 持有
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
-			defer api.releaseRefreshLock(ctx, cacheKey)
 			if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
 				// Reserve lease time for the irreversible rotation's detached save,
 				// cache invalidation and lock release, including request-path calls.
 				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultOpenAIRefreshReadbackTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
 				if budget <= 0 {
-					return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
+					// We can return already refreshed credentials from the DB.
+					// Release the short lease before that read since no rotation can run.
+					openAILeaseTooShort = true
+					api.releaseRefreshLock(ctx, cacheKey)
+				} else {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, budget)
+					defer cancel()
 				}
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, budget)
-				defer cancel()
+			}
+			if !openAILeaseTooShort {
+				defer api.releaseRefreshLock(ctx, cacheKey)
 			}
 		}
 	}
@@ -271,6 +278,9 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		return &OAuthRefreshResult{
 			Account: freshAccount,
 		}, nil
+	}
+	if openAILeaseTooShort {
+		return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
 	}
 
 	// 4. 执行平台特定刷新逻辑
@@ -440,10 +450,13 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		// Read the durable row rather than publishing the pre-refresh scheduling
 		// snapshot; an administrator may have changed the account while we waited.
 		current, err := repo.GetByID(ctx, attempted.ID)
-		if applied && err != nil && !errors.Is(err, ErrAccountNotFound) {
-			// A committed rotation needs only a fresh read retry. Keep the
-			// database write and provider request exactly once.
-			readCtx, cancelRead := context.WithTimeout(context.WithoutCancel(parent), defaultOpenAIRefreshReadbackTimeout)
+		if err != nil && !errors.Is(err, ErrAccountNotFound) {
+			readParent := ctx
+			if applied {
+				// A confirmed write can use its reserved readback budget.
+				readParent = context.WithoutCancel(parent)
+			}
+			readCtx, cancelRead := context.WithTimeout(readParent, defaultOpenAIRefreshReadbackTimeout)
 			current, err = repo.GetByID(readCtx, attempted.ID)
 			cancelRead()
 		}
@@ -456,7 +469,6 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		if current.Platform != PlatformOpenAI || current.Type != AccountTypeOAuth ||
 			current.IsCredentialShadow() || current.IsOpenAIPersonalAccessToken() ||
 			current.GetCredential("refresh_token") != attempted.GetCredential("refresh_token") ||
-			current.GetCredential("access_token") != attempted.GetCredential("access_token") ||
 			current.GetCredentialAsInt64("_token_version") != attempted.GetCredentialAsInt64("_token_version") {
 			return current, false, nil
 		}
@@ -470,6 +482,10 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 				replacement[key] = value
 			}
 		}
+		// A concurrent access-only edit has not replaced the refresh grant.
+		// Keep the provider-issued access and refresh credentials paired.
+		replacement["access_token"] = credentials["access_token"]
+		replacement["refresh_token"] = credentials["refresh_token"]
 		for key := range attempted.Credentials {
 			if _, exists := credentials[key]; !exists {
 				delete(replacement, key)

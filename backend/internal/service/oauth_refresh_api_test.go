@@ -802,6 +802,26 @@ func TestRefreshIfNeeded_OpenAIShortLockLeaseDoesNotConsumeRefreshToken(t *testi
 	}
 }
 
+func TestRefreshIfNeeded_OpenAIShortLeaseReturnsCredentialsAlreadyRefreshed(t *testing.T) {
+	account := openAIRefreshTestAccount()
+	fresh := *account
+	fresh.Credentials = map[string]any{
+		"access_token": "new-access", "refresh_token": "new-refresh", "_token_version": int64(2),
+	}
+	repo := &refreshAPIAccountRepo{account: &fresh}
+	cache := &refreshAPICacheStub{lockResult: true}
+	executor := &refreshAPIExecutorStub{}
+
+	result, err := NewOAuthRefreshAPI(repo, cache, 19*time.Second).RefreshIfNeeded(t.Context(), account, executor, time.Hour)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.False(t, result.Refreshed)
+	require.Equal(t, "new-refresh", result.Account.GetOpenAIRefreshToken())
+	require.Zero(t, executor.refreshCalls)
+	require.Zero(t, repo.openAISuccessCASCalls)
+	require.Equal(t, 1, cache.releaseCalls)
+}
+
 func TestRefreshIfNeeded_OpenAILateSuccessPersistsWithBoundedContext(t *testing.T) {
 	for _, cancellation := range []string{"deadline", "parent cancellation"} {
 		t.Run(cancellation, func(t *testing.T) {
@@ -892,6 +912,45 @@ func TestRefreshIfNeeded_OpenAIRetriesReadAfterConfirmedCommit(t *testing.T) {
 	require.Equal(t, 3, repo.getByIDCalls)
 	require.Equal(t, 1, repo.openAISuccessCASCalls)
 	require.Equal(t, 1, executor.refreshCalls)
+}
+
+func TestRefreshIfNeeded_OpenAIPersistsRotationAcrossConcurrentNonRotatingEdits(t *testing.T) {
+	for _, change := range []string{"access token only", "proxy and transient read failure"} {
+		t.Run(change, func(t *testing.T) {
+			account := openAIRefreshTestAccount()
+			repo := &refreshAPIAccountRepo{account: account}
+			repo.beforeSuccessCAS = func(repo *refreshAPIAccountRepo) {
+				if repo.openAISuccessCASCalls != 1 {
+					return
+				}
+				if change == "access token only" {
+					repo.account.Credentials["access_token"] = "concurrently-edited-access"
+				} else {
+					proxyID := int64(123)
+					repo.account.ProxyID = &proxyID
+					repo.getByIDErrOnCall = 2
+				}
+			}
+			executor := &refreshAPIExecutorStub{
+				needsRefresh: true,
+				credentials: map[string]any{
+					"access_token": "rotated-access", "refresh_token": "rotated-refresh",
+				},
+			}
+			result, err := NewOAuthRefreshAPI(repo, nil).RefreshIfNeeded(t.Context(), account, executor, time.Hour)
+			require.NoError(t, err)
+			require.True(t, result.Refreshed)
+			require.Equal(t, "rotated-access", result.Account.GetOpenAIAccessToken())
+			require.Equal(t, "rotated-refresh", result.Account.GetOpenAIRefreshToken())
+			if change == "proxy and transient read failure" {
+				require.NotNil(t, result.Account.ProxyID)
+				require.Equal(t, int64(123), *result.Account.ProxyID)
+			}
+			require.Equal(t, 1, executor.refreshCalls)
+			require.Equal(t, 2, repo.openAISuccessCASCalls)
+			require.Equal(t, 1, repo.updateCalls)
+		})
+	}
 }
 
 func TestRefreshIfNeeded_OpenAIPersistenceFailureContainsProvider(t *testing.T) {
