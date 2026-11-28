@@ -126,10 +126,11 @@ export function extractReportedHeaderGroups(
       .sort((a, b) => a.name.localeCompare(b.name))
     if (!headers.length) continue
     const accountId = typeof raw.account_id === 'number' && raw.account_id > 0 ? raw.account_id : null
-    const key = JSON.stringify([accountId, headers])
+    const accountName = String(raw.account_name || '').trim()
+    const key = JSON.stringify([accountId ?? accountName, headers])
     if (seen.has(key)) continue
     seen.add(key)
-    groups.push({ key, accountId, accountName: String(raw.account_name || '').trim(), headers })
+    groups.push({ key, accountId, accountName, headers })
   }
   return groups
 }

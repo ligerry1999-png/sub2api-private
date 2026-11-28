@@ -134,6 +134,16 @@ describe('errorDetailResponse', () => {
 })
 
 describe('extractReportedHeaderGroups', () => {
+  it('keeps distinct named accounts separate when older events lack account IDs', async () => {
+    const { extractReportedHeaderGroups } = await import('../errorDetailResponse')
+    const events = [
+      { account_name: ' relay-a ', reported_headers: { 'x-user': '7' } },
+      { account_id: 0, account_name: 'relay-a', reported_headers: { 'x-user': '7' } },
+      { account_name: 'relay-b', reported_headers: { 'x-user': '7' } },
+    ]
+    expect(extractReportedHeaderGroups(JSON.stringify(events)).map(group => group.accountName)).toEqual(['relay-a', 'relay-b'])
+  })
+
   it('collects variable-driven headers per account and merges identical attempts', async () => {
     const { extractReportedHeaderGroups } = await import('../errorDetailResponse')
     const events = JSON.stringify([
