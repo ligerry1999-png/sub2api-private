@@ -481,19 +481,24 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 		name, execution string
 		sendDone        bool
 		pendingClient   bool
+		missingArgs     bool
 		expectedCalls   int
 	}{
 		{name: "terminal only", execution: "client", expectedCalls: 1},
 		{name: "already emitted", execution: "client", sendDone: true, expectedCalls: 1},
 		{name: "already executed on server", execution: "server", sendDone: true},
 		{name: "server terminal supersedes pending client hint", execution: "server", sendDone: true, pendingClient: true},
+		{name: "completed call without arguments", execution: "client", missingArgs: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := NewResponsesEventToAnthropicState()
 			responses := &ResponsesResponse{ID: "resp_search", Status: "completed"}
 			events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: responses}, state)
-			call := ResponsesOutput{Type: "tool_search_call", ID: "search_1",
+			call := ResponsesOutput{Type: "tool_search_call", ID: "search_1", Status: "completed",
 				CallID: "call_search", Execution: tc.execution, Arguments: `{"query":"read"}`}
+			if tc.missingArgs {
+				call.Arguments = ""
+			}
 			if tc.sendDone {
 				done := call
 				if tc.pendingClient {
@@ -524,6 +529,39 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 			require.Equal(t, stopReason, AnthropicStopReasonString(buffered.StopReason))
 		})
 	}
+}
+
+func TestResponsesEventToAnthropic_IncompleteTerminalSuppressesPendingServerToolSearch(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	call := ResponsesOutput{Type: "tool_search_call", CallID: "call_search", Arguments: `{"query":"initial"}`}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &call}, state))
+	finished := call
+	finished.Execution = "server"
+	finished.Arguments = `{"query":"final"}`
+	events := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+		Type: "response.incomplete",
+		Response: &ResponsesResponse{
+			Status: "incomplete", Output: []ResponsesOutput{finished},
+		},
+	}, state)
+	for _, event := range events {
+		require.NotEqual(t, "content_block_start", event.Type)
+	}
+	require.Empty(t, state.toolSearchPending)
+}
+
+func TestBufferedToolSearchCoalescesRepeatedDoneCalls(t *testing.T) {
+	accumulator := NewBufferedResponseAccumulator()
+	call := ResponsesOutput{Type: "tool_search_call", ID: "search_1", CallID: "call_search",
+		Status: "completed", Execution: "client", Arguments: `{"query":"docs"}`}
+	accumulator.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &call})
+	repeated := ResponsesOutput{Type: "tool_search_call", CallID: call.CallID}
+	accumulator.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &repeated})
+	response := &ResponsesResponse{Status: "completed"}
+	accumulator.SupplementResponseOutput(response)
+	require.Equal(t, []ResponsesOutput{call}, response.Output)
+	require.Len(t, ResponsesToAnthropic(response, "test").Content, 1)
 }
 
 func TestResponsesEventToAnthropic_IncompleteTerminalRetainsCompletedClientToolSearch(t *testing.T) {

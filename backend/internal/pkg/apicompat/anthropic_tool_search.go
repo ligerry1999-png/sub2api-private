@@ -294,6 +294,24 @@ func sameToolSearchOutput(a, b ResponsesOutput) bool {
 		sameOptionalJSON(a.Arguments, b.Arguments)
 }
 
+func sameToolSearchIdentity(a, b ResponsesOutput) bool {
+	if a.Type != "tool_search_call" || b.Type != "tool_search_call" {
+		return false
+	}
+	if a.CallID != "" && b.CallID != "" {
+		return a.CallID == b.CallID
+	}
+	return a.ID != "" && a.ID == b.ID
+}
+
+func completeToolSearchOutput(item *ResponsesOutput, fallback ResponsesOutput) {
+	item.ID = nonEmpty(item.ID, fallback.ID)
+	item.CallID = nonEmpty(item.CallID, fallback.CallID)
+	item.Arguments = nonEmpty(item.Arguments, fallback.Arguments)
+	item.Execution = nonEmpty(item.Execution, fallback.Execution)
+	item.Status = nonEmpty(item.Status, fallback.Status)
+}
+
 func sameOptionalJSON(a, b string) bool {
 	if a == "" || b == "" || a == b {
 		return true
@@ -307,13 +325,8 @@ func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, termin
 	if pending, ok := state.toolSearchPending[outputIndex]; ok {
 		// The completed snapshot may supply a different execution mode for
 		// a known call. Its stable identity takes precedence over the hint.
-		confirmedIdentity := terminal && compatibleToolSearchIDs(pending, item) &&
-			(item.ID != "" && item.ID == pending.ID || item.CallID != "" && item.CallID == pending.CallID)
-		if confirmedIdentity || sameToolSearchOutput(pending, item) {
-			item.ID = nonEmpty(item.ID, pending.ID)
-			item.CallID = nonEmpty(item.CallID, pending.CallID)
-			item.Arguments = nonEmpty(item.Arguments, pending.Arguments)
-			item.Execution = nonEmpty(item.Execution, pending.Execution)
+		if sameToolSearchOutput(pending, item) || (terminal && sameToolSearchIdentity(pending, item)) {
+			completeToolSearchOutput(&item, pending)
 			delete(state.toolSearchPending, outputIndex)
 		}
 	}

@@ -613,7 +613,16 @@ func (a *BufferedResponseAccumulator) ProcessEvent(event *ResponsesStreamEvent) 
 		}
 		switch event.Item.Type {
 		case "tool_search_call":
-			a.toolSearchCalls = append(a.toolSearchCalls, bufferedIndexedOutput{event.OutputIndex, *event.Item})
+			item := *event.Item
+			index := slices.IndexFunc(a.toolSearchCalls, func(previous bufferedIndexedOutput) bool {
+				return sameToolSearchIdentity(previous.item, item)
+			})
+			if index >= 0 {
+				completeToolSearchOutput(&item, a.toolSearchCalls[index].item)
+				a.toolSearchCalls[index] = bufferedIndexedOutput{event.OutputIndex, item}
+			} else {
+				a.toolSearchCalls = append(a.toolSearchCalls, bufferedIndexedOutput{event.OutputIndex, item})
+			}
 		case "web_search_call":
 			if event.Item.Status == "completed" {
 				a.webSearchCalls = append(a.webSearchCalls, bufferedIndexedOutput{event.OutputIndex, *event.Item})
@@ -786,8 +795,7 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 	for _, buffered := range a.toolSearchCalls {
 		call := buffered.item
 		index := slices.IndexFunc(resp.Output, func(item ResponsesOutput) bool {
-			return item.Type == "tool_search_call" &&
-				((call.CallID != "" && item.CallID == call.CallID) || (call.ID != "" && item.ID == call.ID))
+			return sameToolSearchIdentity(item, call)
 		})
 		if n := buffered.outputIndex; index < 0 && n >= 0 && n < len(resp.Output) && sameToolSearchOutput(resp.Output[n], call) {
 			index = n
@@ -796,22 +804,7 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 			resp.Output = append(resp.Output, call)
 			continue
 		}
-		item := &resp.Output[index]
-		if item.Arguments == "" {
-			item.Arguments = call.Arguments
-		}
-		if item.Status == "" {
-			item.Status = call.Status
-		}
-		if item.Execution == "" {
-			item.Execution = call.Execution
-		}
-		if item.CallID == "" {
-			item.CallID = call.CallID
-		}
-		if item.ID == "" {
-			item.ID = call.ID
-		}
+		completeToolSearchOutput(&resp.Output[index], call)
 	}
 }
 

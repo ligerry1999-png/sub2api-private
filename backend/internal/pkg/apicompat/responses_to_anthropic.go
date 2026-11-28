@@ -66,17 +66,22 @@ func ResponsesToAnthropic(resp *ResponsesResponse, model string) *AnthropicRespo
 				Input: anthropicToolUseInput(item.Type, item.Name, item.Input),
 			})
 		case "tool_search_call":
-			if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
+			if item.Execution == "server" || strings.TrimSpace(item.Arguments) == "" ||
+				(item.Status != "" && item.Status != "completed") {
 				continue
 			}
-			if resp.Status != "incomplete" || (item.Status == "completed" && item.Arguments != "") {
+			if resp.Status != "incomplete" || item.Status == "completed" {
 				blocks = append(blocks, toolSearchCallToolUse(item))
 			}
 		case "web_search_call":
 			if item.Status != "completed" {
 				continue
 			}
-			toolUseID := "srvtoolu_" + item.ID
+			id := item.ID
+			if id == "" {
+				id = generateItemID()
+			}
+			toolUseID := "srvtoolu_" + id
 			query := ""
 			if item.Action != nil {
 				query = item.Action.Query
@@ -238,7 +243,7 @@ type ResponsesEventToAnthropicState struct {
 	toolSearchEmittedAt      map[int]ResponsesOutput
 	toolSearchPending        map[int]ResponsesOutput
 	webSearchEmitted         map[string]bool
-	webSearchByOutputIndex   map[int]ResponsesOutput
+	webSearchByOutputIndex   map[int][]ResponsesOutput
 
 	// XAIServerSideSearch is set by callers whose upstream is xAI. A
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
@@ -702,9 +707,19 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 // Convert a completed web search to its server tool use and result pair. The
 // pair uses the sources available when it is emitted so later text can stream.
 func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	// Done events and compact terminal output can reuse an index. Only
+	// compatible actions at the same position can be treated as duplicates.
+	for _, previous := range state.webSearchByOutputIndex[outputIndex] {
+		if sameIndexedWebSearch(previous, *item) {
+			return nil
+		}
+	}
 	id := item.ID
 	if id == "" {
 		id = fmt.Sprintf("index_%d", outputIndex)
+		if state.webSearchEmitted["srvtoolu_"+id] {
+			id = generateItemID()
+		}
 	}
 	toolUseID := "srvtoolu_" + id
 	if state.webSearchEmitted[toolUseID] {
@@ -712,10 +727,10 @@ func resToAnthCollectWebSearch(item *ResponsesOutput, outputIndex int, state *Re
 	}
 	if state.webSearchEmitted == nil {
 		state.webSearchEmitted = make(map[string]bool)
-		state.webSearchByOutputIndex = make(map[int]ResponsesOutput)
+		state.webSearchByOutputIndex = make(map[int][]ResponsesOutput)
 	}
 	state.webSearchEmitted[toolUseID] = true
-	state.webSearchByOutputIndex[outputIndex] = *item
+	state.webSearchByOutputIndex[outputIndex] = append(state.webSearchByOutputIndex[outputIndex], *item)
 	query := ""
 	if item.Action != nil {
 		query = item.Action.Query
@@ -759,11 +774,6 @@ func resToAnthFinalizeWebSearches(output []ResponsesOutput, state *ResponsesEven
 	for index := range output {
 		item := &output[index]
 		if item.Type != "web_search_call" || item.Status != "completed" {
-			continue
-		}
-		// Some terminal snapshots supply the ID only at the end. The
-		// same position is useful only if the two actions agree.
-		if previous, sent := state.webSearchByOutputIndex[index]; sent && sameIndexedWebSearch(previous, *item) {
 			continue
 		}
 		events = append(events, resToAnthCollectWebSearch(item, index, state)...)
@@ -851,7 +861,13 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 				continue
 			}
 			pending := state.toolSearchPending[index]
-			pendingMatch := sameToolSearchOutput(pending, item)
+			pendingMatch := sameToolSearchOutput(pending, item) || sameToolSearchIdentity(pending, item)
+			if item.Execution == "server" {
+				if pendingMatch {
+					delete(state.toolSearchPending, index)
+				}
+				continue
+			}
 			if evt.Response.Status == "incomplete" && item.Status == "" && pendingMatch {
 				item.Status = pending.Status
 			}

@@ -217,21 +217,37 @@ func TestResponsesEventToAnthropic_WebSearchLateItemIDDoesNotRepeat(t *testing.T
 }
 
 func TestResponsesEventToAnthropic_TerminalSearchCanReuseAnEarlierIndex(t *testing.T) {
-	state := NewResponsesEventToAnthropicState()
-	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
-	earlier := decodeWebSearchItem(t, `{"type":"web_search_call","status":"completed","action":{"type":"search","query":"first","sources":[]}}`)
-	require.Len(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
-		Type: "response.output_item.done", Item: &earlier,
-	}, state), 4)
+	for _, id := range []string{"ws_1", ""} {
+		t.Run("terminal id="+id, func(t *testing.T) {
+			state := NewResponsesEventToAnthropicState()
+			ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+			earlier := decodeWebSearchItem(t, `{"type":"web_search_call","status":"completed","action":{"type":"search","query":"first","sources":[]}}`)
+			first := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+				Type: "response.output_item.done", Item: &earlier,
+			}, state)
+			require.Len(t, first, 4)
 
-	search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
-	last := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
-		Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{search}},
-	}, state)
-	require.Len(t, last, 6)
-	require.NotNil(t, last[2].ContentBlock)
-	require.Equal(t, "srvtoolu_ws_1", last[2].ContentBlock.ToolUseID)
-	require.JSONEq(t, webSearchSourcesWantWS1, string(last[2].ContentBlock.Content))
+			search := decodeWebSearchItem(t, webSearchCallWithTwoSources)
+			search.ID = id
+			last := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+				Type: "response.completed", Response: &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{search}},
+			}, state)
+			require.Len(t, last, 6)
+			require.NotNil(t, last[0].ContentBlock)
+			require.NotNil(t, last[2].ContentBlock)
+			require.NotEqual(t, first[0].ContentBlock.ID, last[0].ContentBlock.ID)
+			require.Equal(t, last[0].ContentBlock.ID, last[2].ContentBlock.ToolUseID)
+			if id != "" {
+				require.Equal(t, "srvtoolu_ws_1", last[2].ContentBlock.ToolUseID)
+			}
+			require.JSONEq(t, webSearchSourcesWantWS1, string(last[2].ContentBlock.Content))
+
+			buffered := ResponsesToAnthropic(&ResponsesResponse{Status: "completed", Output: []ResponsesOutput{earlier, search}}, "test")
+			require.Len(t, buffered.Content, 4)
+			require.NotEqual(t, buffered.Content[0].ID, buffered.Content[2].ID)
+			require.Equal(t, buffered.Content[2].ID, buffered.Content[3].ToolUseID)
+		})
+	}
 }
 
 func TestResponsesStreamEvent_WebSearchActionsSurviveWireRoundTrip(t *testing.T) {
