@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGatewayCacheCompareAndDeleteSessionAccountID(t *testing.T) {
+func TestGatewayCacheCompletesOverlappingStickyAttempts(t *testing.T) {
 	mr := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -32,20 +32,77 @@ func TestGatewayCacheCompareAndDeleteSessionAccountID(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, newRevision)
 	require.NotEqual(t, oldRevision, newRevision)
-	deleted, err := cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount, oldRevision)
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, newAccount, oldRevision, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
-	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, oldAccount, newRevision)
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, oldAccount, newRevision, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
 	account, err := cache.GetSessionAccountID(ctx, groupID, session)
 	require.NoError(t, err)
 	require.Equal(t, newAccount, account)
-	deleted, err = cache.CompareAndDeleteSessionAccountID(ctx, groupID, session, newAccount, newRevision)
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, newAccount, newRevision, false)
 	require.NoError(t, err)
 	require.True(t, deleted)
 	_, err = cache.GetSessionAccountID(ctx, groupID, session)
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestGatewayCacheCompletesStickyAttemptAfterLaterOrdinaryFailure(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9499
+	const session = "ordinary-failure-overlap"
+	const ttl = time.Minute
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, first)
+	require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl))
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	require.NotEmpty(t, second)
+
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, false)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = cache.GetSessionAccountID(ctx, groupID, session)
+	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestGatewayCacheConfirmedStickyBindingCancelsPendingCleanup(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	cache := &gatewayCache{rdb: client}
+	ctx := t.Context()
+	const groupID, accountID int64 = 7, 9499
+	const session = "success-overlap"
+	const ttl = time.Minute
+	require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, accountID, ttl))
+	first, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	second, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+	require.NoError(t, err)
+	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	confirmed, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, accountID, ttl)
+	require.NoError(t, err)
+	require.True(t, confirmed)
+	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, true)
+	require.NoError(t, err)
+	require.False(t, deleted)
+	bound, err := cache.GetSessionAccountID(ctx, groupID, session)
+	require.NoError(t, err)
+	require.Equal(t, accountID, bound)
 }
 
 func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
@@ -57,7 +114,6 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 	const groupID, accountID int64 = 7, 9401
 	const session = "renewed-session"
 	const ttl = time.Minute
-	require.NoError(t, client.Set(ctx, buildSessionKey(groupID, session), accountID, ttl).Err())
 
 	for name, renew := range map[string]func(*testing.T){
 		"TTL refresh": func(t *testing.T) { require.NoError(t, cache.RefreshSessionTTL(ctx, groupID, session, ttl)) },
@@ -71,7 +127,8 @@ func TestGatewayCacheRenewedStickyBindingInvalidatesRevision(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			revision, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID)
+			require.NoError(t, cache.DeleteSessionAccountID(ctx, groupID, session))
+			revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, accountID, ttl)
 			require.NoError(t, err)
 			require.NotEmpty(t, revision)
 			renew(t)

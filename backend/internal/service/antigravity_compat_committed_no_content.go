@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"time"
 )
 
 // antigravityCompatCommittedNoContentError reports a compat stream that
@@ -23,9 +24,9 @@ func newAntigravityCompatCommittedNoContentError(msg string) error {
 func (e *antigravityCompatCommittedNoContentError) Error() string { return e.msg }
 func (e *antigravityCompatCommittedNoContentError) Unwrap() error { return e.cause }
 
-type gatewayStickySessionDeleteCache interface {
+type gatewayCompatStickySessionCache interface {
 	MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64) (string, error)
-	CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error)
+	FinishSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, release bool) (bool, error)
 }
 
 // IsAntigravityCompatCommittedNoContent reports whether err is a compat stream
@@ -41,7 +42,7 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 	if sessionHash == "" || accountID <= 0 {
 		return ""
 	}
-	cache, ok := s.cache.(gatewayStickySessionDeleteCache)
+	cache, ok := s.cache.(gatewayCompatStickySessionCache)
 	if !ok {
 		return ""
 	}
@@ -53,40 +54,43 @@ func (s *GatewayService) MarkAntigravityCompatStickyBinding(ctx context.Context,
 	return revision
 }
 
-// ConfirmAntigravityCompatStickyBinding retains affinity for a stream that
-// served content. A concurrent request may have marked or removed the same
-// account's binding, which must not override a successful response.
-func (s *GatewayService) ConfirmAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) {
-	if revision == "" {
-		return
+// CompleteAntigravityCompatStickyBinding records the outcome of one tracked
+// stream. A metered partial response still confirms the account that served it.
+func (s *GatewayService) CompleteAntigravityCompatStickyBinding(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, result *ForwardResult, err error) bool {
+	if revision == "" || sessionHash == "" || accountID <= 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	release := IsAntigravityCompatCommittedNoContent(err)
+	if err != nil && (result == nil || release) {
+		return s.finishFailedAntigravityCompatStickyAttempt(ctx, groupID, sessionHash, accountID, revision, release)
 	}
 	cache, ok := s.cache.(GatewayStickySessionCompareCache)
 	if !ok {
-		return
+		return false
 	}
 	if _, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL); err != nil {
 		slog.Warn("antigravity_compat_sticky_confirmation_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
 	}
+	return false
 }
 
-// ReleaseStickySessionAfterCommittedNoContent removes only the binding marked
-// by this stream. Another stream or a later refresh can keep the same account.
-func (s *GatewayService) ReleaseStickySessionAfterCommittedNoContent(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, err error) bool {
-	if sessionHash == "" || accountID <= 0 || revision == "" || !IsAntigravityCompatCommittedNoContent(err) {
-		return false
-	}
+// A committed empty response requests a fresh account, deferred while another
+// active attempt can still confirm the existing binding.
+func (s *GatewayService) finishFailedAntigravityCompatStickyAttempt(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, release bool) bool {
 	gid := derefGroupID(groupID)
-	cache, ok := s.cache.(gatewayStickySessionDeleteCache)
+	cache, ok := s.cache.(gatewayCompatStickySessionCache)
 	if !ok {
 		return false
 	}
-	removed, delErr := cache.CompareAndDeleteSessionAccountID(ctx, gid, sessionHash, accountID, revision)
+	removed, delErr := cache.FinishSessionBindingAttempt(ctx, gid, sessionHash, accountID, revision, release)
 	if delErr != nil {
 		slog.Warn("antigravity_compat_sticky_release_failed", "group_id", gid, "account_id", accountID, "error", delErr)
 		return false
 	}
 	if removed {
-		slog.Info("antigravity_compat_sticky_released", "group_id", gid, "account_id", accountID, "reason", err.Error())
+		slog.Info("antigravity_compat_sticky_released", "group_id", gid, "account_id", accountID)
 	}
 	return removed
 }

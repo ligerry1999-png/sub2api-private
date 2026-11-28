@@ -317,6 +317,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
+		h.gatewayService.CompleteAntigravityCompatStickyBinding(requestCtx, selection.StickyGroupID, sessionHash, account.ID, stickyRevision, result, err)
 
 		// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 		// 错误路径共用；failover 错误恒定 result=nil，不会重复计费。
@@ -388,9 +389,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				zap.Bool("upstream_error_response_already_written", upstreamErrorAlreadyCommunicated),
 				zap.Error(err),
 			)
-			// The response is already committed, so the client retries; send that
-			// retry through scheduling again instead of back to this account.
-			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(requestCtx), selection.StickyGroupID, sessionHash, account.ID, stickyRevision, err)
 			if result != nil {
 				submitForwardUsage(result)
 			}
@@ -398,7 +396,6 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		// 6. Record usage
-		h.gatewayService.ConfirmAntigravityCompatStickyBinding(context.WithoutCancel(requestCtx), selection.StickyGroupID, sessionHash, account.ID, stickyRevision)
 		submitForwardUsage(result)
 		return
 	}

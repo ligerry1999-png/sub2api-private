@@ -37,6 +37,10 @@ func sessionRevisionKey(sessionKey string) string {
 	return "revision:" + sessionKey
 }
 
+func sessionCompatAttemptsKey(sessionKey string) string {
+	return "compat_attempts:" + sessionKey
+}
+
 func buildOpenAIResponsesSessionWindowKey(groupID int64, sessionHash string) string {
 	return fmt.Sprintf("%s%d:%s", openAIResponsesSessionWindowPrefix, groupID, sessionHash)
 }
@@ -53,14 +57,33 @@ func (c *gatewayCache) GetSessionAccountID(ctx context.Context, groupID int64, s
 	return accountID, nil
 }
 
+var setStickySessionScript = redis.NewScript(`
+local previous = redis.call('GET', KEYS[1])
+if ARGV[2] == '-1' then
+  redis.call('SET', KEYS[1], ARGV[1], 'KEEPTTL')
+elseif ARGV[2] ~= '0' then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+else
+  redis.call('SET', KEYS[1], ARGV[1])
+end
+redis.call('DEL', KEYS[2])
+if previous ~= ARGV[1] then
+  redis.call('DEL', KEYS[3])
+end
+return 1
+`)
+
 func (c *gatewayCache) SetSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) error {
 	key := buildSessionKey(groupID, sessionHash)
-	_, err := c.rdb.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
-		pipe.Set(ctx, key, accountID, ttl)
-		pipe.Del(ctx, sessionRevisionKey(key))
-		return nil
-	})
-	return err
+	var expiryMillis int64
+	switch {
+	case ttl == redis.KeepTTL:
+		expiryMillis = -1
+	case ttl > 0:
+		expiryMillis = max(1, ttl.Milliseconds())
+	}
+	return setStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)},
+		strconv.FormatInt(accountID, 10), expiryMillis).Err()
 }
 
 func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, sessionHash string, ttl time.Duration) error {
@@ -82,11 +105,11 @@ func (c *gatewayCache) RefreshSessionTTL(ctx context.Context, groupID int64, ses
 // or unschedulable), allowing subsequent requests to select a new available account.
 func (c *gatewayCache) DeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string) error {
 	key := buildSessionKey(groupID, sessionHash)
-	return c.rdb.Del(ctx, key, sessionRevisionKey(key)).Err()
+	return c.rdb.Del(ctx, key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)).Err()
 }
 
-// Each attempt gets a revision without changing the original decimal binding.
-// Regular binding writes invalidate the revision in the same Redis operation.
+// Each compatibility attempt receives its own marker. Concurrent attempts
+// share a cleanup decision for the current binding without overwriting markers.
 var markStickySessionRevisionScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0
@@ -95,23 +118,52 @@ local ttl = redis.call('PTTL', KEYS[1])
 if ttl <= 0 then
   return 0
 end
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
+local existed = redis.call('EXISTS', KEYS[2])
+redis.call('HSET', KEYS[2], ARGV[2], 1)
+if existed == 0 then
+  redis.call('PEXPIRE', KEYS[2], ttl)
+end
 return 1
 `)
 
 func (c *gatewayCache) MarkSessionBindingRevision(ctx context.Context, groupID int64, sessionHash string, accountID int64) (string, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	revision := uuid.NewString()
-	marked, err := markStickySessionRevisionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
+	marked, err := markStickySessionRevisionScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
 	if err != nil || marked != 1 {
 		return "", err
 	}
 	return revision, nil
 }
 
+var finishStickySessionAttemptScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or redis.call('HDEL', KEYS[2], ARGV[2]) == 0 then
+  return 0
+end
+if ARGV[3] == '1' then
+  redis.call('HSET', KEYS[2], 'cleanup_requested', 1)
+end
+if redis.call('HLEN', KEYS[2]) == 1 and redis.call('HEXISTS', KEYS[2], 'cleanup_requested') == 1 then
+  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
+  return 1
+end
+return 0
+`)
+
+func (c *gatewayCache) FinishSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, release bool) (bool, error) {
+	key := buildSessionKey(groupID, sessionHash)
+	releaseFlag := 0
+	if release {
+		releaseFlag = 1
+	}
+	deleted, err := finishStickySessionAttemptScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key), sessionRevisionKey(key)},
+		strconv.FormatInt(accountID, 10), revision, releaseFlag).Int()
+	return deleted == 1, err
+}
+
 var compareAndDeleteStickySessionScript = redis.NewScript(`
 if redis.call('GET', KEYS[1]) == ARGV[1] and redis.call('GET', KEYS[2]) == ARGV[2] then
-  redis.call('DEL', KEYS[1], KEYS[2])
+  redis.call('DEL', KEYS[1], KEYS[2], KEYS[3])
   return 1
 end
 return 0
@@ -119,7 +171,7 @@ return 0
 
 func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error) {
 	key := buildSessionKey(groupID, sessionHash)
-	deleted, err := compareAndDeleteStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
+	deleted, err := compareAndDeleteStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision).Int()
 	return deleted == 1, err
 }
 
@@ -131,13 +183,14 @@ if redis.call('EXISTS', KEYS[1]) ~= 0 then
 end
 redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
 redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
+redis.call('DEL', KEYS[3])
 return 1
 `)
 
 func (c *gatewayCache) ReserveSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (string, error) {
 	key := buildSessionKey(groupID, sessionHash)
 	revision := uuid.NewString()
-	marked, err := reserveStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key)}, strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Int()
+	marked, err := reserveStickySessionScript.Run(ctx, c.rdb, []string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)}, strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Int()
 	if err != nil || marked != 1 {
 		return "", err
 	}
@@ -150,12 +203,12 @@ var compareAndBindStickySessionScript = redis.NewScript(`
 local current = redis.call('GET', KEYS[1])
 if current == ARGV[1] then
   redis.call('PEXPIRE', KEYS[1], ARGV[2])
-  redis.call('DEL', KEYS[2])
+  redis.call('DEL', KEYS[2], KEYS[3])
   return 1
 end
 if current == false then
   redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
-  redis.call('DEL', KEYS[2])
+  redis.call('DEL', KEYS[2], KEYS[3])
   return 1
 end
 return 0
@@ -173,7 +226,7 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 	n, err := compareAndBindStickySessionScript.Run(
 		ctx,
 		c.rdb,
-		[]string{key, sessionRevisionKey(key)},
+		[]string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)},
 		strconv.FormatInt(accountID, 10),
 		ttl.Milliseconds(),
 	).Int()
