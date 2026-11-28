@@ -755,6 +755,9 @@ func (a *BufferedResponseAccumulator) SupplementResponseOutput(resp *ResponsesRe
 			if item.Arguments == "" && call.Args.Len() > 0 {
 				item.Arguments = call.Args.String()
 			}
+			if item.Namespace == "" {
+				item.Namespace = call.Namespace
+			}
 			if len(item.EncryptedFunctionArgs) == 0 {
 				item.EncryptedFunctionArgs = call.EncryptedFunctionArgs
 			}
@@ -803,8 +806,7 @@ func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesR
 			return item.Type == "web_search_call" && call.item.ID != "" && item.ID == call.item.ID
 		})
 		if n := call.outputIndex; index < 0 && n >= 0 && n < len(resp.Output) {
-			atIndex := resp.Output[n]
-			if atIndex.Type == "web_search_call" && (atIndex.ID == "" || call.item.ID == "") {
+			if sameIndexedWebSearch(call.item, resp.Output[n]) {
 				index = n
 			}
 		}
@@ -826,6 +828,9 @@ func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesR
 			continue
 		}
 		action := *item.Action
+		if action.Query == "" {
+			action.Query = bufferedAction.Query
+		}
 		if len(action.Sources) == 0 {
 			action.Sources = bufferedAction.Sources
 		}

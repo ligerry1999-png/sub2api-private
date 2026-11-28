@@ -230,6 +230,23 @@ func TestStream_ImplicitZeroReceivesLateIdentifierAfterAnotherIndexedTool(t *tes
 	}
 }
 
+func TestStream_NamedImplicitZeroReceivesLateIdentifierAndFirstArguments(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read","arguments":""}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_b","function":{"name":"read","arguments":"{}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"name":"read","arguments":"{\"key\":1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	calls := doneFunctionCalls(append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, calls, 2)
+	arguments := make(map[string]string, len(calls))
+	for _, call := range calls {
+		arguments[call.CallID] = call.Arguments
+	}
+	require.Equal(t, map[string]string{"call_a": `{"key":1}`, "call_b": `{}`}, arguments)
+}
+
 func TestStream_NewIndexedCallKeepsPreviouslyUnindexedToolSeparate(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{

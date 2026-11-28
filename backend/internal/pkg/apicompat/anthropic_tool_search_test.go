@@ -178,6 +178,7 @@ func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
 	terminalItem := doneItem
 	terminalItem.CallID = ""
 	terminalItem.ID = "toolsearch_1"
+	terminalItem.Arguments = `{"query": "docs"}`
 	done := &ResponsesStreamEvent{Type: "response.output_item.done", Item: &doneItem}
 	resp := &ResponsesResponse{Status: "completed", Output: []ResponsesOutput{terminalItem}}
 	terminal := &ResponsesStreamEvent{Type: "response.completed", Response: resp}
@@ -209,18 +210,40 @@ func TestToolSearchDoneAndTerminalMatchComplementaryIdentifiers(t *testing.T) {
 	require.Len(t, resp.Output, 1)
 	require.Equal(t, "call_search", resp.Output[0].CallID)
 	require.Equal(t, "toolsearch_1", resp.Output[0].ID)
+
+	state = NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &terminalItem}, state))
+	events = ResponsesEventToAnthropicEvents(terminal, state)
+	issued = nil
+	for _, event := range events {
+		if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" {
+			issued = append(issued, event.ContentBlock.ID)
+		}
+	}
+	require.Equal(t, []string{"call_search"}, issued)
+
+	state = NewResponsesEventToAnthropicState()
+	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &terminalItem}, state))
+	events = FinalizeResponsesAnthropicStream(state)
+	require.NotEmpty(t, events)
+	require.NotNil(t, events[0].ContentBlock)
+	require.Equal(t, "toolsearch_1", events[0].ContentBlock.ID)
 }
 
 func TestBufferedFunctionKeepsEncryptionMarkerFromDone(t *testing.T) {
 	acc := NewBufferedResponseAccumulator()
-	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture"}
+	call := ResponsesOutput{Type: "function_call", CallID: "call_encrypted", Name: "fixture", Namespace: "tools"}
 	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.added", Item: &call})
 	done := call
 	done.Arguments = `{"key":1}`
 	done.EncryptedFunctionArgs = json.RawMessage(`["key"]`)
 	acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &done})
 
-	for _, output := range [][]ResponsesOutput{nil, {call}} {
+	terminalCall := call
+	terminalCall.Namespace = ""
+	for _, output := range [][]ResponsesOutput{nil, {terminalCall}} {
 		resp := &ResponsesResponse{Output: output}
 		acc.SupplementResponseOutput(resp)
 		require.Equal(t, []ResponsesOutput{done}, resp.Output)
@@ -392,6 +415,14 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 func TestResponsesEventToAnthropic_IncompleteTerminalRetainsCompletedClientToolSearch(t *testing.T) {
 	state := NewResponsesEventToAnthropicState()
 	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
+	unfinished := &ResponsesStreamEvent{
+		Type: "response.output_item.done",
+		Item: &ResponsesOutput{
+			Type: "tool_search_call", CallID: "call_unfinished", Execution: "client",
+			Status: "incomplete", Arguments: `{"query":`,
+		},
+	}
+	require.Empty(t, ResponsesEventToAnthropicEvents(unfinished, state))
 	var event ResponsesStreamEvent
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"type":"response.incomplete","response":{"status":"incomplete",

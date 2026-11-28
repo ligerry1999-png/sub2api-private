@@ -1,7 +1,10 @@
 package apicompat
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -284,11 +287,37 @@ func sameToolSearchOutput(a, b ResponsesOutput) bool {
 		(a.CallID == "" || b.CallID == "" || a.CallID == b.CallID) &&
 		(a.ID == "" || b.ID == "" || a.ID == b.ID) &&
 		(a.Execution == "" || b.Execution == "" || a.Execution == b.Execution) &&
-		(a.Arguments == "" || b.Arguments == "" || a.Arguments == b.Arguments)
+		sameOptionalJSON(a.Arguments, b.Arguments)
+}
+
+func sameOptionalJSON(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return true
+	}
+	var left, right bytes.Buffer
+	return json.Compact(&left, []byte(a)) == nil &&
+		json.Compact(&right, []byte(b)) == nil &&
+		bytes.Equal(left.Bytes(), right.Bytes())
 }
 
 func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if item.Execution == "server" {
+	if pending, ok := state.toolSearchPending[outputIndex]; ok && sameToolSearchOutput(pending, item) {
+		item.ID = nonEmpty(item.ID, pending.ID)
+		item.CallID = nonEmpty(item.CallID, pending.CallID)
+		item.Arguments = nonEmpty(item.Arguments, pending.Arguments)
+		item.Execution = nonEmpty(item.Execution, pending.Execution)
+		delete(state.toolSearchPending, outputIndex)
+	}
+	if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
+		return nil
+	}
+	if !terminal && item.CallID == "" {
+		// Item IDs cannot identify the next turn's tool result. Wait for the
+		// terminal item, which can still provide the canonical call ID.
+		if state.toolSearchPending == nil {
+			state.toolSearchPending = make(map[int]ResponsesOutput)
+		}
+		state.toolSearchPending[outputIndex] = item
 		return nil
 	}
 	keys := make([]string, 0, 2)
@@ -330,5 +359,15 @@ func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, termin
 		AnthropicStreamEvent{Type: "content_block_stop", Index: &idx},
 	)
 	state.ContentBlockIndex++
+	return events
+}
+
+func resToAnthFlushPendingToolSearches(state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
+	var events []AnthropicStreamEvent
+	for _, index := range slices.Sorted(maps.Keys(state.toolSearchPending)) {
+		item := state.toolSearchPending[index]
+		delete(state.toolSearchPending, index)
+		events = append(events, resToAnthHandleToolSearchDone(item, index, true, state)...)
+	}
 	return events
 }

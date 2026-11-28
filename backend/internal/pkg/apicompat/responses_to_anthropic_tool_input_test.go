@@ -42,6 +42,12 @@ func TestAnthropicToolUseInputCustomRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAnthropicCustomToolNamedReadPreservesItsFields(t *testing.T) {
+	const input = `{"pages":"","value":"keep"}`
+	require.Equal(t, input, string(anthropicToolUseInput("custom_tool_call", "Read", input)))
+	require.JSONEq(t, `{"value":"keep"}`, string(anthropicToolUseInput("function_call", "Read", input)))
+}
+
 func TestResponsesToAnthropicInvalidToolInputStillMarshals(t *testing.T) {
 	resp := &ResponsesResponse{ID: "resp_1", Status: "incomplete", IncompleteDetails: &ResponsesIncompleteDetails{Reason: "max_output_tokens"}, Output: []ResponsesOutput{
 		{Type: "reasoning", Summary: []ResponsesSummary{{Type: "summary_text", Text: "plan"}}},

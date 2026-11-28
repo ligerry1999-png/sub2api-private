@@ -1796,7 +1796,7 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 				name := toolCall.Function.Name
 				zeroName := zero.Function.Name
 				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
-					(zero.Function.Arguments != "" && !json.Valid([]byte(zero.Function.Arguments))))
+					!json.Valid([]byte(zero.Function.Arguments)))
 				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) {
 					return slot
 				}
