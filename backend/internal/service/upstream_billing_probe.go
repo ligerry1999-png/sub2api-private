@@ -739,15 +739,19 @@ func (s *UpstreamBillingProbeService) PreviewGroup(ctx context.Context, account 
 	if err != nil {
 		return nil, infraerrors.New(http.StatusBadGateway, "UPSTREAM_GROUP_PREVIEW_FAILED", "Could not read group information from the upstream")
 	}
+	return parseUpstreamBillingGroupResponse(reply.body)
+}
+
+func parseUpstreamBillingGroupResponse(body []byte) (*BillingGroupInfo, error) {
 	var info struct {
 		Object        string `json:"object"`
 		SchemaVersion int    `json:"schema_version"`
 		BillingScope  string `json:"billing_scope"`
 	}
-	if json.Unmarshal(reply.body, &info) != nil || info.Object != "sub2api.key_billing" || info.SchemaVersion != 1 || info.BillingScope != "token" {
+	if json.Unmarshal(body, &info) != nil || info.Object != "sub2api.key_billing" || info.SchemaVersion != 1 || info.BillingScope != "token" {
 		return nil, infraerrors.New(http.StatusBadGateway, "UPSTREAM_GROUP_PREVIEW_INVALID", "Invalid upstream billing response")
 	}
-	group := upstreamBillingGroupInfo(reply.body)
+	group := upstreamBillingGroupInfo(body)
 	return &group, nil
 }
 
@@ -824,14 +828,28 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	groupSync, _ := account.Extra[UpstreamBillingGroupSyncEnabledExtraKey].(bool)
 	includeGroup := groupSync && upstreamBillingProbeEnabled(account)
 	reply, err := s.fetchBilling(ctx, account, includeGroup, now)
+	var data map[string]any
+	var parseErr error
+	var group BillingGroupInfo
+	if err == nil {
+		data, parseErr = parseUpstreamBillingProbeResponse(reply.body)
+		if includeGroup {
+			if parseErr == nil {
+				group = upstreamBillingGroupInfo(reply.body)
+			} else if groupOnly, _ := parseUpstreamBillingGroupResponse(reply.body); groupOnly != nil {
+				group = *groupOnly
+			}
+		}
+	}
 	groupReplyTooLarge := reply.status >= 200 && reply.status < 300 && errors.Is(err, errBillingProbeBodyTooLarge)
 	groupQueryRejected := reply.status == http.StatusBadRequest || reply.status == http.StatusUnprocessableEntity ||
 		reply.status == http.StatusNotFound || reply.status == http.StatusMethodNotAllowed
-	if includeGroup && (groupReplyTooLarge || groupQueryRejected) {
-		// Older upstreams can reject the optional query or exceed the
-		// body budget. The regular probe can still refresh the billing rate.
-		includeGroup = false
+	if includeGroup && (groupReplyTooLarge || groupQueryRejected || parseErr != nil) {
+		// The optional query may be rejected or omit the regular rate data.
 		reply, err = s.fetchBilling(ctx, account, false, now)
+		if err == nil {
+			data, parseErr = parseUpstreamBillingProbeResponse(reply.body)
+		}
 	}
 	if errors.Is(err, ErrUpstreamBillingProbeIdentityChanged) {
 		return nil, err
@@ -839,8 +857,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	if err != nil {
 		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, err.Error(), reply.retryAfter)
 	}
-	data, err := parseUpstreamBillingProbeResponse(reply.body)
-	if err != nil {
+	if parseErr != nil {
 		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, "invalid_response", reply.retryAfter)
 	}
 	snapshot := &UpstreamBillingProbeSnapshot{
@@ -871,10 +888,6 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 				"current_rate_multiplier", previousRate,
 			)
 		}
-	}
-	var group BillingGroupInfo
-	if includeGroup {
-		group = upstreamBillingGroupInfo(reply.body)
 	}
 	if err := s.updateSnapshot(ctx, account, snapshot, syncRate, group); err != nil {
 		return nil, err

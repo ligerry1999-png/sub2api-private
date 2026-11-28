@@ -1369,12 +1369,15 @@ func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 		name       string
 		statusCode int
 		body       string
+		wantName   string
 	}{
-		{"oversized group text", http.StatusOK, oversized},
-		{"older upstream rejects the query", http.StatusBadRequest, `{"error":"include is not supported"}`},
-		{"older upstream rejects the value", http.StatusUnprocessableEntity, `{"error":"unsupported include value"}`},
-		{"older upstream cannot route the group query", http.StatusNotFound, `{"error":"not found"}`},
-		{"older upstream disallows the group query", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`},
+		{"oversized group text", http.StatusOK, oversized, "local"},
+		{"older upstream rejects the query", http.StatusBadRequest, `{"error":"include is not supported"}`, "local"},
+		{"older upstream rejects the value", http.StatusUnprocessableEntity, `{"error":"unsupported include value"}`, "local"},
+		{"older upstream cannot route the group query", http.StatusNotFound, `{"error":"not found"}`, "local"},
+		{"older upstream disallows the group query", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "local"},
+		{"group-only success", http.StatusOK, `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_name":"Pro"}`, "Pro"},
+		{"wrong page with HTTP success", http.StatusOK, `<html>not a billing endpoint</html>`, "local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rate := 1.0
@@ -1400,7 +1403,7 @@ func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 			require.Len(t, upstream.requests, 2)
 			require.Equal(t, "group", upstream.requests[0].URL.Query().Get("include"))
 			require.Empty(t, upstream.requests[1].URL.Query().Get("include"))
-			require.Equal(t, "local", account.Name)
+			require.Equal(t, tc.wantName, account.Name)
 			require.Equal(t, 0.5, *account.RateMultiplier)
 		})
 	}
