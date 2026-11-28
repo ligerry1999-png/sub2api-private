@@ -449,7 +449,11 @@ func persistOpenAIRefreshCredentials(parent context.Context, repo AccountReposit
 		}
 		// Read the durable row rather than publishing the pre-refresh scheduling
 		// snapshot; an administrator may have changed the account while we waited.
-		current, err := repo.GetByID(ctx, attempted.ID)
+		// A stalled read after a definite CAS miss must leave time for a
+		// second read and a rebased write inside the same save budget.
+		readCtx, cancelRead := context.WithTimeout(ctx, defaultOpenAIRefreshReadbackTimeout)
+		current, err := repo.GetByID(readCtx, attempted.ID)
+		cancelRead()
 		if err != nil && !errors.Is(err, ErrAccountNotFound) {
 			readParent := ctx
 			if applied {

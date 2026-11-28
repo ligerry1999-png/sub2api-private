@@ -27,6 +27,7 @@ type refreshAPIAccountRepo struct {
 	getByIDCalls            int
 	getByIDErrAfterCall     int
 	getByIDErrOnCall        int
+	getByIDBlockOnCall      int
 	getByIDErrAfterCallErr  error
 	updateErr               error
 	updateCalls             int
@@ -46,6 +47,10 @@ func (r *refreshAPIAccountRepo) GetByID(ctx context.Context, _ int64) (*Account,
 		return nil, ctx.Err()
 	}
 	r.getByIDCalls++
+	if r.getByIDCalls == r.getByIDBlockOnCall {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	if r.getByIDCalls == r.getByIDErrOnCall {
 		return nil, context.DeadlineExceeded
 	}
@@ -951,6 +956,35 @@ func TestRefreshIfNeeded_OpenAIPersistsRotationAcrossConcurrentNonRotatingEdits(
 			require.Equal(t, 1, repo.updateCalls)
 		})
 	}
+}
+
+func TestRefreshIfNeeded_OpenAICASMissLeavesSaveBudgetAfterReadTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		account := openAIRefreshTestAccount()
+		repo := &refreshAPIAccountRepo{account: account, respectReadContext: true, getByIDBlockOnCall: 2}
+		repo.beforeSuccessCAS = func(repo *refreshAPIAccountRepo) {
+			if repo.openAISuccessCASCalls == 1 {
+				proxyID := int64(124)
+				repo.account.ProxyID = &proxyID
+			}
+		}
+		cache := &refreshAPICacheStub{lockResult: true}
+		executor := &refreshAPIExecutorStub{
+			needsRefresh: true,
+			credentials:  map[string]any{"access_token": "rotated-access", "refresh_token": "rotated-refresh"},
+		}
+
+		result, err := NewOAuthRefreshAPI(repo, cache).RefreshIfNeeded(t.Context(), account, executor, time.Hour)
+
+		require.NoError(t, err)
+		require.True(t, result.Refreshed)
+		require.Equal(t, "rotated-refresh", result.Account.GetOpenAIRefreshToken())
+		require.Equal(t, int64(124), *result.Account.ProxyID)
+		require.Equal(t, 1, executor.refreshCalls)
+		require.Equal(t, 2, repo.openAISuccessCASCalls)
+		require.Equal(t, 1, repo.updateCalls)
+		require.Equal(t, 1, cache.releaseCalls)
+	})
 }
 
 func TestRefreshIfNeeded_OpenAIPersistenceFailureContainsProvider(t *testing.T) {
