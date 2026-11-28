@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -320,9 +321,10 @@ const (
 )
 
 type openAIResponsesToolSchemaEdit struct {
-	start       int
-	end         int
-	replacement string
+	start            int
+	end              int
+	replacement      string
+	movesOneOfBranch bool
 }
 
 type openAIResponsesToolSchemaMemberRemoval struct {
@@ -339,6 +341,11 @@ type openAIResponsesToolSchemaParser struct {
 	options   openAIResponsesToolSchemaOptions
 	edits     []openAIResponsesToolSchemaEdit
 	probeType string
+	// A pointer into a oneOf branch needs its original array positions.
+	hasOneOfPointer bool
+	// Result of the latest child parse, propagated only through applicators
+	// that evaluate the same instance as their parent.
+	lostPropertyAnnotations bool
 	// patternPropertiesDrops records, per patternProperties object start byte,
 	// how many unsupported pattern keys were removed. Parents consult it to
 	// decide whether a closed object must be reopened.
@@ -377,6 +384,7 @@ func sanitizeOpenAIResponsesToolSchemas(
 func (p *openAIResponsesToolSchemaParser) parseValue(
 	context openAIResponsesToolSchemaContext, schemaRoot bool, depth int,
 ) error {
+	p.lostPropertyAnnotations = false
 	if depth > openAIResponsesToolSchemaMaxDepth {
 		return errOpenAIResponsesToolSchemaLimit
 	}
@@ -432,6 +440,18 @@ func (p *openAIResponsesToolSchemaParser) parseValue(
 func (p *openAIResponsesToolSchemaParser) parseObject(
 	context openAIResponsesToolSchemaContext, schemaRoot bool, depth int,
 ) error {
+	if schemaRoot && p.options.removeUnsupportedRegexPatterns {
+		start := len(p.edits)
+		defer func() {
+			if p.hasOneOfPointer {
+				kept := slices.DeleteFunc(p.edits[start:], func(edit openAIResponsesToolSchemaEdit) bool {
+					return edit.movesOneOfBranch
+				})
+				p.edits = p.edits[:start+len(kept)]
+				p.hasOneOfPointer = false
+			}
+		}()
+	}
 	objectStart := p.pos
 	p.pos++
 	p.skipWhitespace()
@@ -448,10 +468,12 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 	parameterValueEnd := -1
 	droppedPatternPropertyKeys := 0
 	lostPatternProperty := false
+	lostChildPropertyAnnotations := false
 	strictTool := false
 	toolEditStart := len(p.edits)
 	isTool := context == openAIResponsesToolSchemaTool || context == openAIResponsesToolSchemaFunction
-	var closedPropertiesEdits []openAIResponsesToolSchemaEdit
+	var additionalPropertiesEdits []openAIResponsesToolSchemaEdit
+	var unevaluatedPropertiesEdits []openAIResponsesToolSchemaEdit
 	var conditionalBranches []openAIResponsesToolSchemaEdit
 	var memberRemovals []openAIResponsesToolSchemaMemberRemoval
 	conditionalSelectorChanged := false
@@ -492,6 +514,19 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			parameterValueEnd = valueEnd
 		}
 		if p.options.removeUnsupportedRegexPatterns {
+			if p.lostPropertyAnnotations && (context == openAIResponsesToolSchemaMap ||
+				(context == openAIResponsesToolSchema && key.isAny(
+					"allOf", "oneOf", "anyOf", "if", "then", "else", "dependentSchemas", "dependencies",
+				))) {
+				lostChildPropertyAnnotations = true
+			}
+			if context == openAIResponsesToolSchema && !p.hasOneOfPointer && key.isAny("$ref", "$dynamicRef") {
+				if ref, ok := decodeOpenAIResponsesJSONStringValue(p.body[valueStart:valueEnd]); ok {
+					_, fragment, _ := strings.Cut(ref, "#")
+					pointer, err := url.PathUnescape(fragment)
+					p.hasOneOfPointer = err == nil && strings.HasPrefix(pointer, "/") && strings.Contains(pointer, "/oneOf/")
+				}
+			}
 			if isTool && key.is("strict") {
 				strictTool = bytes.Equal(p.body[valueStart:valueEnd], []byte("true"))
 			}
@@ -504,13 +539,12 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 			}
 			if context == openAIResponsesToolSchema && key.isAny("additionalProperties", "unevaluatedProperties") &&
 				!bytes.Equal(p.body[valueStart:valueEnd], []byte("true")) {
-				// Defer the edit: patternProperties may appear after this
-				// member, and only actual key removal requires reopening.
-				closedPropertiesEdits = append(closedPropertiesEdits, openAIResponsesToolSchemaEdit{
-					start:       valueStart,
-					end:         valueEnd,
-					replacement: "true",
-				})
+				edit := openAIResponsesToolSchemaEdit{start: valueStart, end: valueEnd, replacement: "true"}
+				if key.is("unevaluatedProperties") {
+					unevaluatedPropertiesEdits = append(unevaluatedPropertiesEdits, edit)
+				} else {
+					additionalPropertiesEdits = append(additionalPropertiesEdits, edit)
+				}
 			}
 			if context == openAIResponsesToolSchema && key.is("pattern") {
 				if openAIResponsesJSONPatternIsUnsupported(p.body[valueStart:valueEnd]) {
@@ -540,9 +574,11 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 					if err := p.addEdit(valueStart, valueStart, `[{"anyOf":`); err != nil {
 						return err
 					}
+					p.edits[len(p.edits)-1].movesOneOfBranch = true
 					if err := p.addEdit(valueEnd, valueEnd, "}]"); err != nil {
 						return err
 					}
+					p.edits[len(p.edits)-1].movesOneOfBranch = true
 				}
 			}
 			if context == openAIResponsesToolSchemaPatternPropertiesMap &&
@@ -623,8 +659,18 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 		}
 		if lostPatternProperty {
 			// Keys that only matched the removed pattern are now additional
-			// or unevaluated. Reopen either closure that would reject them.
-			for _, edit := range closedPropertiesEdits {
+			// or unevaluated.
+			for _, edit := range additionalPropertiesEdits {
+				if err := p.addEdit(edit.start, edit.end, edit.replacement); err != nil {
+					return err
+				}
+			}
+		}
+		p.lostPropertyAnnotations = lostPatternProperty || conditionalSelectorChanged || lostChildPropertyAnnotations
+		if p.lostPropertyAnnotations {
+			// Unevaluated properties depend on annotations from both
+			// this schema and its same-instance child schemas.
+			for _, edit := range unevaluatedPropertiesEdits {
 				if err := p.addEdit(edit.start, edit.end, edit.replacement); err != nil {
 					return err
 				}
@@ -762,10 +808,12 @@ func (p *openAIResponsesToolSchemaParser) parseArray(
 	case openAIResponsesToolSchemaArray, openAIResponsesToolSchemaOrArray:
 		childContext = openAIResponsesToolSchema
 	}
+	lostPropertyAnnotations := false
 	for {
 		if err := p.parseValue(childContext, false, depth); err != nil {
 			return err
 		}
+		lostPropertyAnnotations = lostPropertyAnnotations || p.lostPropertyAnnotations
 		p.skipWhitespace()
 		if p.consume(',') {
 			continue
@@ -773,6 +821,7 @@ func (p *openAIResponsesToolSchemaParser) parseArray(
 		if !p.consume(']') {
 			return p.syntaxError("expected comma or closing bracket")
 		}
+		p.lostPropertyAnnotations = lostPropertyAnnotations
 		return nil
 	}
 }

@@ -476,6 +476,55 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_RetiresChangedConditional(t *
 	requireJSONSchemaAdmits(t, schema.Raw, `{"word":"abc","letter":true}`)
 }
 
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsPointersToOneOfBranches(t *testing.T) {
+	const choice = `"choice":{"oneOf":[{"type":"string","pattern":"(?=x)"},{"type":"integer"}]}`
+	body := []byte(`{"tools":[{"type":"function","name":"referenced","parameters":{"type":"object","properties":{` +
+		choice + `,"copy":{"\u0024ref":"#/properties/choice/%6FneOf/1"}}}},` +
+		`{"type":"function","name":"unreferenced","parameters":{"type":"object","properties":{` + choice + `}}}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+	require.False(t, schema.Get("properties.choice.oneOf.0.pattern").Exists())
+	require.Equal(t, "integer", schema.Get("properties.choice.oneOf.1.type").String())
+	requireJSONSchemaAdmits(t, schema.Raw, `{"choice":"x","copy":1}`)
+	require.Equal(t, "integer", gjson.GetBytes(sanitized, "tools.1.parameters.properties.choice.oneOf.0.anyOf.1.type").String())
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_ReopensAfterConditionalAnnotationsAreRemoved(t *testing.T) {
+	body := []byte(`{"tools":[{"type":"function","name":"conditional","parameters":{
+		"type":"object","properties":{"word":{"type":"string"}},"unevaluatedProperties":false,
+		"if":{"properties":{"word":{"pattern":"(?=x)"}}},"then":{"properties":{"extra":{"type":"string"}}}
+	}}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+	require.True(t, schema.Get("unevaluatedProperties").Bool())
+	requireJSONSchemaAdmits(t, schema.Raw, `{"word":"x","extra":"ok"}`)
+}
+
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_PropagatesLostAnnotationsToSameInstanceParent(t *testing.T) {
+	const child = `{"patternProperties":{"^(?<key>[a-z]+)$":{"type":"string"}}}`
+	for _, test := range []struct {
+		fields, instance string
+		wantOpen         bool
+	}{
+		{`"allOf":[` + child + `]`, `{"abc":"value"}`, true},
+		{`"dependentSchemas":{"enabled":` + child + `},"properties":{"enabled":{"type":"boolean"}}`, `{"enabled":true,"abc":"value"}`, true},
+		{`"properties":{"nested":` + child + `}`, `{"nested":{"abc":"value"}}`, false},
+	} {
+		body := []byte(`{"tools":[{"type":"function","name":"t","parameters":{
+			"type":"object","unevaluatedProperties":false,` + test.fields + `}}]}`)
+		sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+		require.NoError(t, err)
+		require.True(t, changed)
+		schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+		require.Equal(t, test.wantOpen, schema.Get("unevaluatedProperties").Bool())
+		requireJSONSchemaAdmits(t, schema.Raw, test.instance)
+	}
+}
+
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_DropsUnsafeContainsUpperBound(t *testing.T) {
 	contains := `"contains":{"type":"string","pattern":"^(?<tag>[a-z]+)$"}`
 	for _, property := range []string{
