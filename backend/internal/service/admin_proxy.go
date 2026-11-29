@@ -106,7 +106,6 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if err != nil {
 		return nil, err
 	}
-	previousDigest, previousConfigAt := proxyConnectionDigest(proxy), proxy.UpdatedAt
 
 	// Merge only supplied fields, then validate the resulting fallback configuration.
 	mode := proxy.FallbackMode
@@ -156,21 +155,6 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 
 	if err := s.proxyRepo.Update(ctx, proxy); err != nil {
 		return nil, err
-	}
-	if s.proxyLatencyCache != nil && previousDigest == proxyConnectionDigest(proxy) {
-		// A metadata-only edit can carry observations to its saved revision.
-		// Recheck that revision after the cache read and before the CAS write.
-		savedAt := proxy.UpdatedAt
-		verifyCurrent := func(checkCtx context.Context) (bool, error) {
-			latest, err := s.proxyRepo.GetByID(checkCtx, id)
-			if err != nil {
-				return false, err
-			}
-			return latest.UpdatedAt.Equal(savedAt) && proxyConnectionDigest(latest) == previousDigest, nil
-		}
-		if err := s.proxyLatencyCache.AdvanceUnchangedProxyLatency(ctx, id, previousDigest, previousConfigAt, savedAt, verifyCurrent); err != nil {
-			logger.LegacyPrintf("service.admin", "Warning: advance proxy latency revision failed: %v", err)
-		}
 	}
 	return proxy, nil
 }
@@ -603,10 +587,10 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 		if info.ProxyConnectionDigest == "" {
 			// Legacy snapshots have no connection identity. They remain visible
 			// only if the check began after the current configuration was saved.
-			if info.UpdatedAt.Before(proxy.UpdatedAt) {
+			if info.UpdatedAt.Before(proxy.ConnectionChangedAt) {
 				continue
 			}
-		} else if info.ProxyConnectionDigest != proxyConnectionDigest(proxy) || !info.ProxyConfigUpdatedAt.Equal(proxy.UpdatedAt) {
+		} else if info.ProxyConnectionDigest != proxyConnectionDigest(proxy) || !info.ProxyConfigUpdatedAt.Equal(proxy.ConnectionChangedAt) {
 			continue
 		}
 		if info.Success {
@@ -621,7 +605,7 @@ func (s *adminServiceImpl) attachProxyLatency(ctx context.Context, proxies []Pro
 		proxies[i].CountryCode = info.CountryCode
 		proxies[i].Region = info.Region
 		proxies[i].City = info.City
-		if info.ProxyConnectionDigest != "" || !info.QualityObservationTime().Before(proxy.UpdatedAt) {
+		if info.ProxyConnectionDigest != "" || !info.QualityObservationTime().Before(proxy.ConnectionChangedAt) {
 			proxies[i].QualityStatus = info.QualityStatus
 			proxies[i].QualityScore = info.QualityScore
 			proxies[i].QualityGrade = info.QualityGrade
@@ -645,7 +629,7 @@ func (s *adminServiceImpl) saveProxyLatency(ctx context.Context, proxy *Proxy, i
 		return
 	}
 	info.ProxyConnectionDigest = proxyConnectionDigest(proxy)
-	info.ProxyConfigUpdatedAt = proxy.UpdatedAt
+	info.ProxyConfigUpdatedAt = proxy.ConnectionChangedAt
 	if err := s.proxyLatencyCache.SetProxyLatency(ctx, proxy.ID, info); err != nil {
 		logger.LegacyPrintf("service.admin", "Warning: store proxy latency cache failed: %v", err)
 	}

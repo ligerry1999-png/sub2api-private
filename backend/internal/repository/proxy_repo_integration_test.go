@@ -75,6 +75,38 @@ func (s *ProxyRepoSuite) TestUpdate() {
 	s.Require().Equal("updated", got.Name)
 }
 
+func (s *ProxyRepoSuite) TestConnectionRevisionTracksEndpointChanges() {
+	proxy := &service.Proxy{
+		Name: "original", Protocol: "http", Host: "127.0.0.1", Port: 8080, Status: service.StatusActive,
+	}
+	s.Require().NoError(s.repo.Create(s.ctx, proxy))
+	initialRevision := proxy.ConnectionChangedAt
+	s.Require().False(initialRevision.IsZero())
+	loaded, err := s.repo.GetByID(s.ctx, proxy.ID)
+	s.Require().NoError(err)
+	s.Require().True(initialRevision.Equal(loaded.ConnectionChangedAt))
+
+	for _, name := range []string{"first rename", "second rename"} {
+		priorUpdate := proxy.UpdatedAt
+		proxy.Name = name
+		s.Require().NoError(s.repo.Update(s.ctx, proxy))
+		s.Require().True(proxy.UpdatedAt.After(priorUpdate))
+		s.Require().True(initialRevision.Equal(proxy.ConnectionChangedAt))
+	}
+
+	proxy.Host = "127.0.0.2"
+	s.Require().NoError(s.repo.Update(s.ctx, proxy))
+	s.Require().True(proxy.ConnectionChangedAt.After(initialRevision))
+	// The old app can edit the same fields after rollback without setting the
+	// new column. Restoring the original URL still advances the revision.
+	_, err = s.tx.ExecContext(s.ctx, `UPDATE proxies SET host = '127.0.0.1', updated_at = clock_timestamp() WHERE id = $1`, proxy.ID)
+	s.Require().NoError(err)
+	reverted, err := s.repo.GetByID(s.ctx, proxy.ID)
+	s.Require().NoError(err)
+	s.Require().Equal("127.0.0.1", reverted.Host)
+	s.Require().True(reverted.ConnectionChangedAt.After(proxy.ConnectionChangedAt))
+}
+
 func (s *ProxyRepoSuite) TestDelete() {
 	proxy := &service.Proxy{
 		Name:     "to-delete",

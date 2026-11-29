@@ -40,6 +40,7 @@ func (r *proxyRepository) Create(ctx context.Context, proxyIn *service.Proxy) er
 		SetHost(proxyIn.Host).
 		SetPort(proxyIn.Port).
 		SetStatus(proxyIn.Status).
+		SetConnectionChangedAt(time.Now().Truncate(time.Microsecond)).
 		SetFallbackMode(proxyIn.FallbackMode).
 		SetExpiryWarnDays(proxyIn.ExpiryWarnDays)
 	if proxyIn.Username != "" {
@@ -589,18 +590,19 @@ func proxyEntityToService(m *dbent.Proxy) *service.Proxy {
 		return nil
 	}
 	out := &service.Proxy{
-		ID:             m.ID,
-		Name:           m.Name,
-		Protocol:       m.Protocol,
-		Host:           m.Host,
-		Port:           m.Port,
-		Status:         m.Status,
-		CreatedAt:      m.CreatedAt,
-		UpdatedAt:      m.UpdatedAt,
-		ExpiresAt:      m.ExpiresAt,
-		FallbackMode:   m.FallbackMode,
-		BackupProxyID:  m.BackupProxyID,
-		ExpiryWarnDays: m.ExpiryWarnDays,
+		ID:                  m.ID,
+		Name:                m.Name,
+		Protocol:            m.Protocol,
+		Host:                m.Host,
+		Port:                m.Port,
+		Status:              m.Status,
+		CreatedAt:           m.CreatedAt,
+		UpdatedAt:           m.UpdatedAt,
+		ConnectionChangedAt: m.ConnectionChangedAt,
+		ExpiresAt:           m.ExpiresAt,
+		FallbackMode:        m.FallbackMode,
+		BackupProxyID:       m.BackupProxyID,
+		ExpiryWarnDays:      m.ExpiryWarnDays,
 	}
 	if m.Username != nil {
 		out.Username = *m.Username
@@ -618,6 +620,7 @@ func applyProxyEntityToService(dst *service.Proxy, src *dbent.Proxy) {
 	dst.ID = src.ID
 	dst.CreatedAt = src.CreatedAt
 	dst.UpdatedAt = src.UpdatedAt
+	dst.ConnectionChangedAt = src.ConnectionChangedAt
 }
 
 // ListAllForFallback 返回所有代理（含过期/非活跃），供改投逻辑使用。

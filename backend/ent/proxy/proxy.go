@@ -43,6 +43,8 @@ const (
 	FieldBackupProxyID = "backup_proxy_id"
 	// FieldExpiryWarnDays holds the string denoting the expiry_warn_days field in the database.
 	FieldExpiryWarnDays = "expiry_warn_days"
+	// FieldConnectionChangedAt holds the string denoting the connection_changed_at field in the database.
+	FieldConnectionChangedAt = "connection_changed_at"
 	// EdgeAccounts holds the string denoting the accounts edge name in mutations.
 	EdgeAccounts = "accounts"
 	// EdgePrimaryProxies holds the string denoting the primary_proxies edge name in mutations.
@@ -85,6 +87,7 @@ var Columns = []string{
 	FieldFallbackMode,
 	FieldBackupProxyID,
 	FieldExpiryWarnDays,
+	FieldConnectionChangedAt,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -131,6 +134,8 @@ var (
 	FallbackModeValidator func(string) error
 	// DefaultExpiryWarnDays holds the default value on creation for the "expiry_warn_days" field.
 	DefaultExpiryWarnDays int
+	// DefaultConnectionChangedAt holds the default value on creation for the "connection_changed_at" field.
+	DefaultConnectionChangedAt func() time.Time
 )
 
 // OrderOption defines the ordering options for the Proxy queries.
@@ -209,6 +214,11 @@ func ByBackupProxyID(opts ...sql.OrderTermOption) OrderOption {
 // ByExpiryWarnDays orders the results by the expiry_warn_days field.
 func ByExpiryWarnDays(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldExpiryWarnDays, opts...).ToFunc()
+}
+
+// ByConnectionChangedAt orders the results by the connection_changed_at field.
+func ByConnectionChangedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldConnectionChangedAt, opts...).ToFunc()
 }
 
 // ByAccountsCount orders the results by accounts count.

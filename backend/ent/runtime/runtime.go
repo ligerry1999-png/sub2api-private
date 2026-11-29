@@ -1747,6 +1747,10 @@ func init() {
 	proxyDescExpiryWarnDays := proxyFields[10].Descriptor()
 	// proxy.DefaultExpiryWarnDays holds the default value on creation for the expiry_warn_days field.
 	proxy.DefaultExpiryWarnDays = proxyDescExpiryWarnDays.Default.(int)
+	// proxyDescConnectionChangedAt is the schema descriptor for connection_changed_at field.
+	proxyDescConnectionChangedAt := proxyFields[11].Descriptor()
+	// proxy.DefaultConnectionChangedAt holds the default value on creation for the connection_changed_at field.
+	proxy.DefaultConnectionChangedAt = proxyDescConnectionChangedAt.Default.(func() time.Time)
 	redeemcodeFields := schema.RedeemCode{}.Fields()
 	_ = redeemcodeFields
 	// redeemcodeDescCode is the schema descriptor for code field.

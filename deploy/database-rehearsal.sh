@@ -269,13 +269,17 @@ image_policy_snapshot() {
 }
 
 validate_v0226_migrations() {
-  assert_query_equal "v0.2.26 cumulative migration records" 5 \
+  assert_query_equal "v0.2.26 cumulative migration records" 6 \
     "SELECT COUNT(*) FROM schema_migrations WHERE filename IN (
        '249_add_usage_logs_api_key_cost_index_notx.sql',
        '250_openai_cache_write_ttl.sql',
        '251_group_force_openai_ultrafast.sql',
        '251_group_usage_rollup_nonblocking_build.sql',
-       '252_channel_pricing_ultrafast_multiplier.sql');"
+       '252_channel_pricing_ultrafast_multiplier.sql',
+       '253_private_proxy_connection_revision.sql');"
+  assert_query_equal "proxy connection revision trigger active" t \
+    "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.proxies'::regclass
+         AND tgname = 'proxies_track_connection_update' AND tgenabled IN ('O', 'A'));"
   assert_query_equal "usage cost covering index is valid" t \
     "SELECT COALESCE((SELECT indisvalid FROM pg_index WHERE indexrelid =
       to_regclass('public.idx_usage_logs_api_key_created_cost')), false);"

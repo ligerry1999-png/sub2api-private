@@ -187,6 +187,20 @@ func (_c *ProxyCreate) SetNillableExpiryWarnDays(v *int) *ProxyCreate {
 	return _c
 }
 
+// SetConnectionChangedAt sets the "connection_changed_at" field.
+func (_c *ProxyCreate) SetConnectionChangedAt(v time.Time) *ProxyCreate {
+	_c.mutation.SetConnectionChangedAt(v)
+	return _c
+}
+
+// SetNillableConnectionChangedAt sets the "connection_changed_at" field if the given value is not nil.
+func (_c *ProxyCreate) SetNillableConnectionChangedAt(v *time.Time) *ProxyCreate {
+	if v != nil {
+		_c.SetConnectionChangedAt(*v)
+	}
+	return _c
+}
+
 // AddAccountIDs adds the "accounts" edge to the Account entity by IDs.
 func (_c *ProxyCreate) AddAccountIDs(ids ...int64) *ProxyCreate {
 	_c.mutation.AddAccountIDs(ids...)
@@ -285,6 +299,13 @@ func (_c *ProxyCreate) defaults() error {
 		v := proxy.DefaultExpiryWarnDays
 		_c.mutation.SetExpiryWarnDays(v)
 	}
+	if _, ok := _c.mutation.ConnectionChangedAt(); !ok {
+		if proxy.DefaultConnectionChangedAt == nil {
+			return fmt.Errorf("ent: uninitialized proxy.DefaultConnectionChangedAt (forgotten import ent/runtime?)")
+		}
+		v := proxy.DefaultConnectionChangedAt()
+		_c.mutation.SetConnectionChangedAt(v)
+	}
 	return nil
 }
 
@@ -351,6 +372,9 @@ func (_c *ProxyCreate) check() error {
 	}
 	if _, ok := _c.mutation.ExpiryWarnDays(); !ok {
 		return &ValidationError{Name: "expiry_warn_days", err: errors.New(`ent: missing required field "Proxy.expiry_warn_days"`)}
+	}
+	if _, ok := _c.mutation.ConnectionChangedAt(); !ok {
+		return &ValidationError{Name: "connection_changed_at", err: errors.New(`ent: missing required field "Proxy.connection_changed_at"`)}
 	}
 	return nil
 }
@@ -430,6 +454,10 @@ func (_c *ProxyCreate) createSpec() (*Proxy, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ExpiryWarnDays(); ok {
 		_spec.SetField(proxy.FieldExpiryWarnDays, field.TypeInt, value)
 		_node.ExpiryWarnDays = value
+	}
+	if value, ok := _c.mutation.ConnectionChangedAt(); ok {
+		_spec.SetField(proxy.FieldConnectionChangedAt, field.TypeTime, value)
+		_node.ConnectionChangedAt = value
 	}
 	if nodes := _c.mutation.AccountsIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -743,6 +771,9 @@ func (u *ProxyUpsertOne) UpdateNewValues() *ProxyUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		if _, exists := u.create.mutation.CreatedAt(); exists {
 			s.SetIgnore(proxy.FieldCreatedAt)
+		}
+		if _, exists := u.create.mutation.ConnectionChangedAt(); exists {
+			s.SetIgnore(proxy.FieldConnectionChangedAt)
 		}
 	}))
 	return u
@@ -1184,6 +1215,9 @@ func (u *ProxyUpsertBulk) UpdateNewValues() *ProxyUpsertBulk {
 		for _, b := range u.create.builders {
 			if _, exists := b.mutation.CreatedAt(); exists {
 				s.SetIgnore(proxy.FieldCreatedAt)
+			}
+			if _, exists := b.mutation.ConnectionChangedAt(); exists {
+				s.SetIgnore(proxy.FieldConnectionChangedAt)
 			}
 		}
 	}))

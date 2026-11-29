@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/redis/go-redis/v9"
@@ -19,13 +18,6 @@ func proxyLatencyKey(proxyID int64) string {
 
 type proxyLatencyCache struct {
 	rdb *redis.Client
-}
-
-type proxyLatencyRecord struct {
-	service.ProxyLatencyInfo
-	// Kept for an in-flight metadata-only edit to verify and adopt. Readers
-	// see only the current flattened snapshot, even after an endpoint reverts.
-	Previous *service.ProxyLatencyInfo `json:"previous_revision,omitempty"`
 }
 
 func NewProxyLatencyCache(rdb *redis.Client) service.ProxyLatencyCache {
@@ -75,59 +67,6 @@ func (c *proxyLatencyCache) SetProxyLatency(ctx context.Context, proxyID int64, 
 	if info == nil {
 		return nil
 	}
-	return c.updateProxyLatency(ctx, proxyID, func(existing *proxyLatencyRecord) (*proxyLatencyRecord, error) {
-		record := &proxyLatencyRecord{ProxyLatencyInfo: *info}
-		if existing == nil {
-			return record, nil
-		}
-		record.ProxyLatencyInfo = mergeProxyLatencySnapshot(existing.ProxyLatencyInfo, *info)
-		if record.ProxyConnectionDigest == existing.ProxyConnectionDigest && record.ProxyConfigUpdatedAt.Equal(existing.ProxyConfigUpdatedAt) {
-			record.Previous = existing.Previous
-		} else if existing.ProxyConnectionDigest == "" || existing.ProxyConnectionDigest == record.ProxyConnectionDigest {
-			record.Previous = &existing.ProxyLatencyInfo
-		}
-		return record, nil
-	})
-}
-
-func (c *proxyLatencyCache) AdvanceUnchangedProxyLatency(ctx context.Context, proxyID int64, digest string, previousConfigAt, currentConfigAt time.Time, verifyCurrent func(context.Context) (bool, error)) error {
-	return c.updateProxyLatency(ctx, proxyID, func(existing *proxyLatencyRecord) (*proxyLatencyRecord, error) {
-		if existing == nil {
-			return nil, nil
-		}
-		alreadyCurrent := existing.ProxyConnectionDigest == digest && existing.ProxyConfigUpdatedAt.Equal(currentConfigAt)
-		prior := &existing.ProxyLatencyInfo
-		if alreadyCurrent {
-			prior = existing.Previous
-		}
-		if prior == nil {
-			return nil, nil
-		}
-		promoted := *prior
-		if promoted.ProxyConnectionDigest == "" {
-			if promoted.UpdatedAt.Before(previousConfigAt) || promoted.UpdatedAt.After(currentConfigAt) {
-				return nil, nil
-			}
-			if promoted.QualityObservationTime().Before(previousConfigAt) {
-				copyProxyQuality(&promoted, service.ProxyLatencyInfo{})
-			}
-		} else if promoted.ProxyConnectionDigest != digest || !promoted.ProxyConfigUpdatedAt.Equal(previousConfigAt) {
-			return nil, nil
-		}
-		current, err := verifyCurrent(ctx)
-		if err != nil || !current {
-			return nil, err
-		}
-		promoted.ProxyConnectionDigest = digest
-		promoted.ProxyConfigUpdatedAt = currentConfigAt
-		if alreadyCurrent {
-			promoted = mergeProxyLatencySnapshot(promoted, existing.ProxyLatencyInfo)
-		}
-		return &proxyLatencyRecord{ProxyLatencyInfo: promoted}, nil
-	})
-}
-
-func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int64, update func(*proxyLatencyRecord) (*proxyLatencyRecord, error)) error {
 	key := proxyLatencyKey(proxyID)
 	for range 4 {
 		err := c.rdb.Watch(ctx, func(tx *redis.Tx) error {
@@ -135,16 +74,12 @@ func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int6
 			if err != nil && !errors.Is(err, redis.Nil) {
 				return err
 			}
-			var prior proxyLatencyRecord
-			var existing *proxyLatencyRecord
+			next := *info
+			var prior service.ProxyLatencyInfo
 			if err == nil && json.Unmarshal(raw, &prior) == nil {
-				existing = &prior
+				next = mergeProxyLatencySnapshot(prior, next)
 			}
-			next, err := update(existing)
-			if next == nil || err != nil {
-				return err
-			}
-			payload, err := json.Marshal(next)
+			payload, err := json.Marshal(&next)
 			if err != nil {
 				return err
 			}
@@ -164,8 +99,8 @@ func (c *proxyLatencyCache) updateProxyLatency(ctx context.Context, proxyID int6
 func mergeProxyLatencySnapshot(existing, merged service.ProxyLatencyInfo) service.ProxyLatencyInfo {
 	sameConnection := existing.ProxyConnectionDigest == merged.ProxyConnectionDigest
 	if sameConnection && merged.ProxyConnectionDigest != "" {
-		// Changing an endpoint and changing it back can repeat a digest.
-		// A metadata-only edit explicitly advances the old snapshot instead.
+		// Changing an endpoint and changing it back repeats the digest. The
+		// connection revision still changes on each edit of the endpoint.
 		if existing.ProxyConfigUpdatedAt.After(merged.ProxyConfigUpdatedAt) {
 			return existing
 		}

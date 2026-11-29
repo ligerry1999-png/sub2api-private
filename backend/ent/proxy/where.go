@@ -125,6 +125,11 @@ func ExpiryWarnDays(v int) predicate.Proxy {
 	return predicate.Proxy(sql.FieldEQ(FieldExpiryWarnDays, v))
 }
 
+// ConnectionChangedAt applies equality check predicate on the "connection_changed_at" field. It's identical to ConnectionChangedAtEQ.
+func ConnectionChangedAt(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldEQ(FieldConnectionChangedAt, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.Proxy {
 	return predicate.Proxy(sql.FieldEQ(FieldCreatedAt, v))
@@ -888,6 +893,46 @@ func ExpiryWarnDaysLT(v int) predicate.Proxy {
 // ExpiryWarnDaysLTE applies the LTE predicate on the "expiry_warn_days" field.
 func ExpiryWarnDaysLTE(v int) predicate.Proxy {
 	return predicate.Proxy(sql.FieldLTE(FieldExpiryWarnDays, v))
+}
+
+// ConnectionChangedAtEQ applies the EQ predicate on the "connection_changed_at" field.
+func ConnectionChangedAtEQ(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldEQ(FieldConnectionChangedAt, v))
+}
+
+// ConnectionChangedAtNEQ applies the NEQ predicate on the "connection_changed_at" field.
+func ConnectionChangedAtNEQ(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldNEQ(FieldConnectionChangedAt, v))
+}
+
+// ConnectionChangedAtIn applies the In predicate on the "connection_changed_at" field.
+func ConnectionChangedAtIn(vs ...time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldIn(FieldConnectionChangedAt, vs...))
+}
+
+// ConnectionChangedAtNotIn applies the NotIn predicate on the "connection_changed_at" field.
+func ConnectionChangedAtNotIn(vs ...time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldNotIn(FieldConnectionChangedAt, vs...))
+}
+
+// ConnectionChangedAtGT applies the GT predicate on the "connection_changed_at" field.
+func ConnectionChangedAtGT(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldGT(FieldConnectionChangedAt, v))
+}
+
+// ConnectionChangedAtGTE applies the GTE predicate on the "connection_changed_at" field.
+func ConnectionChangedAtGTE(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldGTE(FieldConnectionChangedAt, v))
+}
+
+// ConnectionChangedAtLT applies the LT predicate on the "connection_changed_at" field.
+func ConnectionChangedAtLT(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldLT(FieldConnectionChangedAt, v))
+}
+
+// ConnectionChangedAtLTE applies the LTE predicate on the "connection_changed_at" field.
+func ConnectionChangedAtLTE(v time.Time) predicate.Proxy {
+	return predicate.Proxy(sql.FieldLTE(FieldConnectionChangedAt, v))
 }
 
 // HasAccounts applies the HasEdge predicate on the "accounts" edge.
