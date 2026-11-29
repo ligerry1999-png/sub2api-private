@@ -843,7 +843,8 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 	}
 	groupReplyTooLarge := reply.status >= 200 && reply.status < 300 && errors.Is(err, errBillingProbeBodyTooLarge)
 	groupQueryRejected := reply.status == http.StatusBadRequest || reply.status == http.StatusUnprocessableEntity ||
-		reply.status == http.StatusNotFound || reply.status == http.StatusMethodNotAllowed
+		reply.status == http.StatusNotFound || reply.status == http.StatusMethodNotAllowed ||
+		(reply.status >= http.StatusInternalServerError && reply.status < 600 && reply.retryAfter == 0)
 	if includeGroup && (groupReplyTooLarge || groupQueryRejected || parseErr != nil) {
 		// The optional query may be rejected or omit the regular rate data.
 		reply, err = s.fetchBilling(ctx, account, false, now)
@@ -855,10 +856,10 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		return nil, err
 	}
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, err.Error(), reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, err.Error(), reply.retryAfter, group)
 	}
 	if parseErr != nil {
-		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, "invalid_response", reply.retryAfter)
+		return s.persistProbeFailure(ctx, account, intervalMinutes, now, reply.status, "invalid_response", reply.retryAfter, group)
 	}
 	snapshot := &UpstreamBillingProbeSnapshot{
 		Status:        UpstreamBillingProbeStatusOK,
@@ -913,6 +914,7 @@ func (s *UpstreamBillingProbeService) persistProbeFailure(
 	statusCode int,
 	reason string,
 	retryAfterDuration time.Duration,
+	group BillingGroupInfo,
 ) (*UpstreamBillingProbeSnapshot, error) {
 	previous := decodeUpstreamBillingProbeSnapshot(account.Extra)
 	failureCount := 1
@@ -941,7 +943,7 @@ func (s *UpstreamBillingProbeService) persistProbeFailure(
 			snapshot.FreshUntil = probeTimePtr(previous.ReceivedAt.Add(2 * time.Duration(intervalMinutes) * time.Minute))
 		}
 	}
-	if err := s.updateSnapshot(ctx, account, snapshot, nil, BillingGroupInfo{}); err != nil {
+	if err := s.updateSnapshot(ctx, account, snapshot, nil, group); err != nil {
 		return nil, err
 	}
 	return snapshot, nil

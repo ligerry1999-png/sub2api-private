@@ -906,7 +906,7 @@ func (s *AccountTestService) readUpstreamModelsResponse(req *http.Request, accou
 	return body, nil
 }
 
-// fetchVertexGeminiUpstreamModels 按账号默认区域读取 Vertex 上可用的 Gemini 模型。列表接口不接受 API Key。
+// fetchVertexGeminiUpstreamModels 按模型实际路由区域读取 Vertex Gemini 目录。列表接口不接受 API Key。
 func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context, account *Account) ([]string, error) {
 	if account.IsVertexAPIKey() {
 		return nil, newUpstreamModelSyncUnsupportedError("Vertex API key accounts do not support upstream model listing", nil)
@@ -949,9 +949,9 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 		}
 		return body, nil
 	}
-	models, err := listVertexGeminiPublisherModels(location, fetchPage)
-	if err != nil {
-		return nil, err
+	models, primaryErr := listVertexGeminiPublisherModels(location, fetchPage)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	// Only advertise models from the region that will serve their requests.
 	models = slices.DeleteFunc(models, func(model string) bool {
@@ -986,6 +986,9 @@ func (s *AccountTestService) fetchVertexGeminiUpstreamModels(ctx context.Context
 		}
 	}
 	if len(models) == 0 {
+		if primaryErr != nil {
+			return nil, primaryErr
+		}
 		return nil, newUpstreamModelSyncUpstreamError("Upstream returned no supported models", nil)
 	}
 	return dedupeAndSortModelIDs(models), nil

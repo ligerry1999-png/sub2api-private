@@ -278,11 +278,17 @@ func (s *SchedulerSnapshotService) readSnapshotAccounts(ctx context.Context, buc
 }
 
 // loadFallbackAccounts 回源数据库读取 bucket 的账号，取得发布令牌时尽力回写快照。
-// 同一 bucket 的并发回源合并为一次：合并回源与回写不随单个调用方取消，各调用方按自身 ctx 等待结果，
+// 同一 bucket 中采用相同限流等待策略的并发回源合并为一次。回源与回写不随单个调用方取消，各调用方按自身 ctx 等待结果，
 // 并各自得到一份只含当前可调度账号的独占切片；账号的 map、切片底层数组与指针指向的值在调用方之间共享，不得原地修改。
 func (s *SchedulerSnapshotService) loadFallbackAccounts(ctx context.Context, bucket SchedulerBucket, useMixed, retryFencedRead bool) ([]Account, error) {
 	loadCtx := context.WithoutCancel(ctx)
-	results := s.fallbackLoads.DoChan(bucket.String(), func() (result any, err error) {
+	key := bucket.String()
+	if retryFencedRead {
+		// A retry that can wait for admission must not inherit an ordinary
+		// fallback's immediate rate-limit failure.
+		key += ":fenced-retry"
+	}
+	results := s.fallbackLoads.DoChan(key, func() (result any, err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
 				slog.Error("scheduler db fallback panicked", "bucket", bucket.String(), "panic", recovered, "stack", string(debug.Stack()))
@@ -336,8 +342,6 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 		}
 	}
 
-	ctx, cancel := s.withSharedFallbackTimeout(ctx)
-	defer cancel()
 	admissionErr := s.guardFallback(ctx)
 	if retryFencedRead && errors.Is(admissionErr, ErrSchedulerFallbackLimited) {
 		// A rejected publication may have consumed this window's last DB
@@ -355,6 +359,8 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 		return nil, err
 	}
 
+	ctx, cancel := s.withSharedFallbackTimeout(ctx)
+	defer cancel()
 	accounts, err := s.loadAccountsFromDB(ctx, bucket, useMixed)
 	if err != nil {
 		return nil, err

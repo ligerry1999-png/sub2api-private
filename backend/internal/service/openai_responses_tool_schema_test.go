@@ -491,6 +491,22 @@ func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsPointersToOneOfBranches(
 	require.Equal(t, "integer", gjson.GetBytes(sanitized, "tools.1.parameters.properties.choice.oneOf.0.anyOf.1.type").String())
 }
 
+func TestSanitizeOpenAIResponsesToolSchemaPatterns_KeepsPointersToConditionalBranches(t *testing.T) {
+	const conditional = `"if":{"properties":{"word":{"pattern":"(?=x)"}}},
+		"then":{"properties":{"extra":{"type":"string"}}}`
+	body := []byte(`{"tools":[{"type":"function","name":"referenced","parameters":{"type":"object",` +
+		conditional + `,"properties":{"copy":{"\u0024ref":"#/%74hen/properties/extra"}}}},` +
+		`{"type":"function","name":"unreferenced","parameters":{"type":"object",` + conditional + `}}]}`)
+	sanitized, changed, err := sanitizeOpenAIResponsesToolSchemaPatterns(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	schema := gjson.GetBytes(sanitized, "tools.0.parameters")
+	require.False(t, schema.Get("if.properties.word.pattern").Exists())
+	require.Equal(t, "string", schema.Get("then.properties.extra.type").String())
+	requireJSONSchemaAdmits(t, schema.Raw, `{"word":"x","copy":"ok"}`)
+	require.JSONEq(t, "{}", gjson.GetBytes(sanitized, "tools.1.parameters.then").Raw)
+}
+
 func TestSanitizeOpenAIResponsesToolSchemaPatterns_ReopensAfterConditionalAnnotationsAreRemoved(t *testing.T) {
 	body := []byte(`{"tools":[{"type":"function","name":"conditional","parameters":{
 		"type":"object","properties":{"word":{"type":"string"}},"unevaluatedProperties":false,

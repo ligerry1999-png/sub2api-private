@@ -1062,7 +1062,8 @@ func pricingOverrideFields(raw json.RawMessage) (map[string]json.RawMessage, boo
 	for _, field := range slices.Backward(slices.Sorted(maps.Keys(fields))) {
 		switch canonical := strings.ToLower(field); canonical {
 		case "input_cost_per_token", "output_cost_per_token", "cache_read_input_token_cost",
-			"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority":
+			"input_cost_per_token_priority", "output_cost_per_token_priority", "cache_read_input_token_cost_priority",
+			"long_context_input_token_threshold":
 			if field != canonical {
 				if _, set := fields[canonical]; !set {
 					fields[canonical] = fields[field]
@@ -1116,6 +1117,16 @@ func mergePricingOverrideEntry(base, patch json.RawMessage) (json.RawMessage, bo
 			continue
 		}
 		merged[k] = v
+	}
+	// Older overrides accepted integral values written with an exponent or
+	// decimal point. Keep that behavior for this integer field and retain the
+	// exact JSON numbers of the other prices.
+	const thresholdField = "long_context_input_token_threshold"
+	if threshold := merged[thresholdField]; bytes.ContainsAny(threshold, ".eE") {
+		var value float64
+		if json.Unmarshal(threshold, &value) == nil {
+			merged[thresholdField] = json.RawMessage(strconv.FormatFloat(value, 'f', -1, 64))
+		}
 	}
 	out, err := json.Marshal(merged)
 	if err != nil {

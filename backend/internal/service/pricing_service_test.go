@@ -1165,6 +1165,28 @@ func TestGetModelPricing_XAIThresholdInclusive(t *testing.T) {
 }
 
 // F3：显式 long_context 字段以"字段存在"为准——显式 0 也能压住 above 折算，关闭阶梯。
+func TestPricingOverride_IntegralThresholdWithExponentOrDecimal(t *testing.T) {
+	for _, tt := range []struct {
+		literal   string
+		threshold int
+	}{
+		{"2.72e5", 272000},
+		{"250000.0", 250000},
+		{"0e0", 0},
+	} {
+		t.Run(tt.literal, func(t *testing.T) {
+			svc := newPricingServiceWithOverride(t, `{"gpt-5.5":{"long_context_input_token_threshold":`+tt.literal+`}}`)
+			data, err := svc.parsePricingData([]byte(gpt55OverrideCatalogJSON))
+			require.NoError(t, err)
+			pricing := data["gpt-5.5"]
+			require.NotNil(t, pricing)
+			require.Equal(t, tt.threshold, pricing.LongContextInputTokenThreshold)
+			require.InDelta(t, 5e-6, pricing.InputCostPerToken, 1e-12)
+			require.InDelta(t, 3e-5, pricing.OutputCostPerToken, 1e-12)
+		})
+	}
+}
+
 func TestParsePricingData_ExplicitZeroThresholdDisablesLadder(t *testing.T) {
 	svc := &PricingService{}
 	data, err := svc.parsePricingData([]byte(`{

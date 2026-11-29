@@ -96,8 +96,9 @@ func TestProbeSnapshotSyncsRateOnlyForSuccessfulEnabledAccount(t *testing.T) {
 		RateMultiplier: &initialRate,
 		Credentials:    map[string]any{"api_key": "sk-test"},
 		Extra: map[string]any{
-			service.UpstreamBillingProbeEnabledExtraKey:    true,
-			service.UpstreamBillingRateSyncEnabledExtraKey: true,
+			service.UpstreamBillingProbeEnabledExtraKey:     true,
+			service.UpstreamBillingRateSyncEnabledExtraKey:  true,
+			service.UpstreamBillingGroupSyncEnabledExtraKey: true,
 		},
 	})
 
@@ -118,11 +119,14 @@ func TestProbeSnapshotSyncsRateOnlyForSuccessfulEnabledAccount(t *testing.T) {
 	require.NoError(t, repo.UpdateUpstreamBillingProbeSnapshot(ctx, got, &service.UpstreamBillingProbeSnapshot{
 		Status:        service.UpstreamBillingProbeStatusFailed,
 		LastAttemptAt: time.Now().UTC(),
-	}, &failedRate, service.BillingGroupInfo{}))
+	}, &failedRate, service.BillingGroupInfo{Name: "group probe succeeded", Description: "upstream notes"}))
 	got, err = repo.GetByID(ctx, account.ID)
 	require.NoError(t, err)
 	require.NotNil(t, got.RateMultiplier)
 	require.Equal(t, syncedRate, *got.RateMultiplier)
+	require.Equal(t, "group probe succeeded", got.Name)
+	require.NotNil(t, got.Notes)
+	require.Equal(t, "upstream notes", *got.Notes)
 
 	require.NoError(t, repo.UpdateExtra(ctx, account.ID, map[string]any{
 		service.UpstreamBillingRateSyncEnabledExtraKey: false,

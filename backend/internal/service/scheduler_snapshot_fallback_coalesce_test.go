@@ -23,6 +23,7 @@ type fallbackCoalesceCache struct {
 	snapshot          []Account
 	firstPublishError error
 	captureTimesOut   bool
+	firstCaptureGate  <-chan struct{}
 }
 
 func (c *fallbackCoalesceCache) GetSnapshot(context.Context, SchedulerBucket) ([]*Account, bool, error) {
@@ -31,7 +32,13 @@ func (c *fallbackCoalesceCache) GetSnapshot(context.Context, SchedulerBucket) ([
 }
 
 func (c *fallbackCoalesceCache) CaptureBucketWriteToken(ctx context.Context, bucket SchedulerBucket) (SchedulerBucketWriteToken, error) {
-	c.tokens.Add(1)
+	if c.tokens.Add(1) == 1 && c.firstCaptureGate != nil {
+		select {
+		case <-c.firstCaptureGate:
+		case <-ctx.Done():
+			return SchedulerBucketWriteToken{}, ctx.Err()
+		}
+	}
 	if c.captureTimesOut {
 		<-ctx.Done()
 		return SchedulerBucketWriteToken{}, ctx.Err()
@@ -62,34 +69,78 @@ func TestSchedulerFallbackReloadsAnInvalidatedPublication(t *testing.T) {
 func TestSchedulerFallbackFencedRetryWaitsForRateBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cache := &fallbackCoalesceCache{firstPublishError: ErrSchedulerBucketWriteFenced}
-		repo := &fallbackCoalesceRepo{release: make(chan struct{}), accounts: []Account{
+		repo := &fallbackCoalesceRepo{release: make(chan struct{}), retryDelay: 20 * time.Millisecond, accounts: []Account{
 			{ID: 71, Platform: PlatformOpenAI, Status: StatusActive, Schedulable: true},
 		}}
 		close(repo.release)
 		svc := newFallbackCoalesceService(cache, repo)
 		svc.fallbackLimit = newFallbackLimiter(1)
+		svc.cfg.Gateway.Scheduling.DbFallbackTimeoutSeconds = 1
 		start := time.Now()
 		accounts, _, err := svc.ListSchedulableAccounts(t.Context(), nil, PlatformOpenAI, false)
 		require.NoError(t, err)
 		require.Len(t, accounts, 1)
-		require.Equal(t, time.Second, time.Since(start))
+		require.Equal(t, time.Second+repo.retryDelay, time.Since(start))
 		require.EqualValues(t, 2, repo.calls.Load())
 		require.EqualValues(t, 2, cache.publish.Load())
+	})
+}
+
+func TestSchedulerFallbackFencedRetryDoesNotJoinRateLimitedOrdinaryLoad(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		releaseCapture := make(chan struct{})
+		cache := &fallbackCoalesceCache{firstCaptureGate: releaseCapture}
+		repo := &fallbackCoalesceRepo{release: make(chan struct{})}
+		close(repo.release)
+		svc := newFallbackCoalesceService(cache, repo)
+		svc.fallbackLimit = newFallbackLimiter(1)
+		require.True(t, svc.fallbackLimit.Allow())
+		bucket := svc.bucketFor(nil, PlatformOpenAI, SchedulerModeSingle)
+
+		start := time.Now()
+		ordinary := make(chan error, 1)
+		go func() {
+			_, err := svc.loadFallbackAccounts(t.Context(), bucket, false, false)
+			ordinary <- err
+		}()
+		synctest.Wait()
+		retry := make(chan error, 1)
+		go func() {
+			_, err := svc.loadFallbackAccounts(t.Context(), bucket, false, true)
+			retry <- err
+		}()
+		synctest.Wait()
+		close(releaseCapture)
+
+		require.ErrorIs(t, <-ordinary, ErrSchedulerFallbackLimited)
+		require.NoError(t, <-retry)
+		require.Equal(t, time.Second, time.Since(start))
+		require.EqualValues(t, 1, repo.calls.Load())
 	})
 }
 
 // fallbackCoalesceRepo 的配置池查询停在 release 关闭之前，并统计调用次数。
 type fallbackCoalesceRepo struct {
 	AccountRepository
-	release  chan struct{}
-	calls    atomic.Int32
-	accounts []Account
+	release    chan struct{}
+	calls      atomic.Int32
+	accounts   []Account
+	retryDelay time.Duration
 }
 
 func (r *fallbackCoalesceRepo) ListModelAvailabilityCandidates(ctx context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
-	r.calls.Add(1)
+	call := r.calls.Add(1)
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if call > 1 && r.retryDelay > 0 {
+		timer := time.NewTimer(r.retryDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	select {
 	case <-r.release:

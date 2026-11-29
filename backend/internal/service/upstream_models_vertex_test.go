@@ -135,17 +135,20 @@ func TestFetchUpstreamSupportedModelsVertexUsesMultiRegionAndGlobalFallback(t *t
 	t.Parallel()
 	for _, tc := range []struct {
 		name, globalBody string
-		status           int
+		regionalStatus   int
+		globalStatus     int
 		want             []string
 	}{
 		{"both catalogs", `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"},{"name":"publishers/google/models/gemini-3.5-flash"},{"name":"publishers/google/models/gemini-3.1-pro-preview"}]}`,
-			http.StatusOK, []string{"gemini-3.1-pro-preview", "gemini-3.8-flash"}},
-		{"global unavailable", `{"error":{"status":"PERMISSION_DENIED"}}`, http.StatusForbidden, []string{"gemini-3.8-flash"}},
+			http.StatusOK, http.StatusOK, []string{"gemini-3.1-pro-preview", "gemini-3.8-flash"}},
+		{"global unavailable", `{"error":{"status":"PERMISSION_DENIED"}}`, http.StatusOK, http.StatusForbidden, []string{"gemini-3.8-flash"}},
+		{"primary unavailable", `{"publisherModels":[{"name":"publishers/google/models/gemini-3.1-pro-preview"}]}`,
+			http.StatusForbidden, http.StatusOK, []string{"gemini-3.1-pro-preview"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			upstream := &httpUpstreamRecorder{responses: []*http.Response{
-				vertexModelsJSONResponse(http.StatusOK, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`),
-				vertexModelsJSONResponse(tc.status, tc.globalBody),
+				vertexModelsJSONResponse(tc.regionalStatus, `{"publisherModels":[{"name":"publishers/google/models/gemini-3.8-flash"}]}`),
+				vertexModelsJSONResponse(tc.globalStatus, tc.globalBody),
 			}}
 			svc := vertexModelSyncTestService(upstream)
 			models, err := svc.FetchUpstreamSupportedModels(t.Context(), vertexModelSyncTestAccount(map[string]any{"location": "eu"}))

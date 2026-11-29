@@ -1376,6 +1376,7 @@ func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 		{"older upstream rejects the value", http.StatusUnprocessableEntity, `{"error":"unsupported include value"}`, "local"},
 		{"older upstream cannot route the group query", http.StatusNotFound, `{"error":"not found"}`, "local"},
 		{"older upstream disallows the group query", http.StatusMethodNotAllowed, `{"error":"method not allowed"}`, "local"},
+		{"group query fails behind the upstream proxy", http.StatusInternalServerError, `{"error":"group query failed"}`, "local"},
 		{"group-only success", http.StatusOK, `{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_name":"Pro"}`, "Pro"},
 		{"wrong page with HTTP success", http.StatusOK, `<html>not a billing endpoint</html>`, "local"},
 	} {
@@ -1407,6 +1408,32 @@ func TestUpstreamBillingProbeRefreshesRateWhenGroupQueryFails(t *testing.T) {
 			require.Equal(t, 0.5, *account.RateMultiplier)
 		})
 	}
+}
+
+func TestUpstreamBillingProbeKeepsGroupWhenRateEndpointIsUnavailable(t *testing.T) {
+	rate := 1.0
+	account := &Account{ID: 17, Name: "local", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive,
+		RateMultiplier: &rate,
+		Credentials:    map[string]any{"api_key": "key", "base_url": "https://upstream.example"},
+		Extra: map[string]any{
+			UpstreamBillingProbeEnabledExtraKey:     true,
+			UpstreamBillingGroupSyncEnabledExtraKey: true,
+		},
+	}
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"object":"sub2api.key_billing","schema_version":1,"billing_scope":"token","group_name":"Pro","group_description":"shared"}`))},
+		{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader(`{"error":"not found"}`))},
+	}}
+	repo := &upstreamBillingProbeAccountRepo{accounts: map[int64]*Account{account.ID: account}}
+	svc := newUpstreamBillingProbeTestService(repo, upstream, &upstreamBillingProbeSettingRepo{})
+
+	snapshot, err := svc.probeScheduledAccount(t.Context(), account.ID, 30)
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBillingProbeStatusUnsupported, snapshot.Status)
+	require.Equal(t, "Pro", account.Name)
+	require.NotNil(t, account.Notes)
+	require.Equal(t, "shared", *account.Notes)
+	require.Equal(t, 1.0, *account.RateMultiplier)
 }
 
 func TestUpstreamBillingGroupInfoNeverReturnsTextPostgresRejects(t *testing.T) {

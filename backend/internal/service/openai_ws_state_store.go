@@ -35,6 +35,7 @@ type openAIHTTPResponseOwnerBinding struct {
 type openAIWSConnBinding struct {
 	connID    string
 	expiresAt time.Time
+	unstored  bool
 }
 
 type openAIWSTurnStateBinding struct {
@@ -72,8 +73,9 @@ type OpenAIWSStateStore interface {
 	BindHTTPResponseOwner(ctx context.Context, groupID int64, responseID string, userID, apiKeyID int64, ttl time.Duration) error
 	GetHTTPResponseOwner(ctx context.Context, groupID int64, responseID string) (userID, apiKeyID int64, found bool, err error)
 
-	BindResponseConn(responseID, connID string, ttl time.Duration)
+	BindResponseConn(responseID, connID string, ttl time.Duration, unstored bool)
 	GetResponseConn(responseID string) (string, bool)
+	ResponseConnWasUnstored(responseID string) bool
 	DeleteResponseConn(responseID string)
 
 	BindSessionTurnState(groupID int64, sessionHash, turnState string, ttl time.Duration)
@@ -286,7 +288,7 @@ func (s *defaultOpenAIWSStateStore) DeleteResponseAccount(ctx context.Context, g
 	return s.cache.DeleteSessionAccountID(cacheCtx, groupID, openAIWSResponseAccountCacheKey(id))
 }
 
-func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, ttl time.Duration) {
+func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, ttl time.Duration, unstored bool) {
 	id := normalizeOpenAIWSResponseID(responseID)
 	conn := strings.TrimSpace(connID)
 	if id == "" || conn == "" {
@@ -300,14 +302,25 @@ func (s *defaultOpenAIWSStateStore) BindResponseConn(responseID, connID string, 
 	s.responseToConn[id] = openAIWSConnBinding{
 		connID:    conn,
 		expiresAt: time.Now().Add(ttl),
+		unstored:  unstored,
 	}
 	s.responseToConnMu.Unlock()
 }
 
 func (s *defaultOpenAIWSStateStore) GetResponseConn(responseID string) (string, bool) {
+	binding, ok := s.responseConnBinding(responseID)
+	return binding.connID, ok
+}
+
+func (s *defaultOpenAIWSStateStore) ResponseConnWasUnstored(responseID string) bool {
+	binding, ok := s.responseConnBinding(responseID)
+	return ok && binding.unstored
+}
+
+func (s *defaultOpenAIWSStateStore) responseConnBinding(responseID string) (openAIWSConnBinding, bool) {
 	id := normalizeOpenAIWSResponseID(responseID)
 	if id == "" {
-		return "", false
+		return openAIWSConnBinding{}, false
 	}
 	s.maybeCleanup()
 
@@ -316,9 +329,9 @@ func (s *defaultOpenAIWSStateStore) GetResponseConn(responseID string) (string, 
 	binding, ok := s.responseToConn[id]
 	s.responseToConnMu.RUnlock()
 	if !ok || now.After(binding.expiresAt) || strings.TrimSpace(binding.connID) == "" {
-		return "", false
+		return openAIWSConnBinding{}, false
 	}
-	return binding.connID, true
+	return binding, true
 }
 
 func (s *defaultOpenAIWSStateStore) DeleteResponseConn(responseID string) {

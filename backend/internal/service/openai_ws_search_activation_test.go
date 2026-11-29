@@ -36,6 +36,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 		middleTurn        bool
 		middleTurnStored  bool
 		nextTurnUnstored  bool
+		reconnectClient   bool
 		independent       bool
 		wantReconnect     bool
 		wantFailClose     bool
@@ -60,6 +61,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			nextFields: search, nextInput: toolOutput, wantReconnect: true, wantTypes: []string{"function_call_output"}},
 		{name: "unstored search keeps provider-resolved stored parent", accountType: AccountTypeOAuth, store: true, nextTurnUnstored: true,
 			nextPrevious: "resp_external_stored", nextFields: search, nextInput: userInput, wantReconnect: true, wantTypes: []string{"message"}},
+		{name: "reconnected client cannot move an unstored parent to a new upstream socket",
+			accountType: AccountTypeOAuth, store: true, firstTurnUnstored: true, nextTurnUnstored: true,
+			reconnectClient: true, nextFields: search, nextInput: userInput, wantFailClose: true},
 		{name: "older unstored local parent needs full history", accountType: AccountTypeOAuth, store: true, firstTurnUnstored: true,
 			middleTurn: true, nextTurnUnstored: true, firstOutput: firstOutput,
 			nextFields: search, nextInput: toolOutput, wantFailClose: true},
@@ -143,6 +147,12 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			}
 			write(tc.store && !tc.firstTurnUnstored, tc.firstFields, input)
 			read("resp_first")
+			if tc.reconnectClient {
+				require.NoError(t, client.Close(coderws.StatusNormalClosure, "reconnecting"))
+				require.NoError(t, <-serverErr)
+				client, _, err = coderws.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+				require.NoError(t, err)
+			}
 			writesBeforeSearch := 1
 			if tc.middleTurn {
 				write(tc.middleTurnStored, "", userInput)

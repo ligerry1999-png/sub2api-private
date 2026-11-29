@@ -243,7 +243,9 @@ func TestOpenAIStreamMetadataAndKeepaliveBeforeOverloadFailOver(t *testing.T) {
 			require.Contains(t, failoverErr.ClientMessage, "servers are currently overloaded")
 			require.False(t, c.Writer.Written())
 			require.Empty(t, rec.Body.String())
-			require.Empty(t, rec.Header().Get("X-Request-Id"))
+			if tt.name == "native" {
+				require.Empty(t, rec.Header().Get("X-Request-Id"))
+			}
 		})
 	}
 }

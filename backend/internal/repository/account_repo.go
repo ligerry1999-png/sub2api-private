@@ -3060,8 +3060,9 @@ func (r *accountRepository) UpdateUpstreamBillingProbeSnapshot(
 		return service.ErrAccountNilInput
 	}
 	if snapshot.Status != service.UpstreamBillingProbeStatusOK {
+		// The rate requires a successful rate probe. Group metadata can have
+		// been validated independently and still uses the SQL identity guard.
 		rateMultiplier = nil
-		group = service.BillingGroupInfo{}
 	}
 	if dbent.TxFromContext(ctx) == nil {
 		tx, err := r.client.Tx(ctx)

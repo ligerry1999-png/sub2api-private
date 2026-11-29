@@ -51,15 +51,17 @@ func TestOpenAIWSStateStore_HTTPResponseOwnerPersistsAcrossStoreInstances(t *tes
 
 func TestOpenAIWSStateStore_ResponseConnTTL(t *testing.T) {
 	store := NewOpenAIWSStateStore(nil)
-	store.BindResponseConn("resp_conn", "conn_1", 30*time.Millisecond)
+	store.BindResponseConn("resp_conn", "conn_1", 30*time.Millisecond, true)
 
 	connID, ok := store.GetResponseConn("resp_conn")
 	require.True(t, ok)
 	require.Equal(t, "conn_1", connID)
+	require.True(t, store.ResponseConnWasUnstored("resp_conn"))
 
 	time.Sleep(60 * time.Millisecond)
 	_, ok = store.GetResponseConn("resp_conn")
 	require.False(t, ok)
+	require.False(t, store.ResponseConnWasUnstored("resp_conn"))
 }
 
 func TestOpenAIWSStateStore_SessionTurnStateTTL(t *testing.T) {

@@ -321,10 +321,11 @@ const (
 )
 
 type openAIResponsesToolSchemaEdit struct {
-	start            int
-	end              int
-	replacement      string
-	movesOneOfBranch bool
+	start                    int
+	end                      int
+	replacement              string
+	movesOneOfBranch         bool
+	retiresConditionalBranch bool
 }
 
 type openAIResponsesToolSchemaMemberRemoval struct {
@@ -342,7 +343,8 @@ type openAIResponsesToolSchemaParser struct {
 	edits     []openAIResponsesToolSchemaEdit
 	probeType string
 	// A pointer into a oneOf branch needs its original array positions.
-	hasOneOfPointer bool
+	hasOneOfPointer       bool
+	hasConditionalPointer bool
 	// Result of the latest child parse, propagated only through applicators
 	// that evaluate the same instance as their parent.
 	lostPropertyAnnotations bool
@@ -443,12 +445,14 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 	if schemaRoot && p.options.removeUnsupportedRegexPatterns {
 		start := len(p.edits)
 		defer func() {
-			if p.hasOneOfPointer {
+			if p.hasOneOfPointer || p.hasConditionalPointer {
 				kept := slices.DeleteFunc(p.edits[start:], func(edit openAIResponsesToolSchemaEdit) bool {
-					return edit.movesOneOfBranch
+					return (p.hasOneOfPointer && edit.movesOneOfBranch) ||
+						(p.hasConditionalPointer && edit.retiresConditionalBranch)
 				})
 				p.edits = p.edits[:start+len(kept)]
 				p.hasOneOfPointer = false
+				p.hasConditionalPointer = false
 			}
 		}()
 	}
@@ -520,11 +524,18 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 				))) {
 				lostChildPropertyAnnotations = true
 			}
-			if context == openAIResponsesToolSchema && !p.hasOneOfPointer && key.isAny("$ref", "$dynamicRef") {
+			if context == openAIResponsesToolSchema && key.isAny("$ref", "$dynamicRef") {
 				if ref, ok := decodeOpenAIResponsesJSONStringValue(p.body[valueStart:valueEnd]); ok {
 					_, fragment, _ := strings.Cut(ref, "#")
 					pointer, err := url.PathUnescape(fragment)
-					p.hasOneOfPointer = err == nil && strings.HasPrefix(pointer, "/") && strings.Contains(pointer, "/oneOf/")
+					if err == nil && strings.HasPrefix(pointer, "/") {
+						p.hasOneOfPointer = p.hasOneOfPointer || strings.Contains(pointer, "/oneOf/")
+						pointer += "/"
+						p.hasConditionalPointer = p.hasConditionalPointer ||
+							strings.Contains(pointer, "/if/") ||
+							strings.Contains(pointer, "/then/") ||
+							strings.Contains(pointer, "/else/")
+					}
 				}
 			}
 			if isTool && key.is("strict") {
@@ -683,6 +694,7 @@ func (p *openAIResponsesToolSchemaParser) parseObject(
 				if err := p.addEdit(branch.start, branch.end, branch.replacement); err != nil {
 					return err
 				}
+				p.edits[len(p.edits)-1].retiresConditionalBranch = true
 			}
 		}
 		if strictTool {

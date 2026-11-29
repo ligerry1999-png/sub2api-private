@@ -1619,6 +1619,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			openAIWSRawItemsHasFunctionCallOutput(currentTurnReplayInput)
 		hasFunctionCallOutput = hasFunctionCallOutput || replayHasFunctionCallOutput
 		_, previousWasUnstored := unstoredResponseIDs[currentPreviousResponseID]
+		if !previousWasUnstored && stateStore != nil && account.IsOpenAIOAuthLike() && currentPreviousResponseID != "" {
+			// A new client socket may resume a connection from the shared pool.
+			previousWasUnstored = stateStore.ResponseConnWasUnstored(currentPreviousResponseID)
+		}
 		storedSearchParent := storeDisabled && currentPreviousResponseID != "" &&
 			!previousWasUnstored && account.IsOpenAIOAuthLike() &&
 			s.isOpenAIWSStoreRecoveryAllowed(account) && openAIWSWebSearchDeclared(currentPayload)
@@ -1967,7 +1971,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if responseID != "" && stateStore != nil {
 			ttl := s.openAIWSResponseStickyTTL()
 			logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
-			stateStore.BindResponseConn(responseID, connID, ttl)
+			stateStore.BindResponseConn(responseID, connID, ttl, storeDisabled)
 		}
 		if stateStore != nil && storeDisabled && sessionHash != "" {
 			stateStore.BindSessionConn(groupID, sessionHash, connID, s.openAIWSSessionStickyTTL())
