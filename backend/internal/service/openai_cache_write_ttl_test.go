@@ -258,6 +258,16 @@ func TestOpenAICacheWriteTTLPrices(t *testing.T) {
 		cost := service.computeTokenBreakdown(&p, tokens, 1, "fast", false)
 		require.InDelta(t, 2390*4e-6, cost.CacheCreationCost, 1e-12)
 	})
+	t.Run("explicit free priority input preserves configured 12h writes", func(t *testing.T) {
+		p := ModelPricing{
+			InputPricePerToken: 1e-6, OutputPricePerTokenPriority: 3e-6,
+			CacheCreation12hPricePerToken: float64Ptr(2e-6),
+			priceOverrides:                tokenPriceOverrides{inputPriority: true},
+		}
+		cost := service.computeTokenBreakdown(&p, tokens, 1, "priority", false)
+		require.Zero(t, cost.InputCost)
+		require.InDelta(t, 2390*4e-6, cost.CacheCreationCost, 1e-12)
+	})
 	t.Run("missing TTL does not infer a 12h write", func(t *testing.T) {
 		p := *base
 		applyChannelTokenPriceOverrides(&p, &ChannelModelPricing{CacheWritePrice: float64Ptr(1e-6), CacheWrite12hPrice: float64Ptr(2e-6)})

@@ -130,20 +130,9 @@ func normalizeBillingServiceTier(serviceTier string) string {
 	return strings.ToLower(strings.TrimSpace(serviceTier))
 }
 
-func usePriorityServiceTierPricing(serviceTier string, pricing *ModelPricing) bool {
-	if pricing == nil {
-		return false
-	}
-	tier := normalizeBillingServiceTier(serviceTier)
-	if tier != "priority" && tier != "fast" {
-		return false
-	}
-	if pricing.FastMultiplier != nil {
-		return false
-	}
+func hasPriorityServiceTierPrices(pricing *ModelPricing) bool {
 	return pricing.InputPricePerTokenPriority > 0 || pricing.OutputPricePerTokenPriority > 0 ||
-		pricing.CacheCreationPricePerTokenPriority > 0 || pricing.CacheReadPricePerTokenPriority > 0 ||
-		pricing.priceOverrides.inputPriority || pricing.priceOverrides.outputPriority || pricing.priceOverrides.cacheReadPriority
+		pricing.CacheCreationPricePerTokenPriority > 0 || pricing.CacheReadPricePerTokenPriority > 0
 }
 
 func serviceTierCostMultiplier(serviceTier string) float64 {
@@ -1902,9 +1891,11 @@ func (s *BillingService) computeTokenBreakdown(
 	cacheCreationPrice := pricing.CacheCreationPricePerToken
 	cacheCreationPricing := pricing
 	cacheCreationMultiplier := 1.0
-	tierMultiplier := 1.0
+	tierMultiplier := configuredServiceTierMultiplier(serviceTier, pricing)
 
-	if usePriorityServiceTierPricing(serviceTier, pricing) {
+	tier := normalizeBillingServiceTier(serviceTier)
+	usePriorityComponents := pricing.FastMultiplier == nil && (tier == "priority" || tier == "fast")
+	if usePriorityComponents {
 		if pricing.InputPricePerTokenPriority > 0 || pricing.priceOverrides.inputPriority {
 			inputPrice = pricing.InputPricePerTokenPriority
 		}
@@ -1917,21 +1908,25 @@ func (s *BillingService) computeTokenBreakdown(
 		if pricing.CacheCreationPricePerTokenPriority > 0 {
 			cacheCreationPrice = pricing.CacheCreationPricePerTokenPriority
 		}
+	}
+	if usePriorityComponents && hasPriorityServiceTierPrices(pricing) {
+		// A positive catalog tier preserves its per-component fallback.
+		// An explicitly free component alone keeps the generic multiplier
+		// on the remaining components.
+		cacheWriteRatio := tierMultiplier
+		tierMultiplier = 1.0
 		if pricing.CacheCreation12hPricePerToken != nil {
 			// Free short writes and free ordinary input have no usable catalog ratio.
-			ratio := configuredServiceTierMultiplier(serviceTier, pricing)
 			if pricing.CacheCreationPricePerToken > 0 {
-				ratio = cacheCreationPrice / pricing.CacheCreationPricePerToken
-			} else if pricing.InputPricePerToken > 0 {
-				ratio = inputPrice / pricing.InputPricePerToken
+				cacheWriteRatio = cacheCreationPrice / pricing.CacheCreationPricePerToken
+			} else if pricing.InputPricePerToken > 0 && inputPrice > 0 {
+				cacheWriteRatio = inputPrice / pricing.InputPricePerToken
 			}
 			cloned := *pricing
-			price := *pricing.CacheCreation12hPricePerToken * ratio
+			price := *pricing.CacheCreation12hPricePerToken * cacheWriteRatio
 			cloned.CacheCreation12hPricePerToken = &price
 			cacheCreationPricing = &cloned
 		}
-	} else {
-		tierMultiplier = configuredServiceTierMultiplier(serviceTier, pricing)
 	}
 
 	longContextPricingEligible := applyLongCtx && s.shouldApplySessionLongContextPricing(tokens, pricing)

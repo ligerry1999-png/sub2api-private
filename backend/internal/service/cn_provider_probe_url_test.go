@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
@@ -119,9 +120,12 @@ func (r *kimiQuotaTestRepo) UpdateExtra(ctx context.Context, id int64, updates m
 }
 
 func TestCNProviderQuotaService_KeepsSnapshotOnIncompleteResponse(t *testing.T) {
+	valid := `{"usage":{"rolling":{"percent":20}}}`
+	oversize := valid + strings.Repeat(" ", cnQuotaMaxBodyBytes-len(valid)) + "invalid suffix"
 	responses := map[string]io.ReadCloser{
 		"transport error": &streamReadCloser{payload: []byte(`{"usage":{"rolling":{"percent":20}}}`), err: io.ErrUnexpectedEOF},
 		"invalid JSON":    io.NopCloser(strings.NewReader(`{"usage":{"rolling":{"percent":20},`)),
+		"over byte limit": io.NopCloser(strings.NewReader(oversize)),
 	}
 	for name, body := range responses {
 		t.Run(name, func(t *testing.T) {
@@ -167,6 +171,45 @@ func TestCNProviderQuotaService_KimiKeepsReportedPartialMonthlyUsage(t *testing.
 	require.Equal(t, "2026-12-22T00:00:00Z", repo.updates["kimi_monthly_reset_at"])
 	require.NotContains(t, repo.updates, "kimi_monthly_code_used_percent")
 	require.NotContains(t, repo.updates, "kimi_monthly_code_reset_at")
+}
+
+func TestCNProviderQuotaService_KimiLegacyMonthlySnapshotSurvivesPartialRefresh(t *testing.T) {
+	now := time.Date(2026, time.December, 19, 0, 0, 0, 0, time.UTC)
+	legacyReset := now.AddDate(0, 0, 1)
+	account := codingAccount(PlatformKimi)
+	account.Extra = map[string]any{
+		"kimi_monthly_used_percent": 100.0, "kimi_monthly_reset_at": legacyReset.Format(time.RFC3339),
+	}
+	repo := &kimiQuotaTestRepo{fakeCNProbeAccountRepo: fakeCNProbeAccountRepo{account: account}}
+	partial := `{"usages":{
+		"limit_month_total":{"used_ratio":0.45,"reset_time":"2026-12-25T00:00:00Z"},
+		"limit_month_code":{"used_ratio":"unavailable"}
+	}}`
+	complete := `{"usages":{
+		"limit_month_total":{"used_ratio":0.45,"reset_time":"2026-12-25T00:00:00Z"},
+		"limit_month_code":{"used_ratio":0.25,"reset_time":"2026-12-20T00:00:00Z"}
+	}}`
+	for _, body := range []string{partial, partial, complete} {
+		upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}}
+		svc := NewCNProviderQuotaService(repo, nil, upstream, nil)
+		result, err := svc.QueryUsageForAccount(t.Context(), account)
+		require.NoError(t, err)
+		require.True(t, result.Persisted)
+		for key, value := range repo.updates {
+			account.Extra[key] = value
+		}
+		candidates := cnProviderThresholdCandidates(account, PlatformKimi)
+		pause := pickLatestResetSchedulingCandidate(candidates, 90, now)
+		if body == partial {
+			require.Equal(t, 100.0, result.Tiers[0].UsedPercent)
+			require.NotNil(t, pause)
+			require.Equal(t, legacyReset, *pause.until)
+			require.Nil(t, pickLatestResetSchedulingCandidate(candidates, 90, legacyReset))
+		} else {
+			require.Equal(t, 45.0, result.Tiers[0].UsedPercent)
+			require.Nil(t, pause)
+		}
+	}
 }
 
 type kimiQuotaTestUpstream struct {

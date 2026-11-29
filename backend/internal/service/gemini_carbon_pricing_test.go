@@ -190,6 +190,25 @@ func TestGeminiCarbonBillsExplicitZeroPriorityComponents(t *testing.T) {
 	}
 }
 
+func TestGeminiCarbonZeroPriorityOverridePreservesFallbackForOtherComponents(t *testing.T) {
+	prices := newHotReloadPricingService(t, `{"gemini-4-carbon":{
+		"litellm_provider":"gemini","mode":"chat",
+		"input_cost_per_token":2e-6,"output_cost_per_token":10e-6,"cache_read_input_token_cost":0.1e-6
+	}}`, `{"gemini-4-carbon":{"input_cost_per_token_priority":0}}`)
+	billing := NewBillingService(&config.Config{}, prices)
+	for _, tier := range []string{"priority", "fast"} {
+		cost, err := billing.CalculateCostUnified(CostInput{
+			Model: "gemini-4-carbon", ServiceTier: tier, RateMultiplier: 1,
+			PricingAt: time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC),
+			Tokens:    UsageTokens{InputTokens: 1_000_000, OutputTokens: 1_000_000, CacheReadTokens: 1_000_000},
+		})
+		require.NoError(t, err)
+		require.Zero(t, cost.InputCost)
+		require.InDelta(t, 20, cost.OutputCost, 1e-12)
+		require.InDelta(t, 0.2, cost.CacheReadCost, 1e-12)
+	}
+}
+
 func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "resources", "model-pricing", "model_prices_and_context_window.json"))
 	require.NoError(t, err)

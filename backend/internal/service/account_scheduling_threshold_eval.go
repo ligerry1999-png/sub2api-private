@@ -372,8 +372,9 @@ func cnProviderThresholdCandidates(account *Account, provider string) []*account
 	if provider == PlatformKimi {
 		total := cnThresholdCandidate(account.Extra, provider, "monthly_total")
 		code := cnThresholdCandidate(account.Extra, provider, "monthly_code")
-		if total != nil || code != nil {
-			return append(candidates, total, code)
+		legacy := cnThresholdCandidate(account.Extra, provider, kimiLegacyMonthlyWindow)
+		if total != nil || code != nil || legacy != nil {
+			return append(candidates, total, code, legacy)
 		}
 	}
 	if cnQuotaHasMonthlyWindow(provider) {
@@ -405,7 +406,7 @@ func cnThresholdCandidate(extra map[string]any, provider, window string) *accoun
 	case "monthly":
 		usedKey = cnExtraKey(provider, cnExtraSuffixMonthlyUsed)
 		resetKey = cnExtraKey(provider, cnExtraSuffixMonthlyReset)
-	case "monthly_total", "monthly_code":
+	case "monthly_total", "monthly_code", kimiLegacyMonthlyWindow:
 		usedKey = cnExtraKey(provider, window+"_used_percent")
 		resetKey = cnExtraKey(provider, window+"_reset_at")
 		window = "monthly"

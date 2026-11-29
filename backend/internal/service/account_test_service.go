@@ -1763,7 +1763,7 @@ func (s *AccountTestService) testGrokTTS(c *gin.Context, ctx context.Context, ac
 			retryableFailures = append(retryableFailures, observation)
 			continue
 		}
-		if lastCode < http.StatusOK || lastCode >= http.StatusMultipleChoices {
+		if lastCode != http.StatusOK {
 			recordFailedAttempts()
 		}
 		s.recordGrokTestResponse(ctx, account, observation)

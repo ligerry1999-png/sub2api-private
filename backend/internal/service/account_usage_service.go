@@ -1210,7 +1210,7 @@ func (s *AccountUsageService) cachedAntigravityUsage(ctx context.Context, accoun
 	if cache == nil || cache.usageInfo == nil || time.Since(cache.timestamp) >= antigravityCacheTTL(cache.usageInfo) {
 		return nil, false
 	}
-	// Retry only a failed recovery for the same database revision and the
+	// Retry deferred or failed recovery for the same database revision and
 	// still-current successful observation.
 	if cache.recoveryError != "" && cache.recoveryError == account.ErrorMessage &&
 		cache.recoveryRevision.Equal(account.UpdatedAt) && canClearUsageAccountError(ctx, account) {
@@ -1254,8 +1254,8 @@ func (s *AccountUsageService) storeAntigravityUsage(ctx context.Context, account
 	}
 	// Apply recovery and publish the observation under the same account lock.
 	// An accepted authentication error cannot race a previous recovery write.
-	if entry.usageInfo.Error == "" && entry.usageInfo.ErrorCode == "" && canClearUsageAccountError(ctx, account) {
-		if s.retryAntigravityAccountRecovery(ctx, account) {
+	if entry.usageInfo.Error == "" && entry.usageInfo.ErrorCode == "" && hasRecoverableUsageAccountError(account) {
+		if adminaccess.RestrictedFromContext(ctx) != nil || s.retryAntigravityAccountRecovery(ctx, account) {
 			entry.recoveryError = account.ErrorMessage
 			entry.recoveryRevision = account.UpdatedAt
 		}
@@ -1955,9 +1955,10 @@ func parseTime(s string) (time.Time, error) {
 
 func canClearUsageAccountError(ctx context.Context, account *Account) bool {
 	// 额度读取不能隐式恢复账户状态或调度。
-	if adminaccess.RestrictedFromContext(ctx) != nil {
-		return false
-	}
+	return adminaccess.RestrictedFromContext(ctx) == nil && hasRecoverableUsageAccountError(account)
+}
+
+func hasRecoverableUsageAccountError(account *Account) bool {
 	if account == nil || account.Status != StatusError {
 		return false
 	}

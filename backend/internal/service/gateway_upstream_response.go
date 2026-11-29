@@ -1519,7 +1519,8 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		usage.CacheCreationInputTokens = max(usage.CacheCreation5mTokens, 0) + max(usage.CacheCreation1hTokens, 0)
 		usage.cacheCreationInputTokensFromDetails = true
 	}
-	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens, patch.hasCacheReadInput)
+	hasCacheCreation := patch.cacheCreationInputTokens > 0 || authoritativeZero || patch.hasCacheCreation5m || patch.hasCacheCreation1h
+	normalizeAnthropicPromptTotal(usage, patch.promptTokens, patch.promptCacheMissTokens, patch.hasCacheReadInput, hasCacheCreation)
 }
 
 func parseSSEUsageInt(value any) (int, bool) {
@@ -1635,8 +1636,9 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
 
-	mergeRawAnthropicCacheCreationUsage(gjson.GetBytes(body, "usage"), &response.Usage)
-	normalizeAnthropicCompatiblePromptUsage(gjson.GetBytes(body, "usage"), &response.Usage)
+	usageNode := gjson.GetBytes(body, "usage")
+	hasCacheCreation := mergeRawAnthropicCacheCreationUsage(usageNode, &response.Usage)
+	normalizeAnthropicCompatiblePromptUsage(usageNode, &response.Usage, hasCacheCreation)
 
 	// 兼容 Kimi cached_tokens → cache_read_input_tokens
 	if response.Usage.CacheReadInputTokens == 0 {

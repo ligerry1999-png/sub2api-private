@@ -372,6 +372,9 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 	deadlineTimer := time.NewTimer(deadlineDelay)
 	defer deadlineTimer.Stop()
 	preContentTimeout := func() (*antigravityStreamResult, error) {
+		if c.Request.Context().Err() != nil {
+			return session.collectResult(true), nil
+		}
 		if session.preContentKeepaliveSent {
 			writeAntigravityCompatStreamError(c, adapter, writer, "stream_timeout")
 			return session.collectResult(false), newAntigravityCompatCommittedNoContentError("pre-content stream timeout")
@@ -384,6 +387,11 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStreamWithTiming(
 		case event, open := <-events:
 			if open {
 				queueBudget.release(len(event.line))
+			}
+			// A client can cancel before a downstream write detects it.
+			// Keep the collected usage without marking the account as failed.
+			if (!open || event.err != nil) && c.Request.Context().Err() != nil {
+				return session.collectResult(true), nil
 			}
 			if !session.hasMeaningfulData() && !writer.Disconnected() && !time.Now().Before(preContentDeadline) {
 				return preContentTimeout()

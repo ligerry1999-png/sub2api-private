@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/stretchr/testify/require"
 )
@@ -269,4 +270,31 @@ func TestAntigravityCachedQuotaRetriesOnlyTheAcceptedRecovery(t *testing.T) {
 			require.Equal(t, 2, repo.clearCalls)
 		}
 	}
+}
+
+func TestAntigravityScopedQuotaReadDefersRecoveryForFullAdmin(t *testing.T) {
+	now := time.Now()
+	account := Account{ID: 7, Status: StatusError, ErrorMessage: "token refresh failed", UpdatedAt: now}
+	repo := &antigravityUsageErrorRepo{
+		usageErrorAccountRepo: usageErrorAccountRepo{stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}}},
+	}
+	svc := &AccountUsageService{cache: NewUsageCache(), accountRepo: repo}
+	scoped := adminaccess.WithPrincipal(t.Context(), &adminaccess.Principal{})
+	require.True(t, svc.storeAntigravityUsage(scoped, &account, &antigravityUsageCache{
+		usageInfo: &UsageInfo{FiveHour: &UsageProgress{Utilization: 12}}, timestamp: now, startedAt: now,
+	}))
+	_, ok := svc.cachedAntigravityUsage(scoped, &account, false)
+	require.True(t, ok)
+	require.Zero(t, repo.clearCalls)
+
+	newer := account
+	newer.UpdatedAt = now.Add(time.Second)
+	_, ok = svc.cachedAntigravityUsage(t.Context(), &newer, false)
+	require.True(t, ok)
+	require.Zero(t, repo.clearCalls)
+
+	usage, ok := svc.cachedAntigravityUsage(t.Context(), &account, false)
+	require.True(t, ok)
+	require.Equal(t, 12.0, usage.FiveHour.Utilization)
+	require.Equal(t, 1, repo.clearCalls)
 }

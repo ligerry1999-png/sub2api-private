@@ -648,6 +648,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 
 	parsed := gjson.Parse(data)
 	eventType := parsed.Get("type").String()
+	var hasCacheCreation bool
 	switch eventType {
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
@@ -658,12 +659,12 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 				usage.OutputTokens = int(v)
 			}
 
-			mergeRawAnthropicCacheCreationUsage(msgUsage, usage)
+			hasCacheCreation = mergeRawAnthropicCacheCreationUsage(msgUsage, usage)
 		}
 		// Some providers report these buckets on the event instead of the
 		// message. A zero or null nested aggregate can be a placeholder.
 		if usage.CacheCreationInputTokens == 0 {
-			mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage)
+			hasCacheCreation = mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage) || hasCacheCreation
 		}
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
@@ -674,16 +675,18 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			if v := deltaUsage.Get("output_tokens").Int(); v > 0 {
 				usage.OutputTokens = int(v)
 			}
-			mergeRawAnthropicCacheCreationUsage(deltaUsage, usage)
+			hasCacheCreation = mergeRawAnthropicCacheCreationUsage(deltaUsage, usage)
 		}
 		if usage.CacheCreationInputTokens == 0 {
-			mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage)
+			hasCacheCreation = mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage) || hasCacheCreation
 		}
 	default:
 		// An event-level usage object can carry output only. Fall back to
 		// the message's cache buckets regardless of prior cumulative usage.
-		if !mergeRawAnthropicCacheCreationUsage(parsed.Get("usage"), usage) {
-			mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage)
+		eventUsage := parsed.Get("usage")
+		hasCacheCreation = mergeRawAnthropicCacheCreationUsage(eventUsage, usage)
+		if !hasCacheCreation || (usage.CacheCreationInputTokens == 0 && eventUsage.Get("prompt_tokens").Int() <= 0) {
+			hasCacheCreation = mergeRawAnthropicCacheCreationUsage(parsed.Get("message.usage"), usage) || hasCacheCreation
 		}
 	}
 
@@ -710,13 +713,13 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			}
 		}
 	}
-	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	normalizeAnthropicCompatiblePromptUsage(usageNode, usage, hasCacheCreation)
 }
 
 // normalizeAnthropicCompatiblePromptUsage converts provider-native OpenAI-style
 // prompt/cache fields into Claude's mutually-exclusive usage buckets. Callers
 // merge cache creation first, including any fallback from the event's usage.
-func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *ClaudeUsage) bool {
+func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *ClaudeUsage, hasCacheCreation bool) bool {
 	if usage == nil || !usageNode.Exists() {
 		return false
 	}
@@ -752,7 +755,7 @@ func normalizeAnthropicCompatiblePromptUsage(usageNode gjson.Result, usage *Clau
 	if !usage.promptTotalPresent && promptTokens.Int() <= 0 && cacheMissTokens == nil && promptCacheHitTokens.Int() > 0 {
 		usage.InputTokens = 0
 	}
-	normalizeAnthropicPromptTotal(usage, int(promptTokens.Int()), cacheMissTokens, hasCacheReadTokens)
+	normalizeAnthropicPromptTotal(usage, int(promptTokens.Int()), cacheMissTokens, hasCacheReadTokens, hasCacheCreation)
 	return true
 }
 
@@ -772,13 +775,13 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 	usage.OutputTokens = int(usageNode.Get("output_tokens").Int())
 	usage.CacheReadInputTokens = int(usageNode.Get("cache_read_input_tokens").Int())
 
-	mergeRawAnthropicCacheCreationUsage(usageNode, usage)
+	hasCacheCreation := mergeRawAnthropicCacheCreationUsage(usageNode, usage)
 	if usage.CacheReadInputTokens == 0 {
 		if cached := usageNode.Get("cached_tokens").Int(); cached > 0 {
 			usage.CacheReadInputTokens = int(cached)
 		}
 	}
-	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	normalizeAnthropicCompatiblePromptUsage(usageNode, usage, hasCacheCreation)
 	return usage
 }
 

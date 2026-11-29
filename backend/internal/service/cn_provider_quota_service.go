@@ -214,7 +214,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		return nil, infraerrors.Newf(http.StatusBadGateway, "CN_QUOTA_REQUEST_FAILED", "upstream request failed: %v", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes))
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, cnQuotaMaxBodyBytes+1))
 
 	now := time.Now().UTC()
 	result := &CNProviderQuotaProbeResult{
@@ -233,7 +233,7 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 		result.Error = fmt.Sprintf("API error (HTTP %d): %s", resp.StatusCode, truncate(strings.TrimSpace(string(bodyBytes)), 240))
 		return result, nil
 	}
-	if readErr != nil || !gjson.ValidBytes(bodyBytes) {
+	if readErr != nil || len(bodyBytes) > cnQuotaMaxBodyBytes || !gjson.ValidBytes(bodyBytes) {
 		result.CredentialValid = true
 		result.Error = "Quota response was incomplete or invalid; keeping the previous snapshot"
 		return result, nil
@@ -252,11 +252,12 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	}
 
 	var tiers []CNQuotaTier
+	var legacyKimiMonthly *CNQuotaTier
 	switch provider {
 	case PlatformKimi:
 		tiers = parseKimiUsageTiers(bodyBytes)
 		if len(tiers) > 0 {
-			tiers = retainReportedKimiMonthlyQuota(tiers, bodyBytes, account.Extra)
+			tiers, legacyKimiMonthly = retainReportedKimiMonthlyQuota(tiers, bodyBytes, account.Extra)
 		}
 	case PlatformOpenCodeGo:
 		tiers = parseOpenCodeGoUsageTiers(bodyBytes)
@@ -295,6 +296,12 @@ func (s *CNProviderQuotaService) queryUsageForAccount(ctx context.Context, accou
 	updates := cnQuotaExtraUpdates(provider, tiers, now)
 	if provider == PlatformKimi {
 		setKimiMonthlyQuotaWindows(bodyBytes, updates)
+		updates[kimiLegacyMonthlyUsedKey] = nil
+		updates[kimiLegacyMonthlyResetKey] = nil
+		if legacyKimiMonthly != nil {
+			updates[kimiLegacyMonthlyUsedKey] = legacyKimiMonthly.UsedPercent
+			updates[kimiLegacyMonthlyResetKey] = legacyKimiMonthly.ResetAt
+		}
 	}
 	// 只对 5h/weekly/monthly 三档通吃的供应商清理缺席窗口；Command Code 与
 	// Cline 走各自的取舍（抓取失败时保留月度），不在这里处理。
@@ -534,9 +541,15 @@ var kimiMonthlyWindows = [...]struct{ upstream, saved string }{
 	{"limit_month_code", "monthly_code"},
 }
 
+const (
+	kimiLegacyMonthlyWindow   = "monthly_legacy"
+	kimiLegacyMonthlyUsedKey  = PlatformKimi + "_" + kimiLegacyMonthlyWindow + "_used_percent"
+	kimiLegacyMonthlyResetKey = PlatformKimi + "_" + kimiLegacyMonthlyWindow + "_reset_at"
+)
+
 // A reported but unparseable monthly window keeps its last sample in the
 // aggregate too, so live probes and the persisted scheduler view agree.
-func retainReportedKimiMonthlyQuota(tiers []CNQuotaTier, body []byte, previous map[string]any) []CNQuotaTier {
+func retainReportedKimiMonthlyQuota(tiers []CNQuotaTier, body []byte, previous map[string]any) ([]CNQuotaTier, *CNQuotaTier) {
 	monthlyIndex := -1
 	for i, tier := range tiers {
 		if tier.Window == "monthly" {
@@ -544,21 +557,7 @@ func retainReportedKimiMonthlyQuota(tiers []CNQuotaTier, body []byte, previous m
 			break
 		}
 	}
-	for _, window := range kimiMonthlyWindows {
-		if !gjson.GetBytes(body, "usages."+window.upstream).Exists() {
-			continue
-		}
-		if _, valid := kimiUsedRatioTier(body, window.upstream, "monthly"); valid {
-			continue
-		}
-		used, valid := cnParseF64(previous[cnExtraKey(PlatformKimi, window.saved+"_used_percent")])
-		if !valid {
-			continue
-		}
-		cached := CNQuotaTier{
-			Window: "monthly", UsedPercent: used,
-			ResetAt: cnNormalizeResetTime(previous[cnExtraKey(PlatformKimi, window.saved+"_reset_at")]),
-		}
+	include := func(cached CNQuotaTier) {
 		if monthlyIndex < 0 {
 			monthlyIndex = len(tiers)
 			tiers = append(tiers, cached)
@@ -566,7 +565,45 @@ func retainReportedKimiMonthlyQuota(tiers []CNQuotaTier, body []byte, previous m
 			tiers[monthlyIndex] = mergeKimiMonthlyTiers(tiers[monthlyIndex], cached)
 		}
 	}
-	return tiers
+	unresolved := false
+	for _, window := range kimiMonthlyWindows {
+		if !gjson.GetBytes(body, "usages."+window.upstream).Exists() {
+			continue
+		}
+		if _, valid := kimiUsedRatioTier(body, window.upstream, "monthly"); valid {
+			continue
+		}
+		cached := savedKimiMonthlyTier(previous, window.saved)
+		if cached == nil {
+			unresolved = true
+			continue
+		}
+		include(*cached)
+	}
+	if !unresolved {
+		return tiers, nil
+	}
+	// A pre-upgrade aggregate has an unknown source window. Preserve its
+	// own reset separately until the probe resolves the missing observation.
+	legacy := savedKimiMonthlyTier(previous, kimiLegacyMonthlyWindow)
+	if legacy == nil && savedKimiMonthlyTier(previous, "monthly_total") == nil && savedKimiMonthlyTier(previous, "monthly_code") == nil {
+		legacy = savedKimiMonthlyTier(previous, "monthly")
+	}
+	if legacy != nil {
+		include(*legacy)
+	}
+	return tiers, legacy
+}
+
+func savedKimiMonthlyTier(extra map[string]any, window string) *CNQuotaTier {
+	used, ok := cnParseF64(extra[cnExtraKey(PlatformKimi, window+"_used_percent")])
+	if !ok {
+		return nil
+	}
+	return &CNQuotaTier{
+		Window: "monthly", UsedPercent: used,
+		ResetAt: cnNormalizeResetTime(extra[cnExtraKey(PlatformKimi, window+"_reset_at")]),
+	}
 }
 
 // Keep the independent Kimi windows for scheduling. Existing clients still use

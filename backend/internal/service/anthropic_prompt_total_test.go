@@ -116,12 +116,67 @@ func TestAnthropicPromptTotalCacheReadPresence(t *testing.T) {
 	}
 }
 
+func TestAnthropicPromptTotalKeepsOnlyCompatiblePriorCacheUsage(t *testing.T) {
+	for _, fixture := range []struct {
+		name, start, delta string
+		input, read        int
+	}{
+		{
+			name:  "repeated miss-only snapshot keeps matching reads",
+			start: `{"prompt_tokens":100,"cache_read_input_tokens":30}`,
+			delta: `{"prompt_cache_miss_tokens":70,"output_tokens":7}`,
+			input: 70, read: 30,
+		},
+		{
+			name:  "full read snapshot drops impossible inherited writes",
+			start: `{"prompt_tokens":100,"cache_creation_input_tokens":20,"cache_creation":{"ephemeral_5m_input_tokens":20}}`,
+			delta: `{"prompt_tokens":100,"cache_read_input_tokens":100,"output_tokens":7}`,
+			read:  100,
+		},
+	} {
+		for _, parser := range []string{"typed", "raw", "generic"} {
+			t.Run(fixture.name+"/"+parser, func(t *testing.T) {
+				usage := &ClaudeUsage{}
+				for i, snapshot := range []string{fixture.start, fixture.delta, fixture.delta} {
+					if parser == "typed" {
+						var source apicompat.AnthropicUsage
+						require.NoError(t, json.Unmarshal([]byte(snapshot), &source))
+						mergeAnthropicUsage(usage, source)
+						continue
+					}
+					data := `{"type":"message_delta","usage":` + snapshot + `}`
+					if i == 0 {
+						data = `{"type":"message_start","message":{"usage":` + snapshot + `}}`
+					}
+					if parser == "raw" {
+						parseSSEUsagePassthrough(data, usage)
+					} else {
+						(&GatewayService{}).parseSSEUsage(data, usage)
+					}
+				}
+				require.Equal(t, fixture.input, usage.InputTokens)
+				require.Equal(t, fixture.read, usage.CacheReadInputTokens)
+				require.Zero(t, usage.CacheCreationInputTokens)
+				require.Zero(t, usage.CacheCreation5mTokens)
+				require.Equal(t, 7, usage.OutputTokens)
+			})
+		}
+	}
+}
+
 func TestAnthropicPassthroughKeepsTopLevelCacheCreation(t *testing.T) {
 	usage := &ClaudeUsage{}
 	parseSSEUsagePassthrough(`{"type":"message_start","message":{"usage":{"input_tokens":100}},"usage":{"cache_creation":{"ephemeral_1h_input_tokens":15}}}`, usage)
 	require.Equal(t, 100, usage.InputTokens)
 	require.Equal(t, 15, usage.CacheCreationInputTokens)
 	require.Equal(t, 15, usage.CacheCreation1hTokens)
+}
+
+func TestAnthropicPassthroughUsesNestedCacheCreationAfterZeroPlaceholder(t *testing.T) {
+	usage := &ClaudeUsage{}
+	parseSSEUsagePassthrough(`{"type":"content_block_delta","usage":{"cache_creation":{"ephemeral_5m_input_tokens":0}},"message":{"usage":{"cache_creation":{"ephemeral_5m_input_tokens":7}}}}`, usage)
+	require.Equal(t, 7, usage.CacheCreationInputTokens)
+	require.Equal(t, 7, usage.CacheCreation5mTokens)
 }
 
 func TestAnthropicMissOnlySnapshotWithoutTotalClearsEarlierCacheRead(t *testing.T) {

@@ -394,3 +394,20 @@ func TestMultipartTextPreambleCanStartWithBrackets(t *testing.T) {
 		require.False(t, conflict, field)
 	}
 }
+
+func TestVideoMultipartUsesOnlyTheFormFields(t *testing.T) {
+	const preamble = "{\"model\":\"preamble-only\"}\r\n"
+	for _, path := range []string{"/v1/videos", "/v1/videos/generations", "/videos/edits", "/videos/extensions"} {
+		t.Run(path, func(t *testing.T) {
+			contentType, body := rawMultipart(preamble, textPart("model", "grok-imagine-video"))
+			field, conflict := ConflictingFieldForRoute(path, contentType, body)
+			require.False(t, conflict, field)
+			require.Equal(t, []string{"grok-imagine-video"}, FromBodyCandidates(path, contentType, body))
+
+			contentType, body = rawMultipart(preamble, textPart("model", "grok-imagine-video"), textPart("model", "other"))
+			field, conflict = ConflictingFieldForRoute(path, contentType, body)
+			require.True(t, conflict)
+			require.Equal(t, "model", field)
+		})
+	}
+}

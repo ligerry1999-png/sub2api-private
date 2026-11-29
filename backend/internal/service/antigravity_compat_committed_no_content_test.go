@@ -93,6 +93,51 @@ func TestAntigravityCompatReadFailureAfterKeepaliveIsCommittedNoContent(t *testi
 	require.True(t, IsAntigravityCompatCommittedNoContent(err))
 }
 
+func TestAntigravityCompatClientCancellationAfterKeepaliveKeepsBinding(t *testing.T) {
+	svc := newAntigravityCompatService(config.GatewayConfig{MaxLineSize: defaultMaxLineSize}, nil)
+	c, recorder := newAntigravityCompatContext(http.MethodPost, "/v1/responses", nil)
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+	c.Request = c.Request.WithContext(ctx)
+	wrote := make(chan struct{}, 1)
+	c.Writer = &antigravityCompatNotifyingWriter{ResponseWriter: c.Writer, wrote: wrote}
+	reader, writer := io.Pipe()
+	defer func() { _ = reader.Close() }()
+	defer func() { _ = writer.Close() }()
+	clientClosed := make(chan error, 1)
+	go func() {
+		select {
+		case <-wrote:
+			cancel()
+			clientClosed <- writer.CloseWithError(ctx.Err())
+		case <-ctx.Done():
+			clientClosed <- ctx.Err()
+		}
+	}()
+
+	result, err := svc.handleAntigravityCompatStreamWithKeepaliveInterval(
+		c, &http.Response{StatusCode: http.StatusOK, Body: reader}, time.Now(),
+		"gemini-4-hydrogen-high", newAntigravityResponsesStreamAdapter("gemini-4-hydrogen-high"), "test",
+		5*time.Millisecond, 250*time.Millisecond,
+	)
+	require.NoError(t, err)
+	require.NoError(t, <-clientClosed)
+	require.True(t, result.clientDisconnect)
+	require.Nil(t, result.firstTokenMs)
+	require.Equal(t, ": ping\n\n", recorder.Body.String())
+
+	cache := &compatStickyRevisionCache{
+		stubGatewayCache: stubGatewayCache{sessionBindings: map[string]int64{"sess": 5}},
+		revision:         "canceled-stream",
+	}
+	gateway := &GatewayService{cache: cache}
+	revision := gateway.MarkAntigravityCompatStickyBinding(t.Context(), nil, "sess", 5)
+	require.False(t, gateway.CompleteAntigravityCompatStickyBinding(ctx, nil, "sess", 5, revision,
+		&ForwardResult{ClientDisconnect: result.clientDisconnect, FirstTokenMs: result.firstTokenMs}, err))
+	require.Equal(t, int64(5), cache.sessionBindings["sess"])
+	require.Empty(t, cache.attempts)
+}
+
 type compatStickyRevisionCache struct {
 	stubGatewayCache
 	revision       string
