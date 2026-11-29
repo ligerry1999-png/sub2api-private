@@ -855,7 +855,8 @@ const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => 
   const accountID = account.id
   if (usageBatchByAccountId.value[String(accountID)] === usage) return
   setUsageBatchState(accountID, usage, null)
-  if (usage.error || usage.error_code || !isDesktopViewport.value) return
+  const antigravityAuthResult = account.platform === 'antigravity' && (usage.is_forbidden || usage.needs_reauth)
+  if (!isDesktopViewport.value || ((usage.error || usage.error_code) && !antigravityAuthResult)) return
   // A fresh result emitted by the cell supersedes an older in-flight list query.
   supersedeUsageBatch(accountID)
   usageBatchCache.set(accountID, { data: usage, ts: Date.now(), refreshKey: buildAccountUsageRefreshKey(account) })

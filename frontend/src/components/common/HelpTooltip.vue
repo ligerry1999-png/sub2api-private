@@ -24,11 +24,14 @@ const placeBelow = ref(false)
 const arrowLeft = ref('50%')
 
 function openTooltip() {
+  tooltipRef.value?.removeAttribute('inert')
   show.value = true
   nextTick(updatePosition)
 }
 
 function closeTooltip() {
+  // Remove teleported content from the browser's tab order immediately.
+  tooltipRef.value?.setAttribute('inert', '')
   tooltipHovered = false
   tabOrigin = null
   show.value = false
@@ -113,6 +116,7 @@ function onTooltipTab(event: KeyboardEvent) {
   // The tooltip lives at the end of body. Resume normal tab order at its trigger.
   if (event.shiftKey) event.preventDefault()
   tabOrigin.focus({ preventScroll: true })
+  if (!event.shiftKey) closeTooltip()
 }
 
 function onClick(event: MouseEvent) {
@@ -135,6 +139,9 @@ function onDocumentClick(event: MouseEvent) {
 
 function onDocumentKeydown(event: KeyboardEvent) {
   if (show.value && event.key === 'Escape') {
+    if (tabOrigin?.isConnected && isInside(tooltipRef.value, document.activeElement)) {
+      tabOrigin.focus({ preventScroll: true })
+    }
     closeTooltip()
   }
 }

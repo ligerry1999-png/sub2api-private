@@ -100,6 +100,22 @@ describe('HeaderOverrideEditor', () => {
     wrapper.unmount()
   })
 
+  it('starts a new header when a name was focused after editing a value', async () => {
+    const { wrapper, rows } = mountEditor([{ name: 'x-trace', value: 'u=?;end' }])
+    const input = wrapper.get<HTMLInputElement>('[data-testid="header-override-value"]').element
+    const variable = wrapper.get<HTMLButtonElement>('[data-testid="header-override-variable-request_id"]').element
+    input.focus()
+    input.setSelectionRange(2, 3)
+    wrapper.get('input[type="text"]').element.focus()
+    variable.focus()
+    variable.click()
+    await nextTick()
+    expect(rows.value).toHaveLength(2)
+    expect(rows.value[0].value).toBe('u=?;end')
+    expect(rows.value[1].value).toBe('{{request_id}}')
+    wrapper.unmount()
+  })
+
   it('shows a preview for valid variables and an inline error for unknown ones', async () => {
     const { wrapper } = mountEditor([
       { name: 'x-user', value: 'id-{{user_id}}' },

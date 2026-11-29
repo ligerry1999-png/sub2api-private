@@ -479,6 +479,35 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
+  it('uses an active Antigravity reauthorization result for the next desktop quota lookup', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
+      matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
+    }) as unknown as MediaQueryList)
+    const account = { ...listRow, platform: 'antigravity' }
+    const quota = {
+      antigravity_quota_groups: [{ key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization: 51 }] }]
+    }
+    const needsAuth = { error_code: 'unauthenticated', needs_reauth: true }
+    listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
+    getBatchUsage.mockResolvedValue({ usage: { '42': quota }, errors: {} })
+    getUsage.mockResolvedValueOnce(needsAuth)
+    const wrapper = mountView(true, true)
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(wrapper.text()).toContain('51%')
+
+    await wrapper.get('[data-testid="antigravity-active-query"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.needsReauth')
+    const cell = wrapper.getComponent({ name: 'AccountUsageCell' })
+    cell.props('requestBatchedUsage')(cell.props('account'))
+    await vi.advanceTimersByTimeAsync(1)
+    expect(cell.props('batchedUsage')).toMatchObject(needsAuth)
+    expect(getBatchUsage).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
   it('keeps existing rows mounted and busy while a manual list refresh is pending', async () => {
     const wrapper = mountView()
     await flushPromises()

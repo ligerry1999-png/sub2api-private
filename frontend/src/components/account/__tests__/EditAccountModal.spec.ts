@@ -367,7 +367,7 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
-  it.each(['apikey', 'oauth'])('can opt a passthrough %s account into model filtering without changing groups', async (type) => {
+  it.each(['apikey', 'oauth', 'setup-token'])('can opt a passthrough %s account into model filtering without changing groups', async (type) => {
     const account = buildAccount()
     account.type = type
     account.extra = { openai_passthrough: true }

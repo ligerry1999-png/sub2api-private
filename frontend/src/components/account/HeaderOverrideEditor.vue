@@ -1,5 +1,5 @@
 <template>
-  <div v-if="rows.length > 0" class="space-y-2">
+  <div v-if="rows.length > 0" ref="rowControls" class="space-y-2" @focusout="clearValueInputOutsideEditor">
     <div v-for="(row, index) in rows" :key="getHeaderOverrideRowKey(row)">
       <div class="flex items-center gap-2">
         <input
@@ -11,6 +11,7 @@
           :aria-invalid="isNameError(rowErrors[index])"
           spellcheck="false"
           autocomplete="off"
+          @focus="clearValueInput"
         />
         <input
           v-model="row.value"
@@ -61,7 +62,7 @@
         data-testid="header-override-row-preview"
       >
         <span class="flex-shrink-0">{{ t('admin.accounts.headerOverride.previewLabel') }}</span>
-        <code class="truncate rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-dark-700 dark:text-gray-200">
+        <code class="overflow-hidden text-ellipsis whitespace-pre rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-700 dark:bg-dark-700 dark:text-gray-200">
           <span class="text-gray-500 dark:text-gray-400">{{ row.name.trim().toLowerCase() }}:</span>
           <template v-for="(part, partIndex) in rowPreviews[index]" :key="partIndex">
             <span
@@ -77,9 +78,11 @@
   </div>
 
   <button
+    ref="addControl"
     type="button"
     class="w-full rounded-lg border-2 border-dashed border-gray-300 px-4 py-2 text-gray-600 transition-colors hover:border-gray-400 hover:text-gray-700 dark:border-dark-500 dark:text-gray-400 dark:hover:border-dark-400 dark:hover:text-gray-300"
     @click="addRow"
+    @focusout="clearValueInputOutsideEditor"
   >
     <svg class="mr-1 inline h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
@@ -90,8 +93,10 @@
   <!-- 身份上报变量 -->
   <div
     v-if="allowVariables"
+    ref="variableControls"
     class="rounded-lg border border-gray-200 bg-gray-50/70 p-3 dark:border-dark-600 dark:bg-dark-700/40"
     data-testid="header-override-variables"
+    @focusout="clearValueInputOutsideEditor"
   >
     <div class="flex items-center gap-1.5">
       <svg class="h-4 w-4 text-primary-600 dark:text-primary-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -166,7 +171,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick } from 'vue'
+import { computed, nextTick, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import Toggle from '@/components/common/Toggle.vue'
@@ -268,6 +273,22 @@ const rowPreviews = computed<Array<PreviewPart[] | null>>(() =>
 // 保留最近编辑的值输入框，方便键盘移到变量按钮后仍能在原处插入。
 let focusedValueRow: HeaderOverrideRow | null = null
 let focusedValueInput: HTMLInputElement | null = null
+const editorControls = [
+  useTemplateRef<HTMLElement>('rowControls'),
+  useTemplateRef<HTMLElement>('addControl'),
+  useTemplateRef<HTMLElement>('variableControls')
+]
+
+const clearValueInput = () => {
+  focusedValueRow = null
+  focusedValueInput = null
+}
+
+const clearValueInputOutsideEditor = (event: FocusEvent) => {
+  const target = event.relatedTarget
+  if (target instanceof Node && editorControls.some((control) => control.value?.contains(target))) return
+  clearValueInput()
+}
 
 const rememberValueInput = (row: HeaderOverrideRow, event: FocusEvent) => {
   focusedValueRow = row

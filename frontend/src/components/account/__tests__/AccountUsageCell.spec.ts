@@ -780,6 +780,21 @@ describe('AccountUsageCell', () => {
     expect(wrapper.find('.usage-bar').text()).toContain('|0|2026-11-14T21:22:49Z')
   })
 
+  it('shows small nonzero grouped Antigravity usage with enough precision', async () => {
+    getUsage.mockResolvedValue({
+      antigravity_quota_groups: [
+        { key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization: 0.021136 }] }
+      ]
+    })
+    const wrapper = mount(AccountUsageCell, {
+      props: { account: makeAccount({ id: 1637, platform: 'antigravity', type: 'oauth', extra: {} }) },
+      global: { stubs: { AccountQuotaInfo: true } }
+    })
+    await flushPromises()
+    expect(wrapper.text()).toContain('0.02%')
+    wrapper.unmount()
+  })
+
   it('shows current Antigravity verification and reauthorization actions after a cached success', async () => {
     const quota = {
       antigravity_quota_groups: [
@@ -796,7 +811,7 @@ describe('AccountUsageCell', () => {
       error: 'Token expired',
       error_code: 'unauthenticated',
       needs_reauth: true
-    }).mockResolvedValueOnce(quota)
+    }).mockResolvedValueOnce(quota).mockResolvedValueOnce(quota)
 
     const wrapper = mount(AccountUsageCell, {
       props: { account: makeAccount({ id: 1007 }) },
@@ -815,10 +830,19 @@ describe('AccountUsageCell', () => {
     expect(wrapper.text()).toContain('admin.accounts.needsReauth')
     expect(wrapper.find(`a[href="${validationURL}"]`).exists()).toBe(false)
 
-    await query.trigger('click')
+    await wrapper.setProps({ account: makeAccount({ id: 1638 }) })
+    await flushPromises()
+    expect(getUsage).toHaveBeenLastCalledWith(1638)
+    await wrapper.setProps({ account: makeAccount({ id: 1007 }) })
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.accounts.needsReauth')
+    expect(getUsage).toHaveBeenCalledTimes(4)
+
+    await wrapper.get('[data-testid="antigravity-active-query"]').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('32%')
     expect(wrapper.text()).not.toContain('admin.accounts.needsReauth')
+    wrapper.unmount()
   })
 
   it('Antigravity 会显示 AI Credits 余额信息', async () => {

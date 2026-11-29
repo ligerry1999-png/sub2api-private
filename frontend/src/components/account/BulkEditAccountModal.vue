@@ -2368,7 +2368,7 @@ const handleSubmit = async () => {
     }
     const headerError = validateHeaderOverrideRows(headerOverrideRows.value, {
       allowVariables: headerOverrideAllowVariables.value,
-      variablesEnabled: headerOverrideAllowVariables.value && headerOverrideVariablesEnabled.value
+      variablesEnabled: headerOverrideVariablesEnabled.value
     })
     if (headerError) {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))

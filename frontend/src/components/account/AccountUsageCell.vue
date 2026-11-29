@@ -329,6 +329,7 @@
           :label="bar.label"
           :title="bar.title"
           :utilization="bar.utilization"
+          :precise-percent="!Number.isInteger(bar.utilization)"
           :resets-at="bar.resetsAt"
           :color="bar.color"
         />
@@ -1007,7 +1008,7 @@ const antigravityQuotaGroupBars = computed(() => {
         key: `${group.key}-${window.window}`,
         label: t(labelKey),
         title: group.name,
-        utilization: Math.round(window.utilization ?? 0),
+        utilization: window.utilization ?? 0,
         resetsAt: window.resets_at ?? null,
         color
       })
@@ -1724,7 +1725,9 @@ const loadActiveUsage = async (afterRedemption = false) => {
     if (isCurrentActiveQuery()) {
       if (props.account.platform === 'antigravity' && (result.is_forbidden || result.needs_reauth)) {
         activeQueryError.value = null
+        error.value = null
         usageInfo.value = result
+        _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
         return
       }
       if (result.error || result.error_code) {

@@ -113,6 +113,47 @@ describe('HelpTooltip', () => {
     expect(getTooltipElement().style.display).toBe('none')
   })
 
+  it('removes the final tooltip link from sequential focus when tabbing forward', async () => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      slots: { trigger: '<button type="button">Final control</button>', default: '<a href="#details">Details</a>' }
+    })
+    const trigger = wrapper.get('button').element
+    const tooltip = getTooltipElement()
+    const link = tooltip.querySelector('a')!
+    trigger.focus()
+    await nextTick()
+    await wrapper.get('button').trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(link)
+
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+    link.dispatchEvent(tab)
+    expect(document.activeElement).toBe(trigger)
+    expect(tab.defaultPrevented).toBe(false)
+    expect(tooltip.hasAttribute('inert')).toBe(true)
+    await nextTick()
+    expect(tooltip.style.display).toBe('none')
+  })
+
+  it('returns focus to the trigger when Escape closes focused tooltip content', async () => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      slots: { trigger: '<button type="button">Help</button>', default: '<a href="#details">Details</a>' }
+    })
+    const trigger = wrapper.get('button').element
+    const tooltip = getTooltipElement()
+    const link = tooltip.querySelector('a')!
+    trigger.focus()
+    await nextTick()
+    await wrapper.get('button').trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(link)
+
+    link.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+    expect(tooltip.style.display).toBe('none')
+  })
+
   it.each([true, false])('skips CSS-hidden tooltip links when tabbing, visible link %s', async (showLink) => {
     const wrapper = mount(HelpTooltip, {
       attachTo: document.body,

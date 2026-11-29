@@ -98,6 +98,21 @@ describe('BulkEditAccountModal', () => {
     } as any)
   })
 
+  it('keeps rejecting a variable header if the target changes to include OAuth', async () => {
+    const wrapper = mountModal({ selectedPlatforms: ['grok'], selectedTypes: ['apikey'] })
+    await wrapper.get('#bulk-edit-header-override-enabled').setValue(true)
+    await wrapper.get('#bulk-edit-header-override-body > button').trigger('click')
+    await wrapper.get('[data-testid="header-override-variables-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="header-override-variable-user_id"]').trigger('click')
+
+    await wrapper.setProps({ selectedTypes: ['apikey', 'oauth'] })
+    expect(wrapper.get('[data-testid="header-override-row-error"]').text()).toContain('variableNotAllowed')
+    await wrapper.get('form').trigger('submit')
+    expect(showError).toHaveBeenCalledWith('admin.accounts.headerOverride.variableNotAllowed')
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('批量修改倍率时提示自动同步账号需要先关闭同步', async () => {
     const wrapper = mountModal()
 
