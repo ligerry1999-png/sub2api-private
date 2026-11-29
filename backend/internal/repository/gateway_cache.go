@@ -212,8 +212,15 @@ func (c *gatewayCache) FinishSessionBindingAttempt(ctx context.Context, groupID 
 	return deleted == 1, err
 }
 
+// Publish a completed attempt's account if its reservation fully expired.
+// Any live binding or attempt metadata stays with its current owner.
 var confirmStickySessionAttemptScript = redis.NewScript(`
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then
+local current = redis.call('GET', KEYS[1])
+if current == false and ARGV[4] == '1' and redis.call('EXISTS', KEYS[2], KEYS[3]) == 0 then
+  redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[3])
+  return 1
+end
+if current ~= ARGV[1] then
   return 0
 end
 ` + stickyAttemptClock + `
@@ -226,10 +233,14 @@ redis.call('DEL', KEYS[2], KEYS[3])
 return 1
 `)
 
-func (c *gatewayCache) ConfirmSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, ttl time.Duration) error {
+func (c *gatewayCache) ConfirmSessionBindingAttempt(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string, ttl time.Duration, restoreMissing bool) error {
 	key := buildSessionKey(groupID, sessionHash)
+	restoreFlag := 0
+	if restoreMissing {
+		restoreFlag = 1
+	}
 	return confirmStickySessionAttemptScript.Run(ctx, c.rdb, []string{key, sessionCompatAttemptsKey(key), sessionRevisionKey(key)},
-		strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds()).Err()
+		strconv.FormatInt(accountID, 10), revision, ttl.Milliseconds(), restoreFlag).Err()
 }
 
 func (c *gatewayCache) CompareAndDeleteSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, revision string) (bool, error) {

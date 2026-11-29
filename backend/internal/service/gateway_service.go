@@ -1108,10 +1108,11 @@ func (s *GatewayService) ReleaseStickySessionReservation(ctx context.Context, gr
 }
 
 // ConfirmStickySessionForForward commits a still-current provisional attempt.
-// Requests with no reservation use the existing account comparison.
-func (s *GatewayService) ConfirmStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string) error {
+// A completed forward may restore an expired binding if no newer attempt
+// controls the session. Requests with no reservation use the account comparison.
+func (s *GatewayService) ConfirmStickySessionForForward(ctx context.Context, groupID *int64, sessionHash string, accountID int64, revision string, restoreMissing bool) error {
 	if cache, ok := s.cache.(gatewayCompatStickySessionCache); ok && revision != "" {
-		return cache.ConfirmSessionBindingAttempt(ctx, derefGroupID(groupID), sessionHash, accountID, revision, stickySessionTTL)
+		return cache.ConfirmSessionBindingAttempt(ctx, derefGroupID(groupID), sessionHash, accountID, revision, stickySessionTTL, restoreMissing)
 	}
 	return s.BindStickySessionUnlessRebound(ctx, groupID, sessionHash, accountID)
 }

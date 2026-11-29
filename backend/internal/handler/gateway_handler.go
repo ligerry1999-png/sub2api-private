@@ -1034,11 +1034,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// A served request can establish or refresh a binding without replacing
 			// an account another request bound in the meantime.
-			bindServedSession := func() {
+			bindServedSession := func(restoreMissing bool) {
 				upstreamServedSession = true
 				if sessionKey != "" && (selection.ProfitGateActive() || sessionBoundAccountID == 0 || sessionBoundAccountID == account.ID) {
 					bindCtx, cancelBind := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
-					bindErr := h.gatewayService.ConfirmStickySessionForForward(bindCtx, selection.StickyGroupID, sessionKey, account.ID, stickyReservation)
+					bindErr := h.gatewayService.ConfirmStickySessionForForward(bindCtx, selection.StickyGroupID, sessionKey, account.ID, stickyReservation, restoreMissing)
 					cancelBind()
 					if bindErr != nil {
 						reqLog.Warn("gateway.bind_sticky_session_failed", zap.Int64("account_id", account.ID), zap.Error(bindErr))
@@ -1157,7 +1157,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				// 不会走到这里重复计费。
 				if result != nil {
 					submitForwardUsage(result)
-					bindServedSession()
+					bindServedSession(false)
 				}
 				return
 			}
@@ -1171,7 +1171,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 
-			bindServedSession()
+			bindServedSession(true)
 			submitForwardUsage(result)
 			return
 		}

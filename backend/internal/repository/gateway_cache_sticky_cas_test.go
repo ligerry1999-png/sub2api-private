@@ -94,7 +94,7 @@ func TestGatewayCacheConfirmedStickyBindingCancelsPendingCleanup(t *testing.T) {
 	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, first, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
-	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, second, ttl))
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, second, ttl, false))
 	deleted, err = cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, second, true)
 	require.NoError(t, err)
 	require.False(t, deleted)
@@ -122,7 +122,7 @@ func TestGatewayCacheOldCompatibilityAttemptCannotConfirmReboundSession(t *testi
 	current, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, time.Hour)
 	require.NoError(t, err)
 	require.NotEmpty(t, current)
-	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, 2*ttl))
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, 2*ttl, false))
 	require.Equal(t, ttl, mr.TTL(buildSessionKey(groupID, session)))
 
 	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, current, true)
@@ -218,7 +218,7 @@ func TestGatewayCacheReservedStickyBindingWaitsForOtherAttempts(t *testing.T) {
 			require.Equal(t, firstAccount, account)
 
 			if test.secondUsesCompat {
-				require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, firstAccount, second, ttl))
+				require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, firstAccount, second, ttl, false))
 			} else if test.secondSucceeds {
 				bound, err := cache.CompareAndBindSessionAccountID(ctx, groupID, session, firstAccount, ttl)
 				require.NoError(t, err)
@@ -330,13 +330,67 @@ func TestGatewayCacheExpiredCompatibilityAttemptDoesNotBlockCleanup(t *testing.T
 	fresh, err := cache.MarkSessionBindingRevision(ctx, groupID, session, accountID, attemptTTL)
 	require.NoError(t, err)
 	require.NotEmpty(t, fresh)
-	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, time.Hour))
+	require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, old, time.Hour, false))
 
 	deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, accountID, fresh, true)
 	require.NoError(t, err)
 	require.True(t, deleted)
 	_, err = cache.GetSessionAccountID(ctx, groupID, session)
 	require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+}
+
+func TestGatewayCacheLateSuccessfulReservation(t *testing.T) {
+	const groupID, accountID, anotherAccountID int64 = 7, 9401, 9499
+	const session = "late-success"
+	const ttl = time.Minute
+
+	for _, tt := range []struct {
+		name           string
+		restoreMissing bool
+		replacement    int64
+		wantAccount    int64
+	}{
+		{name: "restore expired binding", restoreMissing: true, wantAccount: accountID},
+		{name: "preserve a new attempt at the same account", restoreMissing: true, replacement: accountID, wantAccount: accountID},
+		{name: "preserve a new attempt at another account", restoreMissing: true, replacement: anotherAccountID, wantAccount: anotherAccountID},
+		{name: "confirmation without restore keeps the session unbound"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mr := miniredis.RunT(t)
+			client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+			t.Cleanup(func() { _ = client.Close() })
+			cache := &gatewayCache{rdb: client}
+			ctx := t.Context()
+
+			revision, err := cache.ReserveSessionAccountID(ctx, groupID, session, accountID, ttl, true)
+			require.NoError(t, err)
+			require.NotEmpty(t, revision)
+			mr.FastForward(2 * ttl)
+			_, err = cache.GetSessionAccountID(ctx, groupID, session)
+			require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+
+			var replacementRevision string
+			if tt.replacement != 0 {
+				replacementRevision, err = cache.ReserveSessionAccountID(ctx, groupID, session, tt.replacement, ttl, true)
+				require.NoError(t, err)
+				require.NotEmpty(t, replacementRevision)
+			}
+
+			require.NoError(t, cache.ConfirmSessionBindingAttempt(ctx, groupID, session, accountID, revision, ttl, tt.restoreMissing))
+			bound, err := cache.GetSessionAccountID(ctx, groupID, session)
+			if tt.wantAccount == 0 {
+				require.ErrorIs(t, err, service.ErrStickySessionNotFound)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.wantAccount, bound)
+			if replacementRevision != "" {
+				deleted, err := cache.FinishSessionBindingAttempt(ctx, groupID, session, tt.replacement, replacementRevision, true)
+				require.NoError(t, err)
+				require.True(t, deleted, "late success must leave the current attempt in control")
+			}
+		})
+	}
 }
 
 func TestGatewayCacheLastExpiredAttemptCompletesPendingCleanup(t *testing.T) {

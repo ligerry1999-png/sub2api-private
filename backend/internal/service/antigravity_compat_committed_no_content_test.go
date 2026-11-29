@@ -170,7 +170,7 @@ func (c *compatStickyRevisionCache) FinishSessionBindingAttempt(_ context.Contex
 	return true, nil
 }
 
-func (c *compatStickyRevisionCache) ConfirmSessionBindingAttempt(_ context.Context, _ int64, sessionHash string, accountID int64, revision string, _ time.Duration) error {
+func (c *compatStickyRevisionCache) ConfirmSessionBindingAttempt(_ context.Context, _ int64, sessionHash string, accountID int64, revision string, _ time.Duration, _ bool) error {
 	if c.sessionBindings[sessionHash] != accountID || !c.attempts[revision] {
 		return nil
 	}
