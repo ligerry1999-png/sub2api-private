@@ -69,6 +69,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		} else if requestID := strings.TrimSpace(resp.Header.Get("x-request-id")); requestID != "" {
 			attemptResponseHeaders = http.Header{"X-Request-Id": []string{requestID}}
 		}
+		// These headers describe the gateway's SSE response on every attempt.
+		for _, header := range []string{"Content-Type", "Cache-Control", "Connection", "X-Accel-Buffering"} {
+			attemptResponseHeaders.Del(header)
+		}
 	} else if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
@@ -847,6 +851,13 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					finalType = name
 				}
 				if present && finalType == "keepalive" {
+					if !c.Writer.Written() && len(attemptResponseHeaders) > 0 {
+						// Keep the first successful attempt's headers writable.
+						if _, err := writePendingString(rawFrame + "\n"); err != nil {
+							handlePendingWriteError(err)
+						}
+						return
+					}
 					writeKeepaliveDirect(rawFrame + "\n")
 					if !clientDisconnected {
 						flusher.Flush()

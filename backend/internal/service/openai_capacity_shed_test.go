@@ -241,15 +241,9 @@ func TestOpenAIStreamMetadataAndKeepaliveBeforeOverloadFailOver(t *testing.T) {
 			require.True(t, failoverErr.RequestScopedTransient)
 			require.Equal(t, http.StatusServiceUnavailable, failoverErr.ClientStatusCode)
 			require.Contains(t, failoverErr.ClientMessage, "servers are currently overloaded")
-			if tt.name == "native" {
-				// Only the upstream keepalive events reach the client before first output.
-				require.Equal(t, "event: keepalive\ndata: {\"type\":\"keepalive\"}\n\ndata: {\"type\":\"keepalive\"}\n\n", rec.Body.String())
-				require.Equal(t, -1, OpenAICompactKeepaliveAdjustedWrittenSize(c))
-				require.Empty(t, rec.Header().Get("X-Request-Id"))
-				return
-			}
 			require.False(t, c.Writer.Written())
 			require.Empty(t, rec.Body.String())
+			require.Empty(t, rec.Header().Get("X-Request-Id"))
 		})
 	}
 }

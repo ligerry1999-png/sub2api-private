@@ -75,9 +75,8 @@ const (
 	upstreamKeepaliveEvent = "event: keepalive\n" + upstreamKeepaliveData + "\n\n"
 )
 
-// Codex resets its stream idle timer only on parsed SSE events, so the upstream keepalive event
-// must reach the client before the first semantic output, while the attempt's preamble and
-// account headers stay private and the bytes still do not count as client output.
+// An attempt with no staged account headers can forward complete heartbeat
+// frames early. Its preamble stays staged until semantic output.
 func TestOpenAINativeStreamForwardsUpstreamKeepaliveBeforeFirstOutput(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -90,8 +89,9 @@ func TestOpenAINativeStreamForwardsUpstreamKeepaliveBeforeFirstOutput(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newKeepaliveForwardService(1)
 			c, rec := newKeepaliveForwardContext()
-
-			_, err := svc.handleStreamingResponse(c.Request.Context(), stalledKeepaliveResponse(tc.frame), c,
+			response := stalledKeepaliveResponse(tc.frame)
+			response.Header = http.Header{"Content-Type": {"text/event-stream"}}
+			_, err := svc.handleStreamingResponse(c.Request.Context(), response, c,
 				&Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
 
 			var failoverErr *UpstreamFailoverError
@@ -141,6 +141,22 @@ func TestOpenAINativeStreamKeepaliveRetainsTurnStateOnSuccess(t *testing.T) {
 	require.Contains(t, rec.Body.String(), upstreamKeepaliveEvent)
 }
 
+func TestOpenAINativeStreamKeepaliveRetainsSuccessAttemptHeaders(t *testing.T) {
+	service := newKeepaliveForwardService(0)
+	c, rec := newKeepaliveForwardContext()
+	stream := upstreamKeepaliveEvent +
+		`data: {"type":"response.output_text.delta","delta":"hello"}` + "\n\n" +
+		`data: {"type":"response.completed","response":{"id":"resp_1","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
+	headers := http.Header{"Content-Type": {"text/event-stream"}, "X-Request-Id": {"winning-request"}}
+	resp := &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(strings.NewReader(stream))}
+	_, err := service.handleStreamingResponse(t.Context(), resp, c,
+		&Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}, time.Now(), "model", "model")
+	require.NoError(t, err)
+	require.Equal(t, "winning-request", rec.Result().Header.Get("X-Request-Id"))
+	require.True(t, strings.HasPrefix(rec.Body.String(), upstreamKeepaliveEvent))
+	require.Contains(t, rec.Body.String(), `"delta":"hello"`)
+}
+
 func TestOpenAINativeStreamKeepalivePreservesFramingForPassthroughError(t *testing.T) {
 	svc := newKeepaliveForwardService(0)
 	c, rec := newKeepaliveForwardContext()
@@ -167,7 +183,9 @@ func TestOpenAINativeStreamKeepaliveThenFailoverContinuesWithNextAccount(t *test
 	svc := newKeepaliveForwardService(1)
 	c, rec := newKeepaliveForwardContext()
 
-	_, firstErr := svc.handleStreamingResponse(c.Request.Context(), stalledKeepaliveResponse(upstreamKeepaliveEvent), c,
+	firstResponse := stalledKeepaliveResponse(upstreamKeepaliveEvent)
+	firstResponse.Header = http.Header{"Content-Type": {"text/event-stream"}}
+	_, firstErr := svc.handleStreamingResponse(c.Request.Context(), firstResponse, c,
 		&Account{ID: 1, Platform: PlatformOpenAI}, time.Now(), "model", "model")
 	var failoverErr *UpstreamFailoverError
 	require.ErrorAs(t, firstErr, &failoverErr)
