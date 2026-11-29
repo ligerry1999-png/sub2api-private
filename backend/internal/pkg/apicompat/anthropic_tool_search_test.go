@@ -501,12 +501,14 @@ func TestResponsesEventToAnthropic_RecoversTerminalToolSearchOnce(t *testing.T) 
 			}
 			if tc.sendDone {
 				done := call
+				outputIndex := 0
 				if tc.pendingClient {
 					done.Execution = "client"
 					done.CallID = ""
+					outputIndex = 2
 				}
 				events = append(events, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
-					Type: "response.output_item.done", Item: &done,
+					Type: "response.output_item.done", OutputIndex: outputIndex, Item: &done,
 				}, state)...)
 			}
 			responses.Output = []ResponsesOutput{call}
@@ -535,7 +537,11 @@ func TestResponsesEventToAnthropic_IncompleteTerminalSuppressesPendingServerTool
 	state := NewResponsesEventToAnthropicState()
 	ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.created", Response: &ResponsesResponse{}}, state)
 	call := ResponsesOutput{Type: "tool_search_call", CallID: "call_search", Arguments: `{"query":"initial"}`}
-	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &call}, state))
+	for _, previousIndex := range []int{2, 4} {
+		require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{
+			Type: "response.output_item.done", OutputIndex: previousIndex, Item: &call,
+		}, state))
+	}
 	finished := call
 	finished.Execution = "server"
 	finished.Arguments = `{"query":"final"}`

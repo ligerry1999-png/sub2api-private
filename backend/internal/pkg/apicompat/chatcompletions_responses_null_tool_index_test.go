@@ -224,6 +224,23 @@ func TestStream_ImplicitZeroAfterUnindexedCallReceivesExplicitIndex(t *testing.T
 	require.JSONEq(t, `{"key":1}`, output[1].Arguments)
 }
 
+func TestStream_AnonymousStartDoesNotJoinIncompleteNonzeroCall(t *testing.T) {
+	state := NewChatCompletionsToResponsesStreamState("some-model")
+	events := feedChatChunks(t, state, []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_one","function":{"name":"read","arguments":"{\"one\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"{\"zero\":"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_zero","function":{"name":"read","arguments":"0}"}}]}}]}`,
+		`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"1}"}}]}}]}`,
+	})
+	require.NoError(t, state.ValidateToolCallArguments())
+	output := requireChatStreamOutputOrder(t, append(events, FinalizeChatCompletionsResponsesStream(state)...))
+	require.Len(t, output, 2)
+	require.Equal(t, "call_one", output[0].CallID)
+	require.JSONEq(t, `{"one":1}`, output[0].Arguments)
+	require.Equal(t, "call_zero", output[1].CallID)
+	require.JSONEq(t, `{"zero":0}`, output[1].Arguments)
+}
+
 func TestStream_ImplicitZeroReceivesLateIdentifierAfterAnotherIndexedTool(t *testing.T) {
 	state := NewChatCompletionsToResponsesStreamState("some-model")
 	events := feedChatChunks(t, state, []string{

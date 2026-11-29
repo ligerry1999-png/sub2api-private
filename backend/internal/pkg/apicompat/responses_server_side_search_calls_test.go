@@ -1,6 +1,7 @@
 package apicompat
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -152,6 +153,30 @@ func TestResponsesEventToAnthropicEvents_ServerSideSearchDoesNotAlterReadArgumen
 	delta := ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.function_call_arguments.delta", OutputIndex: 1, Delta: `{"file_path":"notes.md"}`}, state)
 	require.Len(t, delta, 1)
 	require.JSONEq(t, `{"file_path":"notes.md"}`, delta[0].Delta.PartialJSON)
+}
+
+func TestResponsesEventToAnthropicEvents_XAIClientToolArgsDoneCanOmitIndex(t *testing.T) {
+	state := NewResponsesEventToAnthropicState()
+	state.XAIServerSideSearch = true
+	client := &ResponsesOutput{Type: "function_call", ID: "tool_client", CallID: "call_client", Name: "client_tool"}
+	search := &ResponsesOutput{Type: "custom_tool_call", ID: "tool_search", CallID: "xs_123"}
+	require.Empty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 0, Item: search}, state))
+	require.NotEmpty(t, ResponsesEventToAnthropicEvents(&ResponsesStreamEvent{Type: "response.output_item.added", OutputIndex: 1, Item: client}, state))
+	for _, raw := range []string{
+		`{"type":"response.function_call_arguments.done","output_index":0,"arguments":"{\"query\":\"q\"}"}`,
+		`{"type":"response.function_call_arguments.done","item_id":"tool_search","arguments":"{\"query\":\"q\"}"}`,
+	} {
+		var hidden ResponsesStreamEvent
+		require.NoError(t, json.Unmarshal([]byte(raw), &hidden))
+		require.Empty(t, ResponsesEventToAnthropicEvents(&hidden, state))
+	}
+	var done ResponsesStreamEvent
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"response.function_call_arguments.done","arguments":"{\"value\":1}"}`), &done))
+	events := ResponsesEventToAnthropicEvents(&done, state)
+	require.Len(t, events, 2)
+	require.Equal(t, "content_block_delta", events[0].Type)
+	require.JSONEq(t, `{"value":1}`, events[0].Delta.PartialJSON)
+	require.Equal(t, "content_block_stop", events[1].Type)
 }
 
 func TestResponsesEventToChatChunks_ServerSideSearchIsNotToolCall(t *testing.T) {

@@ -832,10 +832,12 @@ func (a *BufferedResponseAccumulator) supplementWebSearchOutput(resp *ResponsesR
 			item.Action = bufferedAction
 			continue
 		}
-		if bufferedAction == nil || item.Action.Type == "" || item.Action.Type != bufferedAction.Type {
+		if bufferedAction == nil || bufferedAction.Type == "" ||
+			(item.Action.Type != "" && item.Action.Type != bufferedAction.Type) {
 			continue
 		}
 		action := *item.Action
+		action.Type = bufferedAction.Type
 		if action.Query == "" {
 			action.Query = bufferedAction.Query
 		}

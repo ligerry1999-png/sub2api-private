@@ -321,15 +321,38 @@ func sameOptionalJSON(a, b string) bool {
 	return leftOK && rightOK && reflect.DeepEqual(left, right)
 }
 
-func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if pending, ok := state.toolSearchPending[outputIndex]; ok {
-		// The completed snapshot may supply a different execution mode for
-		// a known call. Its stable identity takes precedence over the hint.
-		if sameToolSearchOutput(pending, item) || (terminal && sameToolSearchIdentity(pending, item)) {
-			completeToolSearchOutput(&item, pending)
+func resToAnthMergePendingToolSearch(item *ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) bool {
+	atIndex := state.toolSearchPending[outputIndex]
+	if terminal && (item.CallID != "" || item.ID != "") {
+		// A terminal snapshot can reorder or omit preceding items. Reconcile
+		// every earlier occurrence of this call before falling back to position.
+		identity := *item
+		matched := sameToolSearchIdentity(atIndex, identity)
+		if matched {
+			completeToolSearchOutput(item, atIndex)
 			delete(state.toolSearchPending, outputIndex)
 		}
+		for _, index := range slices.Sorted(maps.Keys(state.toolSearchPending)) {
+			pending := state.toolSearchPending[index]
+			if sameToolSearchIdentity(pending, identity) {
+				completeToolSearchOutput(item, pending)
+				delete(state.toolSearchPending, index)
+				matched = true
+			}
+		}
+		if matched {
+			return true
+		}
 	}
+	if sameToolSearchOutput(atIndex, *item) {
+		completeToolSearchOutput(item, atIndex)
+		delete(state.toolSearchPending, outputIndex)
+		return true
+	}
+	return false
+}
+
+func resToAnthHandleToolSearchDone(item ResponsesOutput, outputIndex int, terminal bool, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
 	if item.Execution == "server" || (item.Status != "" && item.Status != "completed") {
 		return nil
 	}

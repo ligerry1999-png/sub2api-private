@@ -2,6 +2,25 @@ package apicompat
 
 import "encoding/json"
 
+// UnmarshalJSON distinguishes a missing output index from an explicit zero.
+// Some upstream tool completion events omit the field.
+func (e *ResponsesStreamEvent) UnmarshalJSON(data []byte) error {
+	type alias ResponsesStreamEvent
+	wire := struct {
+		*alias
+		OutputIndex *int `json:"output_index"`
+	}{alias: (*alias)(e)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	e.outputIndexMissing = wire.OutputIndex == nil
+	e.OutputIndex = 0
+	if wire.OutputIndex != nil {
+		e.OutputIndex = *wire.OutputIndex
+	}
+	return nil
+}
+
 // MarshalJSON renders a ResponsesStreamEvent into its wire form.
 //
 // The OpenAI Responses streaming protocol requires several fields to be present

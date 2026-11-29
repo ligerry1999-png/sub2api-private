@@ -271,12 +271,14 @@ func TestBufferedResponses_WebSearchDoneSuppliesMissingTerminalSources(t *testin
 		nil,
 		{{Type: "web_search_call", ID: search.ID, Status: "completed"}},
 		{decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search"}}`)},
+		{decodeWebSearchItem(t, `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"query":"q1"}}`)},
 	} {
 		acc := NewBufferedResponseAccumulator()
 		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_item.done", Item: &search})
 		terminal := &ResponsesResponse{Status: "completed", Output: output}
 		acc.SupplementResponseOutput(terminal)
 		require.Len(t, terminal.Output, 1)
+		require.Equal(t, "search", terminal.Output[0].Action.Type)
 		require.Equal(t, "q1", terminal.Output[0].Action.Query)
 		results := webSearchResultContents(ResponsesToAnthropic(terminal, "test").Content)
 		require.JSONEq(t, webSearchSourcesWantWS1, results["srvtoolu_ws_1"])

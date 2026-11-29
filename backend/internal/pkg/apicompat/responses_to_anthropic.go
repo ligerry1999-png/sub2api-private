@@ -233,6 +233,8 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolName           string
 	CurrentToolArgs           string
 	CurrentToolHadDelta       bool
+	currentToolItemID         string
+	currentToolCallID         string
 	currentToolArgsBuffer     *strings.Builder
 	currentToolArgsValidation *streamStringBytes
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
@@ -249,6 +251,7 @@ type ResponsesEventToAnthropicState struct {
 	// custom_tool_call that IsServerSideSearchCall then never becomes a tool_use
 	// block, because xAI runs it itself.
 	XAIServerSideSearch bool
+	xaiHostedSearchIDs  map[string]bool
 
 	// OutputIndexToBlockIdx maps Responses output_index → Anthropic content block index.
 	OutputIndexToBlockIdx map[int]int
@@ -405,8 +408,22 @@ func resToAnthHandleCreated(evt *ResponsesStreamEvent, state *ResponsesEventToAn
 	}}
 }
 
+func resToAnthSkipXAIHostedSearch(item *ResponsesOutput, state *ResponsesEventToAnthropicState) bool {
+	if !state.XAIServerSideSearch || !IsServerSideSearchCall(item.Type, item.CallID) {
+		return false
+	}
+	if state.xaiHostedSearchIDs == nil {
+		state.xaiHostedSearchIDs = make(map[string]bool)
+	}
+	state.xaiHostedSearchIDs["call:"+item.CallID] = true
+	if item.ID != "" {
+		state.xaiHostedSearchIDs["item:"+item.ID] = true
+	}
+	return true
+}
+
 func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if evt.Item == nil {
+	if evt.Item == nil || resToAnthSkipXAIHostedSearch(evt.Item, state) {
 		return nil
 	}
 
@@ -414,9 +431,6 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 	// function_call 与 custom_tool_call（custom/freeform 工具，如新版 apply_patch）
 	// 同样映射为 Anthropic 的 tool_use 块。
 	case "function_call", "custom_tool_call":
-		if state.XAIServerSideSearch && IsServerSideSearchCall(evt.Item.Type, evt.Item.CallID) {
-			return nil
-		}
 		var events []AnthropicStreamEvent
 		events = append(events, closeCurrentBlock(state)...)
 
@@ -425,6 +439,8 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 		state.ContentBlockOpen = true
 		state.CurrentBlockType = "tool_use"
 		state.CurrentToolName = evt.Item.Name
+		state.currentToolItemID = evt.Item.ID
+		state.currentToolCallID = evt.Item.CallID
 		state.CurrentToolArgs = ""
 		state.currentToolArgsBuffer = nil
 		state.currentToolArgsValidation = nil
@@ -606,8 +622,20 @@ func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEven
 		return nil
 	}
 	blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
-	if state.XAIServerSideSearch && !ok {
-		return nil
+	if state.XAIServerSideSearch {
+		if state.xaiHostedSearchIDs["item:"+evt.ItemID] || state.xaiHostedSearchIDs["call:"+evt.CallID] {
+			return nil
+		}
+		if evt.outputIndexMissing {
+			if state.CurrentBlockType != "tool_use" ||
+				(evt.ItemID != "" && state.currentToolItemID != "" && evt.ItemID != state.currentToolItemID) ||
+				(evt.CallID != "" && state.currentToolCallID != "" && evt.CallID != state.currentToolCallID) {
+				return nil
+			}
+			ok = false
+		} else if !ok {
+			return nil
+		}
 	}
 	if state.CurrentBlockType != "tool_use" {
 		return resToAnthHandleBlockDone(state)
@@ -678,7 +706,7 @@ func resToAnthHandleBlockDone(state *ResponsesEventToAnthropicState) []Anthropic
 }
 
 func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
-	if evt.Item == nil || (state.XAIServerSideSearch && IsServerSideSearchCall(evt.Item.Type, evt.Item.CallID)) {
+	if evt.Item == nil || resToAnthSkipXAIHostedSearch(evt.Item, state) {
 		return nil
 	}
 
@@ -688,7 +716,9 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 	}
 	// Done and terminal snapshots can carry different parts of this call.
 	if evt.Item.Type == "tool_search_call" {
-		return resToAnthHandleToolSearchDone(*evt.Item, evt.OutputIndex, false, state)
+		item := *evt.Item
+		resToAnthMergePendingToolSearch(&item, evt.OutputIndex, false, state)
+		return resToAnthHandleToolSearchDone(item, evt.OutputIndex, false, state)
 	}
 
 	// Capture encrypted_content on reasoning item done (often only present here).
@@ -860,21 +890,8 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			if item.Type != "tool_search_call" {
 				continue
 			}
-			pending := state.toolSearchPending[index]
-			pendingMatch := sameToolSearchOutput(pending, item) || sameToolSearchIdentity(pending, item)
-			if item.Execution == "server" {
-				if pendingMatch {
-					delete(state.toolSearchPending, index)
-				}
-				continue
-			}
-			if evt.Response.Status == "incomplete" && item.Status == "" && pendingMatch {
-				item.Status = pending.Status
-			}
-			completedCall := item.Status == "completed" && (item.Arguments != "" || pendingMatch)
-			if evt.Response.Status == "incomplete" && pendingMatch && item.Status != "" && item.Status != "completed" {
-				delete(state.toolSearchPending, index)
-			}
+			matchedDone := resToAnthMergePendingToolSearch(&item, index, true, state)
+			completedCall := item.Status == "completed" || (matchedDone && item.Status == "")
 			if evt.Response.Status == "completed" || (evt.Response.Status == "incomplete" && completedCall) {
 				events = append(events, resToAnthHandleToolSearchDone(item, index, true, state)...)
 			}
@@ -940,6 +957,8 @@ func closeCurrentBlock(state *ResponsesEventToAnthropicState) []AnthropicStreamE
 	state.ContentBlockOpen = false
 	state.ContentBlockIndex++
 	state.CurrentToolName = ""
+	state.currentToolItemID = ""
+	state.currentToolCallID = ""
 	state.CurrentToolArgs = ""
 	state.currentToolArgsBuffer = nil
 	state.currentToolArgsValidation = nil

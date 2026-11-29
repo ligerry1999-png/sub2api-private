@@ -1654,7 +1654,6 @@ type ChatCompletionsToResponsesStreamState struct {
 	toolArgumentBuffers   map[int]*strings.Builder
 	toolCallHasUpstreamID map[int]bool
 	toolCallSlotsByIndex  map[int]int
-	lastToolCallSlot      int
 	lastUnindexedToolCall int
 	hasUnindexedToolCall  bool
 
@@ -1789,40 +1788,28 @@ func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall Cha
 		}
 	}
 	if toolCall.Index == nil {
-		last := state.lastToolCallSlot
 		if state.hasUnindexedToolCall {
-			last = state.lastUnindexedToolCall
-		} else {
-			// Keep the implicit index zero used by legacy indexed streams.
-			if slot, exists := state.toolCallSlotsByIndex[0]; exists {
-				zero := state.ToolCalls[slot]
-				name := toolCall.Function.Name
-				zeroName := zero.Function.Name
-				identityOnly := strings.TrimSpace(incomingArguments) == ""
-				sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
-					identityOnly || state.toolIsCustom[slot] || !json.Valid([]byte(zero.Function.Arguments)))
-				if sameIdentity && (name == "" || zeroName == "" || name == zeroName) &&
-					canExtendChatToolArguments(zero.Function.Arguments, incomingArguments, state.toolIsCustom[slot]) {
-					return slot
+			last := state.lastUnindexedToolCall
+			if previous := state.ToolCalls[last]; previous != nil &&
+				canExtendChatToolArguments(previous.Function.Arguments, incomingArguments, state.toolIsCustom[last]) {
+				continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
+				sameName := previous.Function.Name == toolCall.Function.Name
+				if (toolCall.ID == "" || !state.toolCallHasUpstreamID[last]) && (continueName || sameName) {
+					return last
 				}
 			}
-		}
-		if previous := state.ToolCalls[last]; previous != nil &&
-			canExtendChatToolArguments(previous.Function.Arguments, incomingArguments, state.toolIsCustom[last]) {
-			if previous.Index != nil && *previous.Index != 0 && toolCall.ID == "" && toolCall.Function.Name != "" &&
-				previous.Function.Arguments != "" && !state.toolIsCustom[last] {
-				// A named complete function call with no index cannot be
-				// spliced into the argument stream of an explicit nonzero slot.
-				trimmed := strings.TrimSpace(incomingArguments)
-				if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && json.Valid([]byte(trimmed)) {
-					return len(state.ToolCalls)
-				}
-			}
-			continueName := toolCall.Function.Name == "" || previous.Function.Name == ""
-			sameName := previous.Function.Name == toolCall.Function.Name
-			if toolCall.ID == "" && (continueName || sameName) ||
-				!state.toolCallHasUpstreamID[last] && (continueName || previous.Index == nil && sameName) {
-				return last
+		} else if slot, exists := state.toolCallSlotsByIndex[0]; exists {
+			// Legacy omitted indexes imply zero. An explicit nonzero slot
+			// can only receive an unindexed fragment with its matching ID.
+			zero := state.ToolCalls[slot]
+			name := toolCall.Function.Name
+			zeroName := zero.Function.Name
+			identityOnly := strings.TrimSpace(incomingArguments) == ""
+			sameIdentity := toolCall.ID == "" || !state.toolCallHasUpstreamID[slot] && (zeroName == "" ||
+				identityOnly || state.toolIsCustom[slot] || !json.Valid([]byte(zero.Function.Arguments)))
+			if sameIdentity && (name == "" || zeroName == "" || name == zeroName) &&
+				canExtendChatToolArguments(zero.Function.Arguments, incomingArguments, state.toolIsCustom[slot]) {
+				return slot
 			}
 		}
 	}
@@ -1903,7 +1890,6 @@ func ChatCompletionsChunkToResponsesEvents(
 		}
 		for _, toolCall := range choice.Delta.ToolCalls {
 			idx := chatToolCallSlot(state, toolCall)
-			state.lastToolCallSlot = idx
 			stored, ok := state.ToolCalls[idx]
 			if !ok {
 				// A tool call closes any open reasoning item first.
