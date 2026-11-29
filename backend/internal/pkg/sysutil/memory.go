@@ -72,6 +72,15 @@ func cgroupMemoryLimit(root, selfCgroupFile string) cgroupMemoryBound {
 			}
 		}
 	}
+	// A controller attached to a v1 hierarchy is unavailable in v2, even
+	// when the same process also belongs to the unified hierarchy.
+	if memoryPath != "" {
+		return memoryLimitAtMounts(memory, memoryPath, "memory.limit_in_bytes")
+	}
+	if unifiedPath != "" {
+		return memoryLimitAtMounts(unified, unifiedPath, "memory.max")
+	}
+	// If membership could not be read, check the conventional mount roots.
 	v2 := memoryLimitAtMounts(unified, unifiedPath, "memory.max")
 	v1 := memoryLimitAtMounts(memory, memoryPath, "memory.limit_in_bytes")
 	return cgroupMemoryBound{limit: min(v2.limit, v1.limit), unresolved: v2.unresolved || v1.unresolved}

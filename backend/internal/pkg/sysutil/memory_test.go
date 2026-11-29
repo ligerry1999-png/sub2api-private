@@ -91,7 +91,9 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		writeFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "9223372036854771712\n")
 		writeFile(t, filepath.Join(root, "memory", "system.slice", "memory.limit_in_bytes"), "9223372036854771712\n")
 		writeFile(t, filepath.Join(root, "memory", "system.slice", "sub2api.service", "memory.limit_in_bytes"), "4294967296\n")
-		require.Equal(t, uint64(4<<30), cgroupMemoryLimit(root, self).limit)
+		bound := cgroupMemoryLimit(root, self)
+		require.Equal(t, cgroupMemoryBound{limit: 4 << 30}, bound)
+		require.Equal(t, uint64(4<<30), memoryLimitFromSources(16<<30, 0, bound))
 	})
 
 	t.Run("v1 combined controller list", func(t *testing.T) {
