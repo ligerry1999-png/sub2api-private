@@ -205,6 +205,45 @@ func TestHandleStreamingResponse_SplitToolNameKeepsJSONEscaping(t *testing.T) {
 	require.Equal(t, "use "+original+" now", tnClientJoined(recorder.Body.String(), "delta.text"))
 }
 
+func TestGatewayStreamsEscapeRestoredNamesInsideToolArguments(t *testing.T) {
+	const original = `read "summary" \ archive`
+	stream := strings.Join([]string{
+		tnSSEEvent(`{"type":"message_start","message":{"id":"msg_nested","type":"message","role":"assistant","content":[],"model":"claude-sonnet-4.5","usage":{"input_tokens":1}}}`),
+		tnSSEEvent(`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"analyze_rea01","input":{}}}`),
+		tnSSEEvent(tnSSEDelta(t, 0, "input_json_delta", "partial_json", `{"name":"`+toolNameSplitFake[:8])),
+		tnSSEEvent(tnSSEDelta(t, 0, "input_json_delta", "partial_json", toolNameSplitFake[8:]+`"}`)),
+		tnSSEEvent(tnStopJSON(0)),
+		tnSSEEvent(`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}`),
+		tnSSEEvent(`{"type":"message_stop"}`),
+	}, "")
+	want, err := json.Marshal(map[string]string{"name": original})
+	require.NoError(t, err)
+	for _, endpoint := range []string{"messages", "chat", "responses"} {
+		t.Run(endpoint, func(t *testing.T) {
+			c, recorder, _ := newToolNameSplitContext(t)
+			c.Set(toolNameRewriteKey, &ToolNameRewrite{ReverseOrdered: [][2]string{{toolNameSplitFake, original}}})
+			resp := &http.Response{Header: http.Header{}, Body: io.NopCloser(strings.NewReader(stream))}
+			var argsPath string
+			switch endpoint {
+			case "messages":
+				_, err := newToolNameSplitGatewayService().handleStreamingResponse(t.Context(), resp, c, &Account{ID: 1}, time.Now(), "model", "model", false)
+				require.NoError(t, err)
+				argsPath = "delta.partial_json"
+			case "chat":
+				_, err := (&GatewayService{}).handleCCStreamingFromAnthropic(resp, c, "model", "model", nil, time.Now())
+				require.NoError(t, err)
+				argsPath = "choices.0.delta.tool_calls.0.function.arguments"
+			case "responses":
+				_, err := (&GatewayService{}).handleResponsesStreamingResponse(resp, c, "model", "model", nil, time.Now(), apicompat.ResponsesClientToolMapping{})
+				require.NoError(t, err)
+				argsPath = "delta"
+				require.JSONEq(t, string(want), tnClientJoined(recorder.Body.String(), "arguments"))
+			}
+			require.JSONEq(t, string(want), tnClientJoined(recorder.Body.String(), argsPath))
+		})
+	}
+}
+
 func TestHandleCCStreamingFromAnthropic_RestoresToolNameSplitAcrossTextDeltas(t *testing.T) {
 	c, rec, _ := newToolNameSplitContext(t)
 	stream := strings.Join([]string{

@@ -340,7 +340,11 @@ func restoreToolNamesInBytes(data []byte, rw *ToolNameRewrite) []byte {
 			if fake == "" || fake == real {
 				continue
 			}
-			data = replaceAllBytes(data, toolNameJSONFragment(fake), toolNameJSONFragment(real))
+			if needsJSONEscape(fake) || needsJSONEscape(real) {
+				data = replaceToolNameWithArgumentEscaping(data, toolNameJSONFragment(fake), toolNameJSONFragment(real))
+			} else {
+				data = replaceAllBytes(data, fake, real)
+			}
 		}
 	}
 	for prefix, replacement := range staticToolNameRewrites {
@@ -413,11 +417,17 @@ func reverseToolNamesIfPresentString(c interface {
 			if fake == "" || fake == real {
 				continue
 			}
-			fake = toolNameJSONFragment(fake)
+			if needsJSONEscape(fake) || needsJSONEscape(real) {
+				escaped := replaceToolNameWithArgumentEscaping(streamEventBytes(chunk), toolNameJSONFragment(fake), toolNameJSONFragment(real))
+				if !bytes.Equal(escaped, streamEventBytes(chunk)) {
+					chunk = string(escaped)
+				}
+				continue
+			}
 			if !strings.Contains(chunk, fake) {
 				continue
 			}
-			chunk = strings.ReplaceAll(chunk, fake, toolNameJSONFragment(real))
+			chunk = strings.ReplaceAll(chunk, fake, real)
 		}
 	}
 	for prefix, replacement := range staticToolNameRewrites {

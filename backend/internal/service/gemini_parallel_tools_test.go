@@ -74,6 +74,16 @@ func TestGeminiParallelToolStreams(t *testing.T) {
 			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
 			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
 		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"queued_call_can_receive_complete_arguments", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
+			{`{"id":"b","name":"read_file","args":{}}`},
+			{`{"id":"b","name":"read_file","args":{"path":"b"}}`},
+			{`{"id":"a","name":"read_file","args":"\"a\"}"}`},
+		}, []string{`{"path":"a"}`, `{"path":"b"}`}},
+		{"identified_call_accepts_unambiguous_nested_suffix", [][]string{
+			{`{"id":"a","name":"read_file","args":"{\"filter\":"}`},
+			{`{"name":"read_file","args":"{\"filter\":true}}"}`},
+		}, []string{`{"filter":{"filter":true}}`}},
 		{"identified_fragments_with_distinct_anonymous_call", [][]string{
 			{`{"id":"a","name":"read_file","args":"{\"path\":"}`},
 			{`{"name":"read_file","args":{"path":"b"}}`},

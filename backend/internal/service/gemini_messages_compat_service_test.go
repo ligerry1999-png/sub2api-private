@@ -141,6 +141,67 @@ func TestCollectedGeminiOAuthAnswerBindsAnIDToTheExistingProvisionalCall(t *test
 	}
 }
 
+func TestCollectedGeminiAnswerMatchesProvisionalToolSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		frames    []string
+		arguments []string
+	}{
+		{
+			name: "provisional call gains identity in a parallel frame",
+			frames: []string{
+				`[{"functionCall":{"name":"lookup","args":{}}}]`,
+				`[{"functionCall":{"id":"one","name":"lookup","args":{"q":"a"}}},{"functionCall":{"id":"two","name":"other","args":{"q":"b"}}}]`,
+			},
+			arguments: []string{`{"q":"a"}`, `{"q":"b"}`},
+		},
+		{
+			name: "anonymous completed string followed by object snapshot",
+			frames: []string{
+				`[{"functionCall":{"name":"lookup","args":"{\"z\":"}}]`,
+				`[{"functionCall":{"name":"lookup","args":"1,\"a\":2}"}}]`,
+				`[{"functionCall":{"name":"lookup","args":{"a":2,"z":1}}}]`,
+			},
+			arguments: []string{`{"z":1,"a":2}`},
+		},
+		{
+			name: "native objects after the snapshot remain separate calls",
+			frames: []string{
+				`[{"functionCall":{"name":"lookup","args":"{\"q\":\"a\"}"}}]`,
+				`[{"functionCall":{"name":"lookup","args":{"q":"a"}}}]`,
+				`[{"functionCall":{"name":"lookup","args":{"q":"a"}}}]`,
+			},
+			arguments: []string{`{"q":"a"}`, `{"q":"a"}`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reply strings.Builder
+			for _, parts := range tc.frames {
+				_, _ = fmt.Fprintf(&reply, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":%s}}]}}\n\n", parts)
+			}
+			response, _, err := collectGeminiSSE(nil, strings.NewReader(reply.String()), true)
+			require.NoError(t, err)
+			chat, _, err := geminiResponseToChatCompletions(response, "gemini-test", nil, nil)
+			require.NoError(t, err)
+			calls := chat.Choices[0].Message.ToolCalls
+			require.Len(t, calls, len(tc.arguments))
+			for i, want := range tc.arguments {
+				require.JSONEq(t, want, calls[i].Function.Arguments)
+			}
+		})
+	}
+}
+
+func TestCollectedGeminiAnswerCountsCombinedTextAsOneRetainedPart(t *testing.T) {
+	const frame = `data: {"response":{"candidates":[{"content":{"parts":[{"text":"x"}]}}]}}` + "\n\n"
+	cfg := &config.Config{Gateway: config.GatewayConfig{UpstreamResponseReadMaxBytes: 128}}
+	response, _, err := collectGeminiSSE(cfg, strings.NewReader(strings.Repeat(frame, 40)), true)
+	require.NoError(t, err)
+	require.Equal(t, []map[string]any{{"text": strings.Repeat("x", 40)}}, extractGeminiParts(response))
+	_, _, err = collectGeminiSSE(cfg, strings.NewReader(strings.Repeat(frame, 150)), true)
+	require.ErrorIs(t, err, ErrUpstreamResponseBodyTooLarge)
+}
+
 func TestCollectedGeminiAnswerBoundsRetainedToolSnapshots(t *testing.T) {
 	frame := `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"tool_a","name":"lookup","args":{"q":"` +
 		strings.Repeat("x", 256) + `"}}}]}}]}`

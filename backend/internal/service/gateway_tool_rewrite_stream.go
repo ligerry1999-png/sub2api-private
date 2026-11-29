@@ -202,6 +202,87 @@ func needsJSONEscape(s string) bool {
 	return false
 }
 
+// Tool arguments are JSON carried inside a JSON string. Escape replacements
+// for each level, while keeping ordinary names and text single-escaped.
+func replaceToolNameWithArgumentEscaping(data []byte, fake, real string) []byte {
+	nestedFake := toolNameJSONFragment(fake)
+	view := openAIWSPayloadStringView(data)
+	if !strings.Contains(view, fake) && !strings.Contains(view, nestedFake) {
+		return data
+	}
+
+	body := view
+	switch {
+	case strings.HasPrefix(body, "data:"):
+		body = body[len("data:"):]
+	case strings.HasPrefix(body, "event:"):
+		if i := strings.Index(body, "\ndata:"); i >= 0 {
+			body = body[i+len("\ndata:"):]
+		}
+	}
+	body = strings.TrimLeft(body, " \t\r\n")
+	fields := serializedToolArgumentFields(gjson.Parse(body))
+	if len(fields) == 0 {
+		return replaceAllBytes(data, fake, real)
+	}
+	slices.SortFunc(fields, func(a, b gjson.Result) int { return a.Index - b.Index })
+	bodyStart := len(view) - len(body)
+	nestedReal := toolNameJSONFragment(real)
+	result := make([]byte, 0, len(data))
+	offset := 0
+	for _, field := range fields {
+		start := bodyStart + field.Index
+		end := start + len(field.Raw)
+		if start < offset || end > len(data) || view[start:end] != field.Raw {
+			continue
+		}
+		result = append(result, replaceAllBytes(data[offset:start], fake, real)...)
+		result = append(result, replaceAllBytes(data[start:end], nestedFake, nestedReal)...)
+		offset = end
+	}
+	return append(result, replaceAllBytes(data[offset:], fake, real)...)
+}
+
+func serializedToolArgumentFields(event gjson.Result) []gjson.Result {
+	var fields []gjson.Result
+	add := func(field gjson.Result) {
+		if field.Type == gjson.String && field.Index > 0 {
+			fields = append(fields, field)
+		}
+	}
+	switch event.Get("type").String() {
+	case "content_block_delta":
+		if event.Get("delta.type").String() == "input_json_delta" {
+			add(event.Get("delta.partial_json"))
+		}
+	case "response.function_call_arguments.delta":
+		add(event.Get("delta"))
+	case "response.function_call_arguments.done":
+		add(event.Get("arguments"))
+	}
+	if item := event.Get("item"); item.Get("type").String() == "function_call" {
+		add(item.Get("arguments"))
+	}
+	for _, path := range []string{"output", "response.output"} {
+		event.Get(path).ForEach(func(_, item gjson.Result) bool {
+			if item.Get("type").String() == "function_call" {
+				add(item.Get("arguments"))
+			}
+			return true
+		})
+	}
+	event.Get("choices").ForEach(func(_, choice gjson.Result) bool {
+		for _, path := range []string{"delta.tool_calls", "message.tool_calls"} {
+			choice.Get(path).ForEach(func(_, call gjson.Result) bool {
+				add(call.Get("function.arguments"))
+				return true
+			})
+		}
+		return true
+	})
+	return fields
+}
+
 // flush 按 index 升序补发全部残留 carry，返回合成的 content_block_delta 事件。
 // 调用方负责 r 非 nil。
 func (r *toolNameStreamJoiner) flush() [][]byte {

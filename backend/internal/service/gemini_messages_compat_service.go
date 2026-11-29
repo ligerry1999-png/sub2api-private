@@ -2586,6 +2586,33 @@ type geminiCollectedToolPart struct {
 	args     geminiTextDelta
 }
 
+func geminiBufferedToolContinues(prior, call map[string]any) bool {
+	name, _ := call["name"].(string)
+	oldName, _ := prior["name"].(string)
+	id, _ := call["id"].(string)
+	priorID, _ := prior["id"].(string)
+	if oldName == "" || (name != oldName && (name != "" || id == "")) || (id != "" && priorID != "") {
+		return false
+	}
+	incoming := call["args"]
+	switch previous := prior["args"].(type) {
+	case map[string]any:
+		next, ok := incoming.(map[string]any)
+		return len(previous) == 0 && ok && len(next) > 0
+	case string:
+		if geminiIncompleteArguments(previous) {
+			return incoming != nil
+		}
+		previous = strings.TrimSuffix(previous, "\u0000")
+		if next, ok := incoming.(string); ok {
+			return strings.TrimSpace(previous) != "" && strings.TrimSuffix(next, "\u0000") == previous
+		}
+		boundary := geminiToolCallBoundary{stringArgs: true}
+		return incoming != nil && json.Valid([]byte(previous)) && boundary.argumentsJSON(previous, incoming) == previous
+	}
+	return false
+}
+
 // collectGeminiSSEObserved 在聚合的同时把每个解包后的事件原文交给 observe（可为 nil）。
 func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, observe func(rawBytes []byte)) (map[string]any, *ClaudeUsage, geminiSSECollectStats, error) {
 	reader := newBoundedSSELineReader(body, cfg)
@@ -2608,7 +2635,7 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		}
 	}
 
-	appendPart := func(part map[string]any, solo bool) *geminiCollectedToolPart {
+	appendPart := func(part map[string]any, continuation *geminiCollectedToolPart) *geminiCollectedToolPart {
 		encoded, _ := json.Marshal(part)
 		size := int64(len(encoded))
 		call, _ := part["functionCall"].(map[string]any)
@@ -2621,27 +2648,16 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		id, _ := call["id"].(string)
 		argsSize := int64(len(gjson.GetBytes(encoded, "functionCall.args").Raw))
 		existing := toolsByID[id]
-		if existing == nil && solo && lastSoloTool != nil {
-			// A lone provisional call can gain parameters and an ID in a
-			// later snapshot. Distinct known IDs and complete calls stay separate.
-			previous, _ := collectedParts[lastSoloTool.position].(map[string]any)
+		if existing == nil && continuation != nil {
+			existing = continuation
+			previous, _ := collectedParts[continuation.position].(map[string]any)
 			prior, _ := previous["functionCall"].(map[string]any)
-			name, _ := call["name"].(string)
-			oldName, _ := prior["name"].(string)
 			priorID, _ := prior["id"].(string)
-			empty, isObject := prior["args"].(map[string]any)
-			incoming, hasInput := call["args"].(map[string]any)
-			nameMatches := oldName != "" && (name == oldName || (name == "" && id != ""))
-			completesCall := (isObject && len(empty) == 0 && hasInput && len(incoming) > 0) ||
-				(geminiIncompleteArguments(prior["args"]) && call["args"] != nil)
-			if nameMatches && completesCall && (id == "" || priorID == "") {
-				existing = lastSoloTool
-				if id != "" {
-					toolsByID[id] = existing
-				} else if priorID != "" {
-					call["id"] = priorID
-					size += int64(len(priorID)) + 8
-				}
+			if id != "" {
+				toolsByID[id] = existing
+			} else if priorID != "" {
+				call["id"] = priorID
+				size += int64(len(priorID)) + 8
 			}
 		}
 		if existing != nil {
@@ -2695,6 +2711,28 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 		collectedParts = append(collectedParts, part)
 		retainedBytes += size
 		return entry
+	}
+	findContinuation := func(parts []map[string]any) int {
+		if lastSoloTool == nil {
+			return -1
+		}
+		previous, _ := collectedParts[lastSoloTool.position].(map[string]any)
+		prior, _ := previous["functionCall"].(map[string]any)
+		match := -1
+		for i, part := range parts {
+			call, _ := part["functionCall"].(map[string]any)
+			id, _ := call["id"].(string)
+			// A parallel frame can promote exactly one provisional call
+			// when the corresponding part supplies a new ID.
+			if toolsByID[id] != nil || (len(parts) > 1 && id == "") || !geminiBufferedToolContinues(prior, call) {
+				continue
+			}
+			if match >= 0 {
+				return -1
+			}
+			match = i
+		}
+		return match
 	}
 	finish := func() map[string]any {
 		if lastWithParts != nil {
@@ -2763,12 +2801,20 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 							// Only combine adjacent plain text. Thought, tool, media
 							// and signed parts keep their metadata and order.
 							var soloTool *geminiCollectedToolPart
-							for _, part := range parts {
+							continuationIndex := findContinuation(parts)
+							for i, part := range parts {
 								if text, ok := part["text"].(string); ok && len(part) == 1 && text != "" {
+									if plainText.Len() == 0 {
+										retainedBytes += int64(len(`{"text":""}`))
+									}
 									_, _ = plainText.WriteString(text)
-									retainedBytes += int64(len(text)) + 11
+									retainedBytes += int64(len(text))
 								} else {
-									soloTool = appendPart(part, len(parts) == 1)
+									var continuation *geminiCollectedToolPart
+									if i == continuationIndex {
+										continuation = lastSoloTool
+									}
+									soloTool = appendPart(part, continuation)
 								}
 							}
 							lastSoloTool = nil

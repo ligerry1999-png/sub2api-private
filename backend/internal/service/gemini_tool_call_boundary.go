@@ -134,9 +134,11 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 		if _, completed := q.completed[id]; completed {
 			continue
 		}
-		if id == "" && stringArgs && !geminiStartsArgumentContainer(textArgs) {
-			// Only a suffix can continue a uniquely named pending call
-			// without an ID. A separately started object can be another call.
+		var nestedSuffix bool
+		startsContainer := geminiStartsArgumentContainer(textArgs)
+		if id == "" && stringArgs && (!startsContainer || geminiIncompleteArguments(textArgs)) {
+			// A fragment without an ID can continue a uniquely named pending call.
+			// A container-shaped suffix must complete that exact argument.
 			name, _ := call["name"].(string)
 			for pendingID, pending := range q.deferredByID {
 				start, _ := pending.part["functionCall"].(map[string]any)
@@ -147,6 +149,13 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 						break
 					}
 					id = pendingID
+				}
+			}
+			if startsContainer && id != "" {
+				seen := q.deferredByID[id].arguments.seen.String()
+				nestedSuffix = json.Valid([]byte(seen + strings.TrimSuffix(textArgs, "\u0000")))
+				if !nestedSuffix {
+					id = ""
 				}
 			}
 		}
@@ -160,13 +169,18 @@ func (q *geminiToolPartQueue) add(parts []map[string]any, frameBytes int, limit 
 			if signature, ok := part["thoughtSignature"].(string); ok && signature != "" {
 				entry.part["thoughtSignature"] = signature
 			}
-			if !entry.waiting {
-				continue
-			}
 			args := call["args"]
 			if text, ok := args.(string); ok {
-				entry.arguments.next(text)
-				args = entry.arguments.seen.String()
+				switch {
+				case nestedSuffix:
+					_, _ = entry.arguments.seen.WriteString(strings.TrimSuffix(text, "\u0000"))
+					args = entry.arguments.seen.String()
+				case entry.waiting:
+					entry.arguments.next(text)
+					args = entry.arguments.seen.String()
+				case strings.TrimSpace(strings.TrimSuffix(text, "\u0000")) == "":
+					args = nil
+				}
 			}
 			if args != nil && !geminiIncompleteArguments(args) {
 				start["args"] = args
