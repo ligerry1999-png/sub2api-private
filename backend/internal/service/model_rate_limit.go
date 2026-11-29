@@ -82,7 +82,22 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 	keys := []string{modelKey}
 	switch a.Platform {
 	case PlatformAntigravity:
-		return antigravityModelRateLimitKeys(a, modelKey)
+		keys := antigravityModelRateLimitKeys(a, modelKey)
+		if len(keys) == 2 && keys[1] == antigravityArgonModelRateLimitKey {
+			limits, _ := a.Extra[modelRateLimitsKey].(map[string]any)
+			_, hasLegacyScope := limits[antigravityGeminiModelRateLimitKey]
+			_, hasArgonScope := limits[antigravityArgonModelRateLimitKey]
+			if hasLegacyScope && !hasArgonScope {
+				// Older releases also recorded the exact exhausted model.
+				// Carry that Argon cooldown across variants until it expires.
+				for scope := range limits {
+					if scope != modelKey && isAntigravityArgonModel(scope) {
+						keys = append(keys, scope)
+					}
+				}
+			}
+		}
+		return keys
 	case PlatformOpenAI:
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
@@ -179,6 +194,12 @@ func isAntigravityGeminiModel(model string) bool {
 	return strings.HasPrefix(normalizeAntigravityModelName(model), "gemini-")
 }
 
+func isAntigravityArgonModel(model string) bool {
+	normalized := normalizeAntigravityModelName(model)
+	return (normalized == "gemini-4-argon" || strings.HasPrefix(normalized, "gemini-4-argon-")) &&
+		!strings.Contains(normalized, "-image")
+}
+
 func antigravityModelRateLimitKeys(account *Account, model string) []string {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -189,11 +210,9 @@ func antigravityModelRateLimitKeys(account *Account, model string) []string {
 		familyKey := antigravityGeminiModelRateLimitKey
 		// Pro has a separate Argon quota pool. Ultra and unknown plans retain
 		// the shared Gemini scope; Argon variants still cool down together.
-		if account != nil && strings.EqualFold(strings.TrimSpace(antigravity.TierIDToPlanType(account.GetCredential("plan_type"))), "Pro") {
-			normalized := normalizeAntigravityModelName(model)
-			if normalized == "gemini-4-argon" || strings.HasPrefix(normalized, "gemini-4-argon-") {
-				familyKey = antigravityArgonModelRateLimitKey
-			}
+		if account != nil && isAntigravityArgonModel(model) &&
+			strings.EqualFold(strings.TrimSpace(antigravity.TierIDToPlanType(account.GetCredential("plan_type"))), "Pro") {
+			familyKey = antigravityArgonModelRateLimitKey
 		}
 		keys = append(keys, familyKey)
 	}

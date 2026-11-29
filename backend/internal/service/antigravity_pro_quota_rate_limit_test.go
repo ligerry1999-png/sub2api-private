@@ -102,3 +102,32 @@ func TestAntigravityModelRateLimits_ProArgonQuotaIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityModelRateLimits_ProArgonHonorsLegacyCooldown(t *testing.T) {
+	resetAt := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	limit := map[string]any{"rate_limit_reset_at": resetAt}
+	limits := map[string]any{antigravityGeminiModelRateLimitKey: limit}
+	account := &Account{
+		Platform: PlatformAntigravity, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{
+			"plan_type": "Pro",
+			"model_mapping": map[string]any{
+				"gemini-4-argon-low":    "gemini-4-argon-low",
+				"gemini-4-argon-medium": "gemini-4-argon-medium",
+				"gemini-3.8-flash":      "gemini-3.8-flash",
+			},
+		},
+		Extra: map[string]any{modelRateLimitsKey: limits},
+	}
+
+	// A shared Gemini marker alone does not identify the exhausted Argon pool.
+	require.True(t, account.IsSchedulableForModel("gemini-4-argon-low"))
+	require.False(t, account.IsSchedulableForModel("gemini-3.8-flash"))
+
+	// The previous version wrote both the exact model and the shared Gemini marker.
+	limits["gemini-4-argon-high"] = limit
+	for _, model := range []string{"gemini-4-argon-low", "gemini-4-argon-medium"} {
+		require.False(t, account.IsSchedulableForModel(model))
+		require.Positive(t, account.GetModelRateLimitRemainingTime(model))
+	}
+}
