@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
@@ -334,8 +335,9 @@ func applyCodexOAuthTransformWithOptions(reqBody map[string]any, opts codexOAuth
 			result.Modified = true
 		}
 		input = filterCodexInputWithOptions(input, codexInputFilterOptions{
-			PreserveReferences: needsToolContinuation,
-			PreserveCallIDs:    opts.PreserveToolCallIDs,
+			PreserveReferences:  needsToolContinuation,
+			PreserveCallIDs:     opts.PreserveToolCallIDs,
+			HasPreviousResponse: strings.TrimSpace(firstNonEmptyString(reqBody["previous_response_id"])) != "",
 		})
 		reqBody["input"] = input
 		result.Modified = true
@@ -1535,8 +1537,9 @@ func isInstructionsEmpty(reqBody map[string]any) bool {
 }
 
 type codexInputFilterOptions struct {
-	PreserveReferences bool
-	PreserveCallIDs    bool
+	PreserveReferences  bool
+	PreserveCallIDs     bool
+	HasPreviousResponse bool
 }
 
 // filterCodexInput 按需过滤 item_reference 与 id。
@@ -1629,38 +1632,83 @@ func normalizeCodexAdditionalToolsID(id string) string {
 	return "at_" + compactUUID
 }
 
-func codexAdditionalToolsIDMappings(input []any) map[string]string {
-	mappings := make(map[string]string)
-	for _, rawItem := range input {
-		item, ok := rawItem.(map[string]any)
-		if !ok || item["type"] != "additional_tools" {
+type codexAdditionalToolsIDs struct {
+	toCompact []string
+	occupied  map[string]struct{}
+}
+
+func (ids *codexAdditionalToolsIDs) observe(itemType, id string, hasPreviousResponse bool) {
+	if !strings.HasPrefix(id, "at_") {
+		return
+	}
+	if ids.occupied == nil {
+		ids.occupied = make(map[string]struct{})
+	}
+	ids.occupied[id] = struct{}{}
+	if (itemType == "additional_tools" || (itemType == "item_reference" && hasPreviousResponse)) && normalizeCodexAdditionalToolsID(id) != id {
+		ids.toCompact = append(ids.toCompact, id)
+	}
+}
+
+func (ids *codexAdditionalToolsIDs) mappings() map[string]string {
+	if len(ids.toCompact) == 0 {
+		return nil
+	}
+	slices.Sort(ids.toCompact)
+	mappings := make(map[string]string, len(ids.toCompact))
+	for _, id := range ids.toCompact {
+		if _, mapped := mappings[id]; mapped {
 			continue
 		}
-		if id, ok := item["id"].(string); ok {
-			if normalizedID := normalizeCodexAdditionalToolsID(id); normalizedID != id {
-				mappings[id] = normalizedID
+		candidate := normalizeCodexAdditionalToolsID(id)
+		for attempt := 0; ; attempt++ {
+			if _, taken := ids.occupied[candidate]; !taken {
+				break
 			}
+			// Keep existing compact IDs and references. Use a deterministic
+			// compact alternate for a hyphenated declaration that conflicts.
+			digest := sha256.Sum256([]byte(fmt.Sprintf("sub2api:codex-additional-tools-id:v1:%s:%d", id, attempt)))
+			candidate = "at_" + hex.EncodeToString(digest[:16])
 		}
+		ids.occupied[candidate] = struct{}{}
+		mappings[id] = candidate
 	}
 	return mappings
+}
+
+func codexAdditionalToolsIDMappings(input []any, hasPreviousResponse bool) map[string]string {
+	var ids codexAdditionalToolsIDs
+	for _, rawItem := range input {
+		item, ok := rawItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		itemType, _ := item["type"].(string)
+		if id, ok := item["id"].(string); ok {
+			ids.observe(itemType, id, hasPreviousResponse)
+		}
+	}
+	return ids.mappings()
 }
 
 // The passthrough/WebSocket compatibility path must not decode and re-encode
 // whole requests. Patch only declaration IDs and references to those declarations.
 func normalizeCodexAdditionalToolsIDsBody(body []byte) ([]byte, bool, error) {
-	input := parseRawJSONView(body).Get("input")
+	root := parseRawJSONView(body)
+	input := root.Get("input")
 	if !input.IsArray() {
 		return body, false, nil
 	}
-	mappings := make(map[string]string)
+	previous := root.Get("previous_response_id")
+	hasPreviousResponse := previous.Type == gjson.String && strings.TrimSpace(previous.Str) != ""
+	var ids codexAdditionalToolsIDs
 	input.ForEach(func(_, item gjson.Result) bool {
-		if id := item.Get("id"); item.Get("type").String() == "additional_tools" && id.Type == gjson.String {
-			if normalizedID := normalizeCodexAdditionalToolsID(id.Str); normalizedID != id.Str {
-				mappings[id.Str] = normalizedID
-			}
+		if id := item.Get("id"); id.Type == gjson.String {
+			ids.observe(item.Get("type").String(), id.Str, hasPreviousResponse)
 		}
 		return true
 	})
+	mappings := ids.mappings()
 	if len(mappings) == 0 {
 		return body, false, nil
 	}
@@ -1690,7 +1738,7 @@ func normalizeCodexAdditionalToolsIDsBody(body []byte) ([]byte, bool, error) {
 func filterCodexInputWithOptions(input []any, opts codexInputFilterOptions) []any {
 	filtered := make([]any, 0, len(input))
 	referenceIDMappings := codexItemReferenceIDMappings(input, opts.PreserveCallIDs)
-	additionalToolsIDMappings := codexAdditionalToolsIDMappings(input)
+	additionalToolsIDMappings := codexAdditionalToolsIDMappings(input, opts.HasPreviousResponse)
 	inputItemIDs := codexInputItemIDs(input)
 	inputCallIDs := codexInputCallIDs(input)
 	for _, item := range input {

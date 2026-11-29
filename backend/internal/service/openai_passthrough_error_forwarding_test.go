@@ -159,6 +159,21 @@ func TestOpenAIGatewayService_APIKeyPassthrough_InvalidEncryptedContentRedactsUp
 	})
 }
 
+func TestOpenAIPassthroughStructuredErrorFallsBackForShortCredential(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	account := &Account{Credentials: map[string]any{"api_key": "Q4z"}}
+	const message = "Encrypted content was rejected for Q4z."
+	body := []byte(`{"error":{"type":"invalid_request_error","code":"invalid_encrypted_content","message":"` + message + `"}}`)
+	writeOpenAIPassthroughStructuredErrorEnvelope(c, http.StatusBadRequest, nil, body, account,
+		"invalid_request_error", message, "Encrypted content could not be verified")
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+	require.Equal(t, "invalid_encrypted_content", gjson.Get(rec.Body.String(), "error.code").String())
+	require.Equal(t, "Encrypted content could not be verified", gjson.Get(rec.Body.String(), "error.message").String())
+	require.NotContains(t, rec.Body.String(), "Q4z")
+}
+
 func TestOpenAIGatewayService_APIKeyPassthrough_AppliesErrorPassthroughRules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

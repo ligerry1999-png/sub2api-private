@@ -78,20 +78,47 @@ func (p *openAICompatPartText) claimCompactedFinalPart(claimed map[int64]bool, p
 // two kinds of reasoning text are kept per part, and the reasoning text also in
 // arrival order across its kinds.
 type openAICompatOutputSlot struct {
-	index                       int64
-	indexed                     bool
-	itemType                    string
-	id                          string
-	added                       *apicompat.ResponsesOutput
-	done                        *apicompat.ResponsesOutput
-	reasoning                   strings.Builder
-	reasoningStartedWithSummary bool
-	summaryText                 openAICompatPartText
-	reasoningText               openAICompatPartText
-	text                        openAICompatPartText
-	refusal                     openAICompatPartText
-	args                        strings.Builder
-	argsDone                    string
+	index            int64
+	indexed          bool
+	itemType         string
+	id               string
+	added            *apicompat.ResponsesOutput
+	done             *apicompat.ResponsesOutput
+	reasoning        strings.Builder
+	reasoningRuns    []openAICompatReasoningRun
+	summaryText      openAICompatPartText
+	reasoningText    openAICompatPartText
+	text             openAICompatPartText
+	refusal          openAICompatPartText
+	messagePartTypes map[int64]string
+	args             strings.Builder
+	argsDone         string
+}
+
+type openAICompatReasoningPart struct {
+	index   int64
+	summary bool
+}
+
+type openAICompatReasoningRun struct {
+	part       openAICompatReasoningPart
+	start, end int
+}
+
+func (s *openAICompatOutputSlot) appendReasoningDelta(index int64, summary bool, delta string) {
+	if summary {
+		s.summaryText.write(index, delta)
+	} else {
+		s.reasoningText.write(index, delta)
+	}
+	start := s.reasoning.Len()
+	_, _ = s.reasoning.WriteString(delta)
+	part := openAICompatReasoningPart{index: index, summary: summary}
+	if last := len(s.reasoningRuns) - 1; last >= 0 && s.reasoningRuns[last].part == part {
+		s.reasoningRuns[last].end = s.reasoning.Len()
+	} else {
+		s.reasoningRuns = append(s.reasoningRuns, openAICompatReasoningRun{part: part, start: start, end: s.reasoning.Len()})
+	}
 }
 
 // openAICompatOutputSlots records the output items of a buffered upstream stream
@@ -122,6 +149,16 @@ func (o *openAICompatOutputSlots) Observe(payload []byte) {
 			slot := o.slot(payload, item.Type, item.ID, item.CallID, true, true)
 			slot.done = &item
 		}
+	case "response.content_part.added", "response.content_part.done":
+		index := gjson.GetBytes(payload, "content_index")
+		kind := gjson.GetBytes(payload, "part.type").String()
+		if index.Type == gjson.Number && (kind == "output_text" || kind == "refusal") {
+			slot := o.slot(payload, "message", gjson.GetBytes(payload, "item_id").String(), "", false, true)
+			if slot.messagePartTypes == nil {
+				slot.messagePartTypes = make(map[int64]string)
+			}
+			slot.messagePartTypes[index.Int()] = kind
+		}
 	case "response.output_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			o.slot(payload, "message", gjson.GetBytes(payload, "item_id").String(), "", false, true).text.write(gjson.GetBytes(payload, "content_index").Int(), delta)
@@ -133,17 +170,12 @@ func (o *openAICompatOutputSlots) Observe(payload []byte) {
 	case "response.reasoning_summary_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			slot := o.slot(payload, "reasoning", gjson.GetBytes(payload, "item_id").String(), "", false, true)
-			if slot.reasoning.Len() == 0 {
-				slot.reasoningStartedWithSummary = true
-			}
-			_, _ = slot.reasoning.WriteString(delta)
-			slot.summaryText.write(gjson.GetBytes(payload, "summary_index").Int(), delta)
+			slot.appendReasoningDelta(gjson.GetBytes(payload, "summary_index").Int(), true, delta)
 		}
 	case "response.reasoning_text.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
 			slot := o.slot(payload, "reasoning", gjson.GetBytes(payload, "item_id").String(), "", false, true)
-			_, _ = slot.reasoning.WriteString(delta)
-			slot.reasoningText.write(gjson.GetBytes(payload, "content_index").Int(), delta)
+			slot.appendReasoningDelta(gjson.GetBytes(payload, "content_index").Int(), false, delta)
 		}
 	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
 		if delta := gjson.GetBytes(payload, "delta").String(); delta != "" {
@@ -424,7 +456,9 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 				// The final snapshots agree with the deltas. The delta
 				// sequence also tells us how the two representations interleaved.
 				item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: s.reasoning.String()}}
-			} else if s.reasoningStartedWithSummary {
+			} else if ordered, ok := s.finalizedReasoningInArrivalOrder(item); ok {
+				item.Summary = []apicompat.ResponsesSummary{{Type: "summary_text", Text: ordered}}
+			} else if s.reasoningRuns[0].part.summary {
 				item.Summary = append(summaries, contents...)
 			} else {
 				item.Summary = append(contents, summaries...)
@@ -479,6 +513,65 @@ func joinedReasoningText(parts []apicompat.ResponsesSummary) string {
 	return joined.String()
 }
 
+// A final part with a known index can replace its streamed text at the same
+// position. Completion-only and compacted parts use the ordinary fallback.
+func (s *openAICompatOutputSlot) finalizedReasoningInArrivalOrder(item apicompat.ResponsesOutput) (string, bool) {
+	type replacement struct{ text, observed string }
+	updates := make(map[openAICompatReasoningPart]replacement)
+	record := func(part openAICompatReasoningPart, text, observed string) bool {
+		if text == "" {
+			return true
+		}
+		if observed == "" {
+			return false
+		}
+		if text != observed {
+			updates[part] = replacement{text: text, observed: observed}
+		}
+		return true
+	}
+	for i, part := range item.Summary {
+		index := int64(i)
+		if part.Type == "summary_text" && !record(openAICompatReasoningPart{index: index, summary: true}, part.Text, s.summaryText.at(index)) {
+			return "", false
+		}
+	}
+	for i, part := range item.Content {
+		index := int64(i)
+		if part.Type == "reasoning_text" && !record(openAICompatReasoningPart{index: index}, part.Text, s.reasoningText.at(index)) {
+			return "", false
+		}
+	}
+	original := s.reasoning.String()
+	if len(updates) == 0 {
+		return original, true
+	}
+	lastRun := make(map[openAICompatReasoningPart]int, len(updates))
+	for i, run := range s.reasoningRuns {
+		if _, changed := updates[run.part]; changed {
+			lastRun[run.part] = i
+		}
+	}
+	emitted := make(map[openAICompatReasoningPart]bool, len(updates))
+	var result strings.Builder
+	for i, run := range s.reasoningRuns {
+		update, changed := updates[run.part]
+		switch {
+		case !changed:
+			result.WriteString(original[run.start:run.end])
+		case strings.HasPrefix(update.text, update.observed):
+			result.WriteString(original[run.start:run.end])
+			if lastRun[run.part] == i {
+				result.WriteString(update.text[len(update.observed):])
+			}
+		case !emitted[run.part]:
+			result.WriteString(update.text)
+			emitted[run.part] = true
+		}
+	}
+	return result.String(), true
+}
+
 func (s *openAICompatOutputSlot) buildMessage() (apicompat.ResponsesOutput, bool) {
 	item := apicompat.ResponsesOutput{Type: "message", Role: "assistant"}
 	if s.done != nil {
@@ -488,13 +581,13 @@ func (s *openAICompatOutputSlot) buildMessage() (apicompat.ResponsesOutput, bool
 	declared := int64(len(item.Content))
 	if s.text.any() {
 		blank := func(text string) bool { return strings.TrimSpace(text) == "" }
-		if rest := completeContentParts(item.Content, &s.text, "output_text", declared, blank); rest != "" {
+		if rest := completeContentParts(item.Content, &s.text, "output_text", s.id == "", s.messagePartTypes, declared, blank); rest != "" {
 			item.Content = append(item.Content, apicompat.ResponsesContentPart{Type: "output_text", Text: rest})
 		}
 	}
 	if s.refusal.any() {
 		blank := func(text string) bool { return text == "" }
-		if rest := completeContentParts(item.Content, &s.refusal, "refusal", declared, blank); rest != "" {
+		if rest := completeContentParts(item.Content, &s.refusal, "refusal", s.id == "", s.messagePartTypes, declared, blank); rest != "" {
 			item.Content = append(item.Content, apicompat.ResponsesContentPart{Type: "refusal", Refusal: rest})
 		}
 	}
@@ -506,7 +599,7 @@ func (s *openAICompatOutputSlot) buildMessage() (apicompat.ResponsesOutput, bool
 // that have text as they are. It returns the deltas of the indexes that have no
 // part of that type: all of them when no part has text, else those beyond the
 // last of the declared parts of the done item.
-func completeContentParts(content []apicompat.ResponsesContentPart, deltas *openAICompatPartText, partType string, declared int64, blank func(string) bool) string {
+func completeContentParts(content []apicompat.ResponsesContentPart, deltas *openAICompatPartText, partType string, allowLegacyCompaction bool, announced map[int64]string, declared int64, blank func(string) bool) string {
 	claimed := map[int64]bool{}
 	present := false
 	for i := range content {
@@ -524,7 +617,11 @@ func completeContentParts(content []apicompat.ResponsesContentPart, deltas *open
 				*field = delta
 			}
 		}
-		deltas.claimCompactedFinalPart(claimed, int64(i), declared, *field)
+		// Explicit part identity takes precedence. For an isolated unmatched
+		// delta, equal text is insufficient evidence of compaction.
+		if allowLegacyCompaction && len(deltas.parts) > 1 && announced[int64(i)] != partType {
+			deltas.claimCompactedFinalPart(claimed, int64(i), declared, *field)
+		}
 		present = present || !blank(*field)
 	}
 	from := declared

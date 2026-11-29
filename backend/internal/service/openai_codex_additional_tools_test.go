@@ -105,6 +105,62 @@ func TestFilterCodexInput_AdditionalToolsUUID(t *testing.T) {
 	})
 }
 
+func TestCodexAdditionalToolsIDsPreserveDistinctDeclarationsAndReferences(t *testing.T) {
+	const longID = "at_00112233-4455-4677-8899-aabbccddeeff"
+	const compactID = "at_00112233445546778899aabbccddeeff"
+	input := []any{
+		map[string]any{"type": "additional_tools", "id": longID, "tools": []any{}},
+		map[string]any{"type": "additional_tools", "id": compactID, "tools": []any{}},
+		map[string]any{"type": "item_reference", "id": longID},
+		map[string]any{"type": "item_reference", "id": compactID},
+	}
+	filtered := filterCodexInput(input, true)
+	itemID := func(items []any, i int) string {
+		return items[i].(map[string]any)["id"].(string)
+	}
+	renamed := itemID(filtered, 0)
+	require.Regexp(t, "^at_[0-9a-f]{32}$", renamed)
+	require.NotEqual(t, compactID, renamed)
+	require.Equal(t, compactID, itemID(filtered, 1))
+	require.Equal(t, renamed, itemID(filtered, 2))
+	require.Equal(t, compactID, itemID(filtered, 3))
+	require.Equal(t, renamed, itemID(filterCodexInput([]any{input[1], input[0], input[2], input[3]}, true), 1))
+	require.Equal(t, filtered, filterCodexInput(filtered, true))
+
+	body, err := json.Marshal(map[string]any{"input": input})
+	require.NoError(t, err)
+	normalized, changed, err := normalizeCodexAdditionalToolsIDsBody(body)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, renamed, gjson.GetBytes(normalized, "input.0.id").String())
+	require.Equal(t, compactID, gjson.GetBytes(normalized, "input.1.id").String())
+	require.Equal(t, renamed, gjson.GetBytes(normalized, "input.2.id").String())
+	require.Equal(t, compactID, gjson.GetBytes(normalized, "input.3.id").String())
+}
+
+func TestCodexAdditionalToolsReferenceKeepsIDAcrossExplicitContinuation(t *testing.T) {
+	const longID = "at_00112233-4455-4677-8899-aabbccddeeff"
+	account := &Account{Platform: PlatformOpenAI, Type: AccountTypeOAuth}
+	first := []byte(`{"model":"gpt-6.1-sol","input":[{"type":"additional_tools","id":"` + longID + `","tools":[]}]}`)
+	firstBody, changed, err := normalizeOpenAIResponsesCompatibilityBodyWithOptions(first, account, openAIResponsesCompatibilityOptions{})
+	require.NoError(t, err)
+	require.True(t, changed)
+	sentID := gjson.GetBytes(firstBody, "input.0.id").String()
+	require.NotEqual(t, longID, sentID)
+
+	next := []byte(`{"model":"gpt-6.1-sol","previous_response_id":"resp_1","input":[{"type":"item_reference","id":"` + longID + `"}]}`)
+	nextBody, changed, err := normalizeOpenAIResponsesCompatibilityBodyWithOptions(next, account, openAIResponsesCompatibilityOptions{})
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.Equal(t, sentID, gjson.GetBytes(nextBody, "input.0.id").String())
+	require.Equal(t, "resp_1", gjson.GetBytes(nextBody, "previous_response_id").String())
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(next, &decoded))
+	applyCodexOAuthTransform(decoded, true, false)
+	item := decoded["input"].([]any)[0].(map[string]any)
+	require.Equal(t, sentID, item["id"])
+}
+
 func TestOpenAIResponsesCompatibility_AdditionalToolsUUID(t *testing.T) {
 	const uuidID = "at_00112233-4455-4677-8899-aabbccddeeff"
 	const compactID = "at_00112233445546778899aabbccddeeff"

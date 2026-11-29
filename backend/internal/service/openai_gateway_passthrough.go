@@ -881,9 +881,16 @@ func sanitizeOpenAIPassthroughClientErrorText(account *Account, text string) str
 		return sanitized
 	}
 	for _, credKey := range []string{"api_key", "access_token", "refresh_token"} {
-		if secret := strings.TrimSpace(account.GetCredential(credKey)); len(secret) >= 6 {
-			sanitized = strings.ReplaceAll(sanitized, secret, "[redacted]")
+		secret := strings.TrimSpace(account.GetCredential(credKey))
+		if secret == "" || !strings.Contains(sanitized, secret) {
+			continue
 		}
+		if len(secret) < 6 {
+			// A short credential can also occur in the redaction marker or
+			// ordinary prose. Let the caller use its local fallback field.
+			return ""
+		}
+		sanitized = strings.ReplaceAll(sanitized, secret, "[redacted]")
 	}
 	rawBaseURL := strings.TrimSpace(account.GetCredential("base_url"))
 	if rawBaseURL == "" {

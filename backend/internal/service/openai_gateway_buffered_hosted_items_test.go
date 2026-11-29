@@ -638,6 +638,31 @@ func TestBufferedCompat_CompactedMessagePartIsNotEmittedTwice(t *testing.T) {
 	}
 }
 
+func TestBufferedCompat_IdenticalTextAtDistinctIndexesIsRetained(t *testing.T) {
+	for _, entry := range bufferedPartsEntries {
+		for _, identity := range []string{"item ID", "part announcement", "single unmatched index"} {
+			t.Run(entry.name+"/"+identity, func(t *testing.T) {
+				events := []string{bufferedHostedItemsCreated}
+				if identity == "item ID" {
+					events = append(events,
+						`{"type":"response.output_text.delta","output_index":0,"item_id":"msg_1","content_index":1,"delta":"ha"}`,
+						`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"ha"}]}}`)
+				} else {
+					if identity == "part announcement" {
+						events = append(events, `{"type":"response.content_part.added","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}}`)
+					}
+					events = append(events,
+						`{"type":"response.output_text.delta","output_index":0,"content_index":1,"delta":"ha"}`,
+						`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ha"}]}}`)
+				}
+				events = append(events, bufferedHostedItemsCompleted)
+				out := forwardBufferedHostedItems(t, entry.path, entry.body, bufferedItemsSSE(events...))
+				require.Equal(t, "haha", bufferedPartsVisible(out, entry.path, "text"), out)
+			})
+		}
+	}
+}
+
 func TestBufferedCompat_UnindexedCompletionBindsTheSoleOpenMessage(t *testing.T) {
 	sse := bufferedItemsSSE(
 		bufferedHostedItemsCreated,
@@ -664,6 +689,23 @@ func TestBufferedCompat_MatchingReasoningSnapshotsKeepTheInterleavedDeltaOrder(t
 	for _, entry := range bufferedPartsEntries {
 		out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
 		require.Equal(t, "first middle last", bufferedPartsVisible(out, entry.path, "thinking"), out)
+	}
+}
+
+func TestBufferedCompat_FinalizedReasoningPreservesInterleavedDeltaOrder(t *testing.T) {
+	for _, entry := range bufferedPartsEntries {
+		t.Run(entry.name, func(t *testing.T) {
+			sse := bufferedItemsSSE(
+				bufferedHostedItemsCreated,
+				`{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"first "}`,
+				`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":"middle "}`,
+				`{"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"last"}`,
+				`{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","summary":[{"type":"summary_text","text":"first updated "},{"type":"summary_text","text":"last"}],"content":[{"type":"reasoning_text","text":"middle "}]}}`,
+				bufferedHostedItemsCompleted,
+			)
+			out := forwardBufferedHostedItems(t, entry.path, entry.body, sse)
+			require.Equal(t, "first updated middle last", bufferedPartsVisible(out, entry.path, "thinking"), out)
+		})
 	}
 }
 

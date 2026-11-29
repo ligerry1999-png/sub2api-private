@@ -136,6 +136,20 @@ func TestForwardAsAnthropic_CompletedEmptyToolCommitsBeforeEOF(t *testing.T) {
 	}
 }
 
+func TestForwardAsAnthropic_CompletedToolSnapshotCommitsBeforeEOF(t *testing.T) {
+	stream := preContentCreatedFrame +
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup"}}` + "\n\n" +
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"a\"}","status":"completed"}}` + "\n\n"
+	rec, c, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(strings.NewReader(stream)))
+	require.ErrorContains(t, err, "missing terminal event")
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr))
+	require.True(t, c.Writer.Written())
+	require.Contains(t, rec.Body.String(), `"name":"lookup"`)
+	require.JSONEq(t, `{"q":"a"}`, tnClientJoined(rec.Body.String(), "delta.partial_json"))
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "event: content_block_stop"))
+}
+
 func TestForwardAsAnthropic_PreContentReadErrorDoesNotFailOver(t *testing.T) {
 	reader := &errAfterReader{data: strings.NewReader(preContentCreatedFrame), err: io.ErrUnexpectedEOF}
 	rec, _, err := forwardPreContent(t, rawChatCompletionsTestConfig(), nil, io.NopCloser(reader))

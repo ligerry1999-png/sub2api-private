@@ -720,6 +720,22 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 		resToAnthMergePendingToolSearch(&item, evt.OutputIndex, false, state)
 		return resToAnthHandleToolSearchDone(item, evt.OutputIndex, false, state)
 	}
+	if evt.Item.Type == "function_call" && state.ContentBlockOpen && state.CurrentBlockType == "tool_use" && !state.CurrentToolHadDelta &&
+		(evt.Item.Status == "completed" || evt.Item.Status == "") {
+		block, found := state.OutputIndexToBlockIdx[evt.OutputIndex]
+		matchesCall := evt.Item.CallID == "" || state.currentToolCallID == "" || evt.Item.CallID == state.currentToolCallID
+		matchesItem := evt.Item.ID == "" || state.currentToolItemID == "" || evt.Item.ID == state.currentToolItemID ||
+			(evt.Item.CallID != "" && evt.Item.CallID == state.currentToolCallID)
+		args := strings.TrimSpace(evt.Item.Arguments)
+		if found && block == state.ContentBlockIndex && matchesCall && matchesItem && len(args) > 2 && args[0] == '{' &&
+			json.Valid([]byte(args)) && strings.TrimSpace(args[1:len(args)-1]) != "" {
+			// Some upstreams deliver all arguments only in the completed item.
+			// Finish the same block through the ordinary arguments path.
+			argsDone := *evt
+			argsDone.ItemID, argsDone.CallID, argsDone.Arguments = evt.Item.ID, evt.Item.CallID, evt.Item.Arguments
+			return resToAnthHandleFuncArgsDone(&argsDone, state)
+		}
+	}
 
 	// Capture encrypted_content on reasoning item done (often only present here).
 	if evt.Item.Type == "reasoning" {
