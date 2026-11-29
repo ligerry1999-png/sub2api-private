@@ -562,7 +562,7 @@ func expireGroupUsageRollupsBefore(ctx context.Context, q sqlExecutor, cutoff ti
 	return nil
 }
 
-// invalidateGroupUsageRollupsAt 使 affectedAt 所在自然日及之后的日桶失效；早于保留下界的时刻不生效。
+// invalidateGroupUsageRollupsAt 从 affectedAt 与保留下界中较晚时刻所在的自然日开始使日桶失效。
 func invalidateGroupUsageRollupsAt(ctx context.Context, q sqlExecutor, affectedAt time.Time) error {
 	_, err := q.ExecContext(ctx,
 		"SELECT invalidate_group_usage_rollups_at($1, $2)",
