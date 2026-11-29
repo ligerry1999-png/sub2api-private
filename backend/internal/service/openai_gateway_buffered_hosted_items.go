@@ -558,14 +558,14 @@ func (s *openAICompatOutputSlot) finalizedReasoningInArrivalOrder(item apicompat
 		update, changed := updates[run.part]
 		switch {
 		case !changed:
-			result.WriteString(original[run.start:run.end])
+			_, _ = result.WriteString(original[run.start:run.end])
 		case strings.HasPrefix(update.text, update.observed):
-			result.WriteString(original[run.start:run.end])
+			_, _ = result.WriteString(original[run.start:run.end])
 			if lastRun[run.part] == i {
-				result.WriteString(update.text[len(update.observed):])
+				_, _ = result.WriteString(update.text[len(update.observed):])
 			}
 		case !emitted[run.part]:
-			result.WriteString(update.text)
+			_, _ = result.WriteString(update.text)
 			emitted[run.part] = true
 		}
 	}

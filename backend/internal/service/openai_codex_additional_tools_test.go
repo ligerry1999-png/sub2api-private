@@ -116,7 +116,12 @@ func TestCodexAdditionalToolsIDsPreserveDistinctDeclarationsAndReferences(t *tes
 	}
 	filtered := filterCodexInput(input, true)
 	itemID := func(items []any, i int) string {
-		return items[i].(map[string]any)["id"].(string)
+		t.Helper()
+		item, ok := items[i].(map[string]any)
+		require.True(t, ok)
+		id, ok := item["id"].(string)
+		require.True(t, ok)
+		return id
 	}
 	renamed := itemID(filtered, 0)
 	require.Regexp(t, "^at_[0-9a-f]{32}$", renamed)
@@ -157,8 +162,9 @@ func TestCodexAdditionalToolsReferenceKeepsIDAcrossExplicitContinuation(t *testi
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(next, &decoded))
 	applyCodexOAuthTransform(decoded, true, false)
-	item := decoded["input"].([]any)[0].(map[string]any)
-	require.Equal(t, sentID, item["id"])
+	cooked, err := json.Marshal(decoded)
+	require.NoError(t, err)
+	require.Equal(t, sentID, gjson.GetBytes(cooked, "input.0.id").String())
 }
 
 func TestOpenAIResponsesCompatibility_AdditionalToolsUUID(t *testing.T) {
