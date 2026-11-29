@@ -2596,6 +2596,8 @@ func geminiBufferedToolContinues(prior, call map[string]any) bool {
 	}
 	incoming := call["args"]
 	switch previous := prior["args"].(type) {
+	case nil:
+		return incoming != nil
 	case map[string]any:
 		next, ok := incoming.(map[string]any)
 		return len(previous) == 0 && ok && len(next) > 0

@@ -1,4 +1,9 @@
-import type { Account } from '@/types'
+import type { Account, AccountUsageInfo } from '@/types'
+
+export const isAntigravityUsageAuthResult = (
+  platform: Account['platform'] | undefined,
+  usage: AccountUsageInfo
+): boolean => platform === 'antigravity' && Boolean(usage.is_forbidden || usage.needs_reauth)
 
 const normalizeUsageRefreshValue = (value: unknown): string => {
   if (value == null) return ''

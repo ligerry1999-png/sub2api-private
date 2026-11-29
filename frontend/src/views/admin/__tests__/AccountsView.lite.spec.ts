@@ -425,7 +425,7 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('keeps the confirmed Antigravity quota visible through a pending and failed list refresh', async () => {
+  it.each(['request', 'account'])('keeps the confirmed Antigravity quota visible on a failed %s refresh', async (failure) => {
     vi.useFakeTimers()
     vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
       matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
@@ -435,9 +435,14 @@ describe('admin AccountsView lite account list', () => {
       antigravity_quota_groups: [{ key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization }] }]
     })
     const freshQuota = quota(72)
-    let failBatch!: (error: Error) => void
+    let failBatch!: () => void
     getBatchUsage.mockResolvedValueOnce({ usage: { '42': quota(51) }, errors: {} })
-    getBatchUsage.mockReturnValueOnce(new Promise((_, reject) => { failBatch = reject }))
+    getBatchUsage.mockReturnValueOnce(new Promise((resolve, reject) => {
+      failBatch = () => {
+        if (failure === 'request') reject(new Error('simulated test failure'))
+        else resolve({ usage: {}, errors: { '42': 'Account lookup failed' } })
+      }
+    }))
     getUsage.mockResolvedValueOnce(freshQuota)
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -458,11 +463,11 @@ describe('admin AccountsView lite account list', () => {
     expect(getBatchUsage).toHaveBeenLastCalledWith([42], true)
     expect(wrapper.getComponent({ name: 'AccountUsageCell' }).props('batchedUsageLoading')).toBe(true)
     expect(wrapper.text()).toContain('72%')
-    failBatch(new Error('simulated test failure'))
+    failBatch()
     await flushPromises()
     expect(wrapper.getComponent({ name: 'AccountUsageCell' }).props('batchedUsageLoading')).toBe(false)
     expect(wrapper.text()).toContain('72%')
-    expect(wrapper.get('[role="alert"]').text()).toBe('Failed')
+    expect(wrapper.get('[role="alert"]').text()).toBe(failure === 'request' ? 'Failed' : 'Account lookup failed')
     wrapper.unmount()
   })
 
@@ -479,7 +484,7 @@ describe('admin AccountsView lite account list', () => {
     wrapper.unmount()
   })
 
-  it('uses an active Antigravity reauthorization result for the next desktop quota lookup', async () => {
+  it('reloads desktop Antigravity quota after receiving an authorization result', async () => {
     vi.useFakeTimers()
     vi.spyOn(window, 'matchMedia').mockImplementation(() => ({
       matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()
@@ -488,9 +493,13 @@ describe('admin AccountsView lite account list', () => {
     const quota = {
       antigravity_quota_groups: [{ key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization: 51 }] }]
     }
-    const needsAuth = { error_code: 'unauthenticated', needs_reauth: true }
+    const needsAuth = { needs_reauth: true }
+    const restored = {
+      antigravity_quota_groups: [{ key: '3p', name: 'Claude and GPT models', windows: [{ window: 'weekly', utilization: 72 }] }]
+    }
     listAccounts.mockResolvedValue({ items: [account], total: 1, page: 1, page_size: 20, pages: 1 })
-    getBatchUsage.mockResolvedValue({ usage: { '42': quota }, errors: {} })
+    getBatchUsage.mockResolvedValueOnce({ usage: { '42': quota }, errors: {} })
+    getBatchUsage.mockResolvedValueOnce({ usage: { '42': restored }, errors: {} })
     getUsage.mockResolvedValueOnce(needsAuth)
     const wrapper = mountView(true, true)
     await flushPromises()
@@ -503,8 +512,10 @@ describe('admin AccountsView lite account list', () => {
     const cell = wrapper.getComponent({ name: 'AccountUsageCell' })
     cell.props('requestBatchedUsage')(cell.props('account'))
     await vi.advanceTimersByTimeAsync(1)
-    expect(cell.props('batchedUsage')).toMatchObject(needsAuth)
-    expect(getBatchUsage).toHaveBeenCalledTimes(1)
+    await flushPromises()
+    expect(getBatchUsage).toHaveBeenCalledTimes(2)
+    expect(cell.props('batchedUsage')).toMatchObject(restored)
+    expect(wrapper.text()).toContain('72%')
     wrapper.unmount()
   })
 

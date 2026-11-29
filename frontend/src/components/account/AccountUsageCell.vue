@@ -786,7 +786,7 @@ import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'v
 import { useI18n } from 'vue-i18n'
 import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageInfo, GeminiCredentials, WindowStats } from '@/types'
-import { buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
+import { buildAccountUsageRefreshKey, isAntigravityUsageAuthResult } from '@/utils/accountUsageRefresh'
 import { enqueueUsageRequest } from '@/utils/usageLoadQueue'
 import { formatCompactNumber, formatDateTime } from '@/utils/format'
 import { isOfficialGeminiBaseUrl } from '@/utils/geminiExplicitCache'
@@ -1626,7 +1626,11 @@ const loadUsage = async (options?: { source?: 'passive' | 'active'; bypassCache?
     const result = await enqueueUsageRequest(account, fetchFn)
     if (isCurrentUsageRequest(accountID, generation)) {
       applyPassiveUsageSnapshot(result)
-      _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
+      if (isAntigravityUsageAuthResult(account.platform, result)) {
+        _usageCache.delete(accountID)
+      } else {
+        _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey })
+      }
     }
   } catch (e: any) {
     if (isCurrentUsageRequest(accountID, generation)) {
@@ -1723,11 +1727,11 @@ const loadActiveUsage = async (afterRedemption = false) => {
   try {
     const result = await adminAPI.accounts.getUsage(accountID, 'active', true)
     if (isCurrentActiveQuery()) {
-      if (props.account.platform === 'antigravity' && (result.is_forbidden || result.needs_reauth)) {
+      if (isAntigravityUsageAuthResult(platform, result)) {
         activeQueryError.value = null
         error.value = null
         usageInfo.value = result
-        _usageCache.set(accountID, { data: result, ts: Date.now(), refreshKey: usageRefreshKey.value })
+        _usageCache.delete(accountID)
         return
       }
       if (result.error || result.error_code) {

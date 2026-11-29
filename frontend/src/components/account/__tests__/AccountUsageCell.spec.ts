@@ -835,11 +835,8 @@ describe('AccountUsageCell', () => {
     expect(getUsage).toHaveBeenLastCalledWith(1638)
     await wrapper.setProps({ account: makeAccount({ id: 1007 }) })
     await flushPromises()
-    expect(wrapper.text()).toContain('admin.accounts.needsReauth')
-    expect(getUsage).toHaveBeenCalledTimes(4)
-
-    await wrapper.get('[data-testid="antigravity-active-query"]').trigger('click')
-    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(5)
+    expect(getUsage).toHaveBeenLastCalledWith(1007)
     expect(wrapper.text()).toContain('32%')
     expect(wrapper.text()).not.toContain('admin.accounts.needsReauth')
     wrapper.unmount()

@@ -164,4 +164,38 @@ describe('proxy list filter pagination', () => {
     expect(row).toMatchObject({ latency_ms: 26, ip_address: '192.0.2.1' })
     expect(row.latency_checked_at).toBeUndefined()
   })
+
+  it.each([true, false])('applies a delayed proxy check only to the same connection revision, changed %s', async (changed) => {
+    const revision = '2026-11-28T11:00:00.000001Z'
+    const updated = '2026-11-28T11:00:00.000002Z'
+    const row = { id: 1, name: 'proxy', host: 'old.example', status: 'active', updated_at: revision, connection_changed_at: revision }
+    const updatedRow = {
+      ...row, name: 'renamed proxy', updated_at: updated, connection_changed_at: changed ? updated : revision,
+      host: changed ? 'new.example' : row.host
+    }
+    const failure = {
+      proxy_id: row.id, grade: 'F', score: 0, summary: 'cannot connect', passed_count: 0, warn_count: 0, failed_count: 1,
+      challenge_count: 0, checked_at: Date.parse('2026-11-28T12:00:00Z') / 1000,
+      latency_checked_at: '2026-11-28T12:00:00.123456Z', items: [{ target: 'base_connectivity', status: 'failed' }]
+    }
+    let finish!: (result: typeof failure) => void
+    checkProxyQuality.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    listProxies
+      .mockResolvedValueOnce({ items: [row], total: 1, pages: 1 })
+      .mockResolvedValueOnce({ items: [updatedRow], total: 1, pages: 1 })
+    wrapper = mountView()
+    await flushPromises()
+    const table = wrapper.getComponent({ name: 'DataTable' })
+    const quality = table.findAll('button').find(button => button.text() === 'admin.proxies.qualityCheck')
+    expect(quality).toBeDefined()
+    await quality?.trigger('click')
+    await wrapper.get('button[title="common.refresh"]').trigger('click')
+    await flushPromises()
+    expect(table.props('data')[0]?.updated_at).toBe(updated)
+    finish(failure)
+    await flushPromises()
+
+    expect(table.props('data')[0]?.latency_status).toBe(changed ? undefined : 'failed')
+    expect(table.props('data')[0]?.quality_status).toBe(changed ? undefined : 'failed')
+  })
 })

@@ -113,9 +113,14 @@ func TestCollectedGeminiAnswerCompletesLoneProvisionalCallWithoutID(t *testing.T
 }
 
 func TestCollectedGeminiOAuthAnswerBindsAnIDToTheExistingProvisionalCall(t *testing.T) {
-	for name, provisional := range map[string]string{"partial string": `"{\"q\":"`, "empty object": `{}`} {
+	for name, provisional := range map[string]string{
+		"partial string": `,"args":"{\"q\":"`,
+		"empty object":   `,"args":{}`,
+		"missing args":   "",
+		"null args":      `,"args":null`,
+	} {
 		t.Run(name, func(t *testing.T) {
-			reply := `data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":` + provisional + `},"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
+			reply := `data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup"` + provisional + `},"thoughtSignature":"sig"}]}}]}}` + "\n\n" +
 				`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"one","args":{"q":"a"}}}]}}]}}` + "\n\n" +
 				`data: {"response":{"candidates":[{"content":{"parts":[{"functionCall":{"id":"one"}},{"functionCall":{"id":"two","name":"lookup","args":{"q":"a"}}}]},"finishReason":"STOP"}]}}` + "\n\n"
 			response, _, err := collectGeminiSSE(nil, strings.NewReader(reply), true)
@@ -137,6 +142,14 @@ func TestCollectedGeminiOAuthAnswerBindsAnIDToTheExistingProvisionalCall(t *test
 			require.NotEqual(t, calls[0].ID, calls[1].ID)
 			require.Equal(t, "lookup", calls[0].Function.Name)
 			require.JSONEq(t, `{"q":"a"}`, calls[0].Function.Arguments)
+			claude, _ := convertGeminiToClaudeMessage(response, "gemini-test", nil, false)
+			blocks, ok := claude["content"].([]any)
+			require.True(t, ok)
+			require.Len(t, blocks, 2)
+			block, ok := blocks[0].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, "tool_use", block["type"])
+			require.Equal(t, map[string]any{"q": "a"}, block["input"])
 		})
 	}
 }

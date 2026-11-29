@@ -990,6 +990,7 @@ export interface Proxy {
   quality_checked?: number
   quality_observed_at?: string
   latency_checked_at?: string
+  connection_changed_at?: string
   expires_at: string | null
   fallback_mode: 'none' | 'proxy' | 'direct'
   backup_proxy_id?: number | null

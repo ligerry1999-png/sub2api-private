@@ -548,7 +548,7 @@ import Icon from '@/components/icons/Icon.vue'
 import ErrorPassthroughRulesModal from '@/components/admin/ErrorPassthroughRulesModal.vue'
 import TLSFingerprintProfilesModal from '@/components/admin/TLSFingerprintProfilesModal.vue'
 import { fetchAllAccountIds } from '@/utils/accountSelection'
-import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey } from '@/utils/accountUsageRefresh'
+import { buildGrokUsageRefreshKey, buildAccountUsageRefreshKey, isAntigravityUsageAuthResult } from '@/utils/accountUsageRefresh'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { proxyExpiryBadgeClass, proxyExpiryLabelKey } from '@/utils/proxyExpiry'
 import { extractApiErrorCode, extractApiErrorMessage } from '@/utils/apiError'
@@ -855,11 +855,15 @@ const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => 
   const accountID = account.id
   if (usageBatchByAccountId.value[String(accountID)] === usage) return
   setUsageBatchState(accountID, usage, null)
-  const antigravityAuthResult = account.platform === 'antigravity' && (usage.is_forbidden || usage.needs_reauth)
+  const antigravityAuthResult = isAntigravityUsageAuthResult(account.platform, usage)
   if (!isDesktopViewport.value || ((usage.error || usage.error_code) && !antigravityAuthResult)) return
   // A fresh result emitted by the cell supersedes an older in-flight list query.
   supersedeUsageBatch(accountID)
-  usageBatchCache.set(accountID, { data: usage, ts: Date.now(), refreshKey: buildAccountUsageRefreshKey(account) })
+  if (antigravityAuthResult) {
+    usageBatchCache.delete(accountID)
+  } else {
+    usageBatchCache.set(accountID, { data: usage, ts: Date.now(), refreshKey: buildAccountUsageRefreshKey(account) })
+  }
   setUsageBatchLoading(accountID, false)
 }
 
@@ -867,7 +871,9 @@ const flushQueuedUsageBatch = async () => {
   usageBatchFlushTimer = null
   const accountIDs = Array.from(pendingUsageBatch.keys())
   const force = accountIDs.some(accountID => pendingUsageBatch.get(accountID))
-  const refreshKeys = new Map(accounts.value.map(account => [account.id, buildAccountUsageRefreshKey(account)]))
+  const snapshots = new Map(accounts.value.map(account => [
+    account.id, { platform: account.platform, refreshKey: buildAccountUsageRefreshKey(account) }
+  ]))
   pendingUsageBatch.clear()
 
   if (accountIDs.length === 0) return
@@ -893,11 +899,15 @@ const flushQueuedUsageBatch = async () => {
         continue
       }
       const usage = usageMap[key] ?? null
-      nextUsage[key] = usage
       nextErrors[key] = errorMap[key] ?? null
       nextLoading[key] = false
-      if (usage) {
-        usageBatchCache.set(accountID, { data: usage, ts: now, refreshKey: refreshKeys.get(accountID) ?? '' })
+      // A per-account lookup failure can accompany successful snapshots for
+      // other rows. Keep this row's previously confirmed snapshot visible.
+      if (!usage && nextErrors[key]) continue
+      nextUsage[key] = usage
+      const requestAccount = snapshots.get(accountID)
+      if (usage && !isAntigravityUsageAuthResult(requestAccount?.platform, usage)) {
+        usageBatchCache.set(accountID, { data: usage, ts: now, refreshKey: requestAccount?.refreshKey ?? '' })
       } else {
         usageBatchCache.delete(accountID)
       }
