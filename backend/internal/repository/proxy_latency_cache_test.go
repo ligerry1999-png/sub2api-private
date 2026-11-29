@@ -136,7 +136,8 @@ func TestProxyLatencyCacheKeepsQualityForUnchangedConnectionRevision(t *testing.
 	snapshots, err := cache.GetProxyLatencies(ctx, []int64{8})
 	require.NoError(t, err)
 	require.Equal(t, fresh.IPAddress, snapshots[8].IPAddress)
-	require.Equal(t, fresh.UpdatedAt, snapshots[8].UpdatedAt)
+	require.True(t, fresh.UpdatedAt.Equal(snapshots[8].UpdatedAt),
+		"expected the latest latency timestamp %s, got %s", fresh.UpdatedAt, snapshots[8].UpdatedAt)
 	require.Equal(t, "healthy", snapshots[8].QualityStatus)
 	require.Equal(t, &checked, snapshots[8].QualityCheckedAt)
 }
