@@ -108,6 +108,7 @@ type openAIImageJobResult struct {
 	contentType    string
 	body           []byte
 	deliveryFailed bool
+	outcomeUnknown bool
 	resultStored   bool
 	resultBytes    int64
 	err            error
@@ -449,7 +450,7 @@ func (h *OpenAIGatewayHandler) runImageJob(jobID string, endpoint string, body [
 	}
 	if result.err != nil {
 		errorType, retryable := classifyOpenAIImageJobFailure(result.statusCode, "", result.err)
-		if result.deliveryFailed {
+		if result.deliveryFailed || result.outcomeUnknown {
 			errorType, retryable = openAIImageJobErrorDelivery, false
 		}
 		h.imageJobStore.markFailed(jobID, finished, result.statusCode, result.err.Error(), errorType, retryable)
@@ -469,7 +470,7 @@ func (h *OpenAIGatewayHandler) runImageJob(jobID string, endpoint string, body [
 			msg = http.StatusText(result.statusCode)
 		}
 		errorType, retryable := classifyOpenAIImageJobFailure(result.statusCode, msg, nil)
-		if result.deliveryFailed {
+		if result.deliveryFailed || result.outcomeUnknown {
 			errorType, retryable = openAIImageJobErrorDelivery, false
 		}
 		h.imageJobStore.markFailed(jobID, finished, result.statusCode, msg, errorType, retryable)
@@ -516,7 +517,7 @@ func (h *OpenAIGatewayHandler) forwardImageJob(ctx context.Context, jobID string
 	client := &http.Client{Timeout: timeout + 15*time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return openAIImageJobResult{err: err}
+		return openAIImageJobResult{err: err, outcomeUnknown: true}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -539,7 +540,7 @@ func (h *OpenAIGatewayHandler) forwardImageJob(ctx context.Context, jobID string
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, openAIImageJobErrorBodyLimit+1))
 	if readErr != nil {
-		return openAIImageJobResult{statusCode: resp.StatusCode, err: readErr}
+		return openAIImageJobResult{statusCode: resp.StatusCode, err: readErr, outcomeUnknown: true}
 	}
 	if int64(len(respBody)) > openAIImageJobErrorBodyLimit {
 		respBody = respBody[:openAIImageJobErrorBodyLimit]
@@ -548,6 +549,7 @@ func (h *OpenAIGatewayHandler) forwardImageJob(ctx context.Context, jobID string
 		statusCode:     resp.StatusCode,
 		contentType:    contentType,
 		body:           respBody,
+		outcomeUnknown: strings.EqualFold(resp.Header.Get(service.OpenAIImagesOutcomeUnknownHeader), "true"),
 		deliveryFailed: strings.EqualFold(resp.Header.Get(service.OpenAIImagesDeliveryFailureHeader), "true"),
 	}
 }

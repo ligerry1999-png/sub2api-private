@@ -28,6 +28,7 @@ const (
 	openAIImagesResultDeliveryFileURL = "file_url"
 	// OpenAIImagesDeliveryFailureHeader lets the internal async worker distinguish
 	// a failed local delivery after upstream success from a retryable generation error.
+	OpenAIImagesOutcomeUnknownHeader  = "X-Sub2API-Image-Outcome-Unknown"
 	OpenAIImagesDeliveryFailureHeader = "X-Sub2API-Image-Delivery-Failed"
 	openAIImagesPublicFilesPrefix     = "/image-files"
 )
@@ -429,7 +430,7 @@ func buildOpenAIImagesResponsesRequest(parsed *OpenAIImagesRequest, toolModel st
 	req, _ = sjson.SetRawBytes(req, "input", input)
 
 	action := "generate"
-	if parsed.IsEdits() {
+	if parsed.IsEdits() || len(inputImages) > 0 {
 		action = "edit"
 	}
 	tool := []byte(`{"type":"image_generation","action":"","model":""}`)
@@ -2221,7 +2222,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	if err := validateOpenAIImagesModel(upstreamModel); err != nil {
 		return nil, err
 	}
-	direct := usesCodexDirectImages(upstreamModel)
+	direct := usesCodexDirectImages(upstreamModel) && !isOpenAIImagesForceResponses(ctx)
 	beginUpstreamResponseModelObservation(c)
 	SetOpsUpstreamModel(c, upstreamModel)
 	uploadParts := make([]string, 0, len(parsed.Uploads))
@@ -2247,7 +2248,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 
 	// 私有 ChatGPT2API worker 继续服务非原生直通模型；已支持原生
 	// Codex Images 的模型直接走官方图片端点，避免被 Responses 路径改写。
-	if !direct && s.shouldTryOpenAIImagesWorker(ctx, parsed) {
+	if !direct && !isOpenAIImagesForceResponses(ctx) && s.shouldTryOpenAIImagesWorker(ctx, parsed) {
 		result, bridgeErr := s.forwardOpenAIImagesViaWorker(upstreamCtx, c, account, parsed, requestModel, token, startTime)
 		if bridgeErr == nil {
 			return result, nil
@@ -2270,7 +2271,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	var responsesBody []byte
 	var targetURL string
 	if direct {
-		responsesBody, targetURL, err = buildOpenAIImagesOAuthPayload(parsed, upstreamModel)
+		responsesBody, targetURL, err = buildOpenAIImagesOAuthPayloadForContext(ctx, parsed, upstreamModel)
 	} else {
 		responsesBody, err = buildOpenAIImagesResponsesRequest(parsed, upstreamModel)
 		targetURL = chatgptCodexURL
@@ -2343,28 +2344,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
+		markImageOutcomeUnknown(c, err)
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}
-	if direct && !requiresCodexDirectImages(upstreamModel) &&
-		(resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || isOpenAIImagesToolChoiceCompatibilityError(resp)) {
-		// 某些上游账号尚未开放原生 Images 端点，或仍返回旧的 tool_choice
-		// 兼容错误。此时只回退到 Responses，不把普通 4xx/5xx 静默改路由。
-		responsesBody, buildErr := buildOpenAIImagesResponsesRequest(parsed, upstreamModel)
-		if buildErr == nil {
-			compatReq, requestErr := s.buildUpstreamRequest(upstreamCtx, c, account, responsesBody, token, true, parsed.StickySessionSeed(), false)
-			if requestErr == nil {
-				compatReq.Header.Set("Content-Type", "application/json")
-				compatReq.Header.Set("Accept", "text/event-stream")
-				compatReq.Header.Set("OpenAI-Beta", "responses=experimental")
-				recordForwardedAttempt(compatReq)
-				if compatResp, compatRequestErr := s.doOpenAIUpstream(compatReq, proxyURL, account); compatRequestErr == nil && compatResp != nil {
-					_ = resp.Body.Close()
-					resp = compatResp
-					direct = false
-					upstreamReq = compatReq
-				}
-			}
-		}
+	if direct && !requiresCodexDirectImages(upstreamModel) && isOpenAIImagesToolChoiceCompatibilityError(resp) {
+		_ = resp.Body.Close()
+		return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceResponses(ctx), c, account, parsed, channelMappedModel)
 	}
 	if !direct && isOpenAIImagesToolChoiceCompatibilityError(resp) {
 		compatBody, compatErr := buildOpenAIImagesResponsesAutoToolChoiceRequest(parsed, upstreamModel)
@@ -2375,7 +2360,12 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 				compatReq.Header.Set("Accept", "text/event-stream")
 				compatReq.Header.Set("OpenAI-Beta", "responses=experimental")
 				recordForwardedAttempt(compatReq)
-				if compatResp, compatRequestErr := s.doOpenAIUpstream(compatReq, proxyURL, account); compatRequestErr == nil && compatResp != nil {
+				compatResp, compatRequestErr := s.doOpenAIUpstream(compatReq, proxyURL, account)
+				if compatRequestErr != nil || compatResp == nil {
+					_ = resp.Body.Close()
+					markImageOutcomeUnknown(c, compatRequestErr)
+					return nil, errors.New("image compatibility attempt outcome unknown")
+				} else {
 					_ = resp.Body.Close()
 					resp = compatResp
 					upstreamReq = compatReq
@@ -2387,6 +2377,14 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
 		respBody = s.redactAgentIdentitySensitiveBody(upstreamCtx, account, respBody)
+		endpointUnavailable := resp.StatusCode == http.StatusMethodNotAllowed ||
+			(resp.StatusCode == http.StatusNotFound && !isOpenAICompatibleModelNotFoundBody(respBody))
+		if direct && parsed.IsEdits() && !isOpenAIImagesForceUnifiedGenerations(ctx) && endpointUnavailable {
+			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceUnifiedGenerations(ctx), c, account, parsed, channelMappedModel)
+		}
+		if direct && !requiresCodexDirectImages(upstreamModel) && endpointUnavailable {
+			return s.forwardOpenAIImagesOAuth(withOpenAIImagesForceResponses(ctx), c, account, parsed, channelMappedModel)
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {

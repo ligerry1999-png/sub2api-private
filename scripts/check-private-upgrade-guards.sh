@@ -137,10 +137,14 @@ for migration in 249_add_usage_logs_api_key_cost_index_notx.sql 250_openai_cache
   test -f "backend/migrations/$migration" || fail "v0.2.26 migration missing: $migration"
   assert_contains "$database_rehearsal" "$migration"
 done
+assert_contains "$database_rehearsal" "validate_v0229_migrations"
+test -f backend/migrations/243_ollama_cloud_channel_monitor_provider.sql || fail "missing provider migration"
+assert_contains "$database_rehearsal" "243_ollama_cloud_channel_monitor_provider.sql"
+assert_contains "frontend/package.json" '"dompurify": "^3.5.0"'
 # Keep paid-generation recovery and shared finalization from private releases #16/#17.
 assert_contains "backend/internal/service/openai_images_delivery_recovery.go" "finalization"
 test -f backend/internal/service/openai_images_delivery_recovery_test.go || fail "image delivery recovery tests missing"
-assert_contains "frontend/package.json" '"vue-i18n": "^11.4.16"'
+assert_contains "frontend/package.json" '"vue-i18n": "^11.4.25"'
 assert_contains "frontend/package.json" '"follow-redirects@<1.16.2": ">=1.16.2"'
 
 assert_contains "$database_rehearsal" "ImageLogService is a required Wire dependency"
@@ -159,7 +163,7 @@ assert_contains "$grok_oauth" "func (s *GrokOAuthService) passwordAuthEnabled() 
 assert_contains "$grok_oauth" "return false"
 
 assert_contains "backend/go.mod" "golang.org/x/image v0.45.0"
-assert_contains "backend/go.mod" "golang.org/x/text v0.43.0"
+assert_contains "backend/go.mod" "golang.org/x/text v0.44.0"
 
 # 私有化全渠道图片日志：官方版本升级时这些符号和入口必须继续存在。
 # 这些检查不是文档约定，而是升级后会直接失败的门禁，避免新增渠道再次
@@ -196,7 +200,7 @@ fi
 test "$actual_migration_sha" = "$expected_migration_sha" || \
   fail "backend/migrations/136_image_logs.sql checksum changed"
 
-test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.26-private.1" || \
+test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.29-private.1" || \
   fail "private version marker changed unexpectedly"
 
 printf 'private upgrade guards passed\n'

@@ -299,3 +299,20 @@ func TestOpenAIImageJobStoreCancelCompletedJobDoesNotChangeStatus(t *testing.T) 
 	require.False(t, changed)
 	require.Equal(t, openAIImageJobStatusSuccess, updated.Status)
 }
+
+func TestPrivateImageJobHonorsUnknownOutcome(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Sub2API-Image-Outcome-Unknown", "true")
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"image delivery failed"}`))
+	}))
+	defer server.Close()
+	cfg := durableImageJobTestConfig(t.TempDir(), 10, 1<<20)
+	addr, ok := server.Listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	cfg.Server.Port = addr.Port
+	h := &OpenAIGatewayHandler{cfg: cfg}
+	result := h.forwardImageJob(context.Background(), "imgjob_delivery_failed", "/v1/images/generations", []byte(`{}`), nil, 5*time.Second)
+	require.Equal(t, http.StatusBadGateway, result.statusCode)
+	require.True(t, result.outcomeUnknown)
+}

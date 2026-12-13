@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
 func TestGeminiCarbonPricingAliases(t *testing.T) {
-	base := &LiteLLMModelPricing{InputCostPerToken: 2e-6, OutputCostPerToken: 10e-6, CacheReadInputTokenCost: 0.1e-6}
+	base := &LiteLLMModelPricing{InputCostPerToken: 4e-6, OutputCostPerToken: 20e-6, CacheReadInputTokenCost: 0.2e-6}
 	svc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{"gemini-4-carbon": base}}
 	for _, model := range []string{
 		"gemini-4-carbon", "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low", "gemini-4-carbon-tiered",
@@ -218,15 +219,15 @@ func TestDefaultPricingIncludesGeminiCarbon(t *testing.T) {
 	pricing := svc.GetIdentifiedModelPricing("gemini-4-carbon")
 	require.NotNil(t, pricing)
 	require.Equal(t, "gemini", pricing.LiteLLMProvider)
-	require.InDelta(t, 2e-6, pricing.InputCostPerToken, 1e-15)
-	require.InDelta(t, 10e-6, pricing.OutputCostPerToken, 1e-15)
-	require.InDelta(t, 0.1e-6, pricing.CacheReadInputTokenCost, 1e-15)
-	require.InDelta(t, 3.6e-6, pricing.InputCostPerTokenPriority, 1e-15)
-	require.InDelta(t, 18e-6, pricing.OutputCostPerTokenPriority, 1e-15)
-	require.InDelta(t, 0.18e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
+	require.InDelta(t, 4e-6, pricing.InputCostPerToken, 1e-15)
+	require.InDelta(t, 20e-6, pricing.OutputCostPerToken, 1e-15)
+	require.InDelta(t, 0.2e-6, pricing.CacheReadInputTokenCost, 1e-15)
+	require.InDelta(t, 7.2e-6, pricing.InputCostPerTokenPriority, 1e-15)
+	require.InDelta(t, 36e-6, pricing.OutputCostPerTokenPriority, 1e-15)
+	require.InDelta(t, 0.36e-6, pricing.CacheReadInputTokenCostPriority, 1e-15)
 	require.Zero(t, pricing.LongContextInputTokenThreshold)
 	require.Zero(t, pricing.CacheStorageCostPerTokenPerHour)
-	require.Contains(t, svc.ListModelNamesByProvider("gemini"), "gemini-4-carbon")
+	require.Contains(t, svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "gemini"}), "gemini-4-carbon")
 
 	var catalog map[string]map[string]any
 	require.NoError(t, json.Unmarshal(data, &catalog))

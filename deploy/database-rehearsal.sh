@@ -268,6 +268,16 @@ image_policy_snapshot() {
      ) ORDER BY id)::text, '[]')) FROM groups;"
 }
 
+validate_v0229_migrations() {
+  assert_query_equal "Ollama Cloud provider migration applied exactly once" 1 \
+    "SELECT COUNT(*) FROM schema_migrations WHERE filename = '243_ollama_cloud_channel_monitor_provider.sql';"
+  assert_query_equal "provider constraints validated on both monitor tables" 2 \
+    "SELECT COUNT(*) FROM pg_constraint WHERE convalidated AND contype = 'c'
+     AND (conrelid, conname) IN (('public.channel_monitors'::regclass, 'channel_monitors_provider_check'),
+       ('public.channel_monitor_request_templates'::regclass, 'channel_monitor_request_templates_provider_check'))
+     AND pg_get_constraintdef(oid) LIKE '%ollama_cloud%';"
+}
+
 validate_v0226_migrations() {
   assert_query_equal "v0.2.26 cumulative migration records" 6 \
     "SELECT COUNT(*) FROM schema_migrations WHERE filename IN (
@@ -659,6 +669,7 @@ validate_v0217_migrations
 validate_v0219_migrations
 validate_v0220_migrations
 validate_v0226_migrations
+validate_v0229_migrations
 
 after_migrations="$(docker exec "$postgres" psql -U sub2api -d sub2api -Atqc 'SELECT COUNT(*) FROM schema_migrations;')"
 if git -C "$CANDIDATE_DIR" diff --quiet "$PREVIOUS_SHA" "$CANDIDATE_SHA" -- backend/migrations; then
@@ -696,6 +707,7 @@ validate_v0217_migrations
 validate_v0219_migrations
 validate_v0220_migrations
 validate_v0226_migrations
+validate_v0229_migrations
 assert_query_equal "invalid database indexes" 0 \
   "SELECT COUNT(*) FROM pg_index WHERE NOT indisvalid;"
 

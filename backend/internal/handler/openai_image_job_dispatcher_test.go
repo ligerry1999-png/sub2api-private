@@ -378,3 +378,23 @@ func threeDigitNumber(value int) string {
 		byte('0' + value%10),
 	})
 }
+
+func TestPrivateAmbiguousImageAttemptDoesNotRequeue(t *testing.T) {
+	store, queue, dispatcher, cleanup := newOpenAIImageJobDispatcherTest(t, 2)
+	defer cleanup()
+	job := enqueueFakeOpenAIImageJob(t, store, queue, "imgjob_delivery_failed")
+	var executions atomic.Int64
+	dispatcher.execute = func(context.Context, *openAIImageJob, *openAIImageJobRequest) openAIImageJobResult {
+		executions.Add(1)
+		return openAIImageJobResult{statusCode: http.StatusBadGateway, outcomeUnknown: true, body: []byte("connection reset")}
+	}
+	require.NoError(t, dispatcher.RunOnce(context.Background()))
+	failed, ok := store.get(job.ID)
+	require.True(t, ok)
+	require.Equal(t, openAIImageJobStatusFailed, failed.Status)
+	require.Equal(t, openAIImageJobErrorDelivery, failed.ErrorType)
+	require.NotNil(t, failed.Retryable)
+	require.False(t, *failed.Retryable)
+	require.EqualValues(t, 1, executions.Load())
+	requireOpenAIImageJobQueueEmpty(t, queue)
+}

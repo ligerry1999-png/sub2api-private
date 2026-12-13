@@ -42,6 +42,30 @@ func isBareAntigravity429(statusCode int, headers http.Header, body []byte) bool
 	return ParseGeminiRateLimitResetTime(body) == nil
 }
 
+// antigravity429RetryAt uses an explicit Retry-After and a later reset from
+// the response body when present. A response without a usable header follows
+// the existing body-only retry rules.
+func antigravity429RetryAt(statusCode int, headers http.Header, body []byte) time.Time {
+	if statusCode != http.StatusTooManyRequests {
+		return time.Time{}
+	}
+	now := time.Now()
+	retryAt := parseRetryAfterResetTime(headers, now)
+	if retryAt == nil || !retryAt.After(now) {
+		return time.Time{}
+	}
+	if bodyReset := ParseGeminiRateLimitResetTime(body); bodyReset != nil {
+		if bodyDeadline := time.Unix(*bodyReset, 0); bodyDeadline.After(*retryAt) {
+			return bodyDeadline
+		}
+	}
+	// Model cooldowns are stored at second precision. Preserve the full delay.
+	if retryAt.Nanosecond() != 0 {
+		return retryAt.Truncate(time.Second).Add(time.Second)
+	}
+	return *retryAt
+}
+
 // claimBare429Cooldown reports whether this request may cool accountID for a
 // bare 429. A request cools at most one account this way: when the same bare
 // 429 follows the request to another account, the request is the likely cause,

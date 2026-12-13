@@ -255,7 +255,7 @@ func (d *openAIImageJobDispatcher) RunOnce(ctx context.Context) error {
 	if d.store.isCanceled(job.ID) {
 		return d.queue.Ack(context.WithoutCancel(ctx), job.ID)
 	}
-	if ctx.Err() != nil && !result.deliveryFailed && result.statusCode == 0 {
+	if ctx.Err() != nil && !result.deliveryFailed && !result.outcomeUnknown && result.statusCode == 0 {
 		next := time.Now()
 		d.store.markPendingForRetry(job.ID, next, false)
 		return d.queue.RequeueAfter(context.Background(), job.ID, 0)
@@ -294,7 +294,11 @@ func (d *openAIImageJobDispatcher) finishAttempt(ctx context.Context, job *openA
 		errorType = openAIImageJobErrorDelivery
 		retryable = false
 	}
-	localCapacity := isRetryableLocalImageJobCapacity(result.statusCode, message)
+	if result.outcomeUnknown {
+		message = "Image request outcome unknown; automatic regeneration skipped to avoid duplicate billing"
+		errorType, retryable = openAIImageJobErrorDelivery, false
+	}
+	localCapacity := !result.outcomeUnknown && !result.deliveryFailed && isRetryableLocalImageJobCapacity(result.statusCode, message)
 	if localCapacity {
 		errorType = openAIImageJobErrorRateLimited
 		retryable = true
