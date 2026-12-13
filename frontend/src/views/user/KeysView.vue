@@ -1602,8 +1602,6 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
-  usageStats.value = {}
-  usageLoading.value = false
   try {
     // Build filters
     const filters: {
@@ -1630,6 +1628,7 @@ const loadApiKeys = async () => {
 
     // 用量统计要聚合 30 天的 usage_logs，可能比列表慢很多：不阻塞表格渲染，单独加载
     usageAbortController?.abort()
+    usageStats.value = {}
     usageLoading.value = response.items.length > 0
     if (response.items.length > 0) {
       usageAbortController = new AbortController()

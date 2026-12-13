@@ -1304,7 +1304,7 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 
 	// 1. 检查缓存
 	if usage, ok := s.cachedAntigravityUsage(ctx, account, force); ok {
-		return usage, nil
+		return antigravityUsageWithAccountStatus(usage, account), nil
 	}
 
 	// 2. singleflight 防止并发击穿
@@ -1330,8 +1330,9 @@ func (s *AccountUsageService) getAntigravityUsage(ctx context.Context, account *
 		}
 		// Preserve a good snapshot through transient failures while keeping
 		// a confirmed authentication failure visible to subsequent reads.
-		degraded := err != nil && !usage.NeedsReauth
-		enrichUsageWithAccountError(usage, account)
+		// A rejected access token supersedes cached success, even when refresh is
+		// still available. Derive reauthorization from the current account on read.
+		degraded := err != nil && usage.ErrorCode != errorCodeUnauthenticated && !usage.NeedsReauth
 		accepted := s.storeAntigravityUsage(fetchCtx, account, &antigravityUsageCache{
 			usageInfo: usage,
 			timestamp: time.Now(),

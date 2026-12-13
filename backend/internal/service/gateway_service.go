@@ -995,7 +995,13 @@ func NewGatewayService(
 		userPlatformQuotaRepo: userPlatformQuotaRepo,
 	}
 	if compositeResolver != nil {
-		compositeResolver.SetModelOwnershipResolver(svc.resolveCompositeModelOwnership)
+		// Private installations retain explicit alias routing until cross-platform
+		// billing and failover have been configured by the operator.
+		if os.Getenv("SUB2API_ENABLE_COMPOSITE_POOL") == "true" {
+			compositeResolver.SetModelOwnershipResolver(svc.resolveCompositeModelOwnership)
+		} else {
+			compositeResolver.SetModelOwnershipResolver(svc.resolvePrivateCompositeOwnership)
+		}
 	}
 	svc.userGroupRateResolver = newUserGroupRateResolver(
 		userGroupRateRepo,
@@ -1699,12 +1705,23 @@ func compositeOwnershipQueryPlatforms() []string {
 // 返回：0 候选 → 零值（调用方回退 detector / unknown）；1 候选 → 单平台
 // （既有语义）；>1 → Matched=true + CandidatePlatforms（去重升序）的池。
 func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, groupID int64, model string) (CompositeModelOwnership, error) {
+	return s.resolveOwnershipPolicy(ctx, groupID, model, true)
+}
+
+func (s *GatewayService) resolvePrivateCompositeOwnership(ctx context.Context, groupID int64, model string) (CompositeModelOwnership, error) {
+	return s.resolveOwnershipPolicy(ctx, groupID, model, false)
+}
+
+func (s *GatewayService) resolveOwnershipPolicy(ctx context.Context, groupID int64, model string, pool bool) (CompositeModelOwnership, error) {
 	model = strings.TrimSpace(model)
 	if s == nil || s.accountRepo == nil || groupID <= 0 || model == "" {
 		return CompositeModelOwnership{}, nil
 	}
 
 	cacheKey := compositeModelOwnershipCacheKey(groupID, model)
+	if !pool {
+		cacheKey += "|private-explicit"
+	}
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if ownership, ok := cached.(CompositeModelOwnership); ok {
@@ -1729,7 +1746,13 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		if !isConcreteRequestPlatform(platform) {
 			continue
 		}
-		switch CompositeAccountClaimStrength(account, model) {
+		strength := CompositeClaimNone
+		if pool {
+			strength = CompositeAccountClaimStrength(account, model)
+		} else if explicitModelMappingClaims(*account, model) {
+			strength = CompositeClaimExplicit
+		}
+		switch strength {
 		case CompositeClaimExplicit:
 			strongPlatforms[platform] = struct{}{}
 			// OpenAI 网关族的 OAuth / setup-token 凭据只能走 OpenAI 网关：歧义请求
@@ -1748,7 +1771,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		requiredStrength = CompositeClaimWildcard
 	}
 
-	if len(claimedPlatforms) > 0 {
+	if pool && len(claimedPlatforms) > 0 {
 		ownership.RequiredClaimStrength = requiredStrength
 	}
 	switch len(claimedPlatforms) {
@@ -1758,7 +1781,9 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 		}
 		ownership.Matched = true
 	default:
-		if len(claimedPlatforms) > 1 {
+		if !pool && len(claimedPlatforms) > 1 {
+			ownership.Ambiguous = true
+		} else if len(claimedPlatforms) > 1 {
 			candidates := make([]string, 0, len(claimedPlatforms))
 			for platform := range claimedPlatforms {
 				candidates = append(candidates, platform)

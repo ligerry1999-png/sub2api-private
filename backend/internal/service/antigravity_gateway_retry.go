@@ -396,7 +396,11 @@ func (s *AntigravityGatewayService) cooldownAndSwitchAntigravity429(
 		Detail:             s.getUpstreamErrorDetail(respBody),
 	})
 	s.applyAntigravity429Cooldown(p, resp, respBody)
-	s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+	// Quota exhaustion cools only the original account. A concurrent turn may
+	// already have rebound this session to another account.
+	if explicitRetryAfter {
+		s.clearStickySession(p.ctx, p.groupID, p.sessionHash)
+	}
 	return &smartRetryResult{
 		action:      smartRetryActionBreakWithResp,
 		switchError: switchErr,

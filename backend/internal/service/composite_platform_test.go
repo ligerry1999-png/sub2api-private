@@ -344,3 +344,18 @@ func TestCompositeConcretePlatformsIncludeOllamaCloud(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, PlatformOllamaCloud, route.TargetPlatform)
 }
+
+func TestPrivateCompositeKeepsExplicitAliasesIsolated(t *testing.T) {
+	s := &GatewayService{accountRepo: &compositeOwnershipAccountRepo{accounts: []Account{
+		{ID: 1, Platform: PlatformOpenAI, Credentials: map[string]any{"model_mapping": map[string]any{"shared": "gpt-5", "single": "gpt-5"}}},
+		{ID: 2, Platform: PlatformDeepseek, Credentials: map[string]any{"model_mapping": map[string]any{"shared": "deepseek-v4-pro", "*": "deepseek-v4-pro"}}},
+	}}}
+	alias, err := s.resolvePrivateCompositeOwnership(t.Context(), 7, "shared")
+	require.NoError(t, err)
+	require.True(t, alias.Ambiguous)
+	require.False(t, alias.Matched)
+	require.Empty(t, alias.CandidatePlatforms)
+	single, err := s.resolvePrivateCompositeOwnership(t.Context(), 7, "single")
+	require.NoError(t, err)
+	require.Equal(t, CompositeModelOwnership{TargetPlatform: PlatformOpenAI, Matched: true}, single)
+}

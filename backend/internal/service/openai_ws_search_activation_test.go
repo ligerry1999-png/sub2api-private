@@ -71,7 +71,7 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 			middleTurn: true, middleTurnStored: true, nextTurnUnstored: true, firstOutput: firstOutput,
 			nextFields: search, nextInput: toolOutput, wantFailClose: true},
 		{name: "string input continuation becomes a user message", accountType: AccountTypeOAuth, nextFields: search, nextInput: `"continue"`, wantReconnect: true, wantTypes: []string{"message"}},
-		{name: "independent string input keeps shorthand", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
+		{name: "independent Codex string input contains only the current message", accountType: AccountTypeOAuth, independent: true, nextFields: search, nextInput: `"continue"`, wantReconnect: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
@@ -206,7 +206,9 @@ func TestOpenAIWSIngressWebSearchActivation(t *testing.T) {
 				types = append(types, item.Get("type").String())
 			}
 			if tc.independent {
-				require.Equal(t, tc.nextInput, gjson.GetBytes(forwarded, "input").Raw)
+				// Codex requires list input. An independent turn must carry only its
+				// own user message, never the previous question or tool output.
+				require.JSONEq(t, `[{"type":"message","role":"user","content":`+tc.nextInput+`}]`, gjson.GetBytes(forwarded, "input").Raw)
 			} else {
 				require.Equal(t, tc.wantTypes, types)
 			}
