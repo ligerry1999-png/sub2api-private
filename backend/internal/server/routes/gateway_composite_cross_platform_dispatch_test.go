@@ -444,6 +444,8 @@ func TestCompositeAmbiguousModelChatCompletionsForwardedViaOpenAIGatewayUpstream
 	concurrencyService := service.NewConcurrencyService(&compositeDispatchConcurrencyCache{})
 	deferred := &service.DeferredService{}
 
+	// This fixture exercises the opt-in multi-platform scheduler.
+	t.Setenv("SUB2API_ENABLE_COMPOSITE_POOL", "true")
 	genericGateway := service.NewGatewayService(
 		repo, groupRepo, nil, nil, nil, nil, nil, nil, cfg, nil,
 		concurrencyService, billingService, nil, billingCache, nil,

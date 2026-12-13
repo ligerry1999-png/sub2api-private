@@ -164,13 +164,14 @@ func TestResolveCompositeModelOwnershipFlagsOpenAIGatewayOAuthClaimants(t *testi
 }
 
 func TestNewGatewayServiceWiresCompositeModelOwnershipResolver(t *testing.T) {
+	t.Setenv("SUB2API_ENABLE_COMPOSITE_POOL", "")
 	groupID := int64(7)
 	repo := &compositeOwnershipAccountRepo{
 		accounts: []Account{{
 			ID:          1,
 			Platform:    PlatformDeepseek,
-			Credentials: map[string]any{"model_mapping": map[string]any{"reasoning-alias": "deepseek-v4-pro"}},
-		}},
+			Credentials: map[string]any{"model_mapping": map[string]any{"reasoning-alias": "deepseek-v4-pro", "shared": "deepseek-chat"}},
+		}, {ID: 2, Platform: PlatformOpenAI, Credentials: map[string]any{"model_mapping": map[string]any{"shared": "gpt-5"}}}},
 	}
 	resolver := NewCompositeRouteResolver(nil)
 	svc := NewGatewayService(
@@ -210,6 +211,11 @@ func TestNewGatewayServiceWiresCompositeModelOwnershipResolver(t *testing.T) {
 	require.True(t, decision.Matched)
 	require.Equal(t, CompositeRouteSourceAccount, decision.Source)
 	require.Equal(t, PlatformDeepseek, decision.TargetPlatform)
+	shared, err := resolver.Resolve(t.Context(), groupID, "shared", CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.False(t, shared.Matched)
+	require.Equal(t, CompositeRouteReasonAmbiguous, shared.Reason)
+	require.Empty(t, shared.CandidatePlatforms)
 }
 
 func TestDetectModelPlatform(t *testing.T) {
