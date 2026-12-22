@@ -470,9 +470,10 @@ func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 		initialTTL = 2 * time.Minute
 	)
 	for _, tt := range []struct {
-		name    string
-		current int64 // 0 = 键不存在
-		write   bool
+		name        string
+		current     int64 // 0 = 键不存在
+		replaceable []int64
+		write       bool
 		// refresh keeps the value and only renews the TTL.
 		refresh   bool
 		wantValue int64
@@ -480,6 +481,7 @@ func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 		{name: "missing key is written", write: true, wantValue: account},
 		{name: "account itself only refreshes", current: account, refresh: true, wantValue: account},
 		{name: "different account is left alone", current: other, wantValue: other},
+		{name: "tentative fallback may be replaced after retry", current: other, replaceable: []int64{other}, write: true, wantValue: account},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mr := miniredis.RunT(t)
@@ -493,7 +495,7 @@ func TestGatewayCacheCompareAndBindSessionAccountID(t *testing.T) {
 				require.NoError(t, cache.SetSessionAccountID(ctx, groupID, session, tt.current, initialTTL))
 			}
 
-			bound, err := comparable.CompareAndBindSessionAccountID(ctx, groupID, session, account, bindTTL)
+			bound, err := comparable.CompareAndBindSessionAccountID(ctx, groupID, session, account, bindTTL, tt.replaceable...)
 			require.NoError(t, err)
 			require.Equal(t, tt.write || tt.refresh, bound, "the write must be decided on the current value alone")
 

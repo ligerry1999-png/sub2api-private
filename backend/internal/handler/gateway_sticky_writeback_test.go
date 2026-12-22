@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +118,7 @@ func (s *stickyWritebackCache) CompareAndBindSessionAccountID(ctx context.Contex
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if s.accountID != 0 && s.accountID != account {
+	if s.accountID != 0 && s.accountID != account && !slices.Contains(replaceable, s.accountID) {
 		return false, nil
 	}
 	return true, s.SetSessionAccountID(ctx, groupID, session, account, ttl)

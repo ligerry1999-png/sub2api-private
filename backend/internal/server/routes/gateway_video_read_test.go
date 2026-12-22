@@ -995,6 +995,7 @@ func TestGatewayVideoReadEndToEndLifecycleOwnershipAndMixedPool(t *testing.T) {
 }
 
 func TestGatewayVideoReadCompositePoolNarrowsToOpenAIOAuth(t *testing.T) {
+	t.Setenv("SUB2API_ENABLE_COMPOSITE_POOL", "true")
 	anthropicAccount := service.Account{
 		ID:          201,
 		Name:        "claude-member",

@@ -43,6 +43,7 @@ func (u *interactionsHandlerUpstream) calledAccounts() []int64 {
 }
 
 func TestGeminiV1BetaInteractions_SkipsCodeAssistOAuthAndBills8K(t *testing.T) {
+	t.Setenv("SUB2API_ENABLE_8K_PRICING", "true")
 	env := newCachedBillingEnv(t, 500, 901, 902)
 	env.group.AllowImageGeneration = true
 	// Account 901 has higher priority (smaller Priority value) but is Code Assist OAuth (with project_id).
