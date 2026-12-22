@@ -73,12 +73,12 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 		proxyExpirySvc,
 		subscriptionExpirySvc,
 		&service.UsageCleanupService{},
+		nil, // openAIGatewayHandler
 		&service.ImageLogCleanupService{},
 		idempotencyCleanupSvc,
 		service.NewGeminiCachedContentService(nil, nil, cfg),
 		&service.BatchImageCleanupService{},
 		nil, // batchImageWorker
-		nil, // openAIGatewayHandler
 		pricingSvc,
 		emailQueueSvc,
 		billingCacheSvc,
@@ -109,5 +109,6 @@ func TestProvideCleanup_WithMinimalDependencies_NoPanic(t *testing.T) {
 
 	require.NotPanics(t, func() {
 		cleanup()
+		cleanup() // idempotent across drain + final cleanup
 	})
 }

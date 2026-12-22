@@ -673,8 +673,13 @@ readLoop:
 		imageCounter.AddSSEData(message)
 		streamImageOutputs = append(streamImageOutputs, extractImageGenerationOutputsFromSSEData(message, streamSeenImages)...)
 
-		if eventType == "error" || eventType == "response.failed" {
-			markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+		switch eventType {
+		case "error", "response.failed":
+			if !markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
+		case "response.incomplete":
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
 		}
 
 		if eventType == "error" {

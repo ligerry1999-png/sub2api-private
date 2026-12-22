@@ -59,14 +59,14 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 		kept = append(kept, t)
 	}
 	tools := convertAnthropicToolsToResponses(kept)
-	for i, t := range kept {
+	for i, t := range tools {
 		if t.Name == ToolSearchToolName {
 			// Codex declares this tool without a name or strict.
 			tools[i] = ResponsesTool{
 				Type:        "tool_search",
 				Execution:   "client",
 				Description: t.Description,
-				Parameters:  normalizeToolParameters(t.InputSchema),
+				Parameters:  t.Parameters,
 			}
 		}
 	}
@@ -123,7 +123,7 @@ func ApplyNativeToolSearch(req *AnthropicRequest, out *ResponsesRequest) error {
 			loaded := make([]any, 0, len(reveal.toolNames))
 			for _, name := range reveal.toolNames {
 				t, ok := schemas[name]
-				if !ok || !t.DeferLoading {
+				if !ok || !t.DeferLoading || unsupportedAnthropicServerTool(t.Type) {
 					continue
 				}
 				loaded = append(loaded, map[string]any{

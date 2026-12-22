@@ -135,11 +135,29 @@ func writeOpenAICompactSSEFailureWithCode(c *gin.Context, statusCode int, client
 }
 
 func writeOpenAICompactSSEFailureEvent(c *gin.Context, statusCode int, opsErrType string, clientError gin.H) {
+	writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, opsErrType, clientError, false)
+}
+func writeOpenAICompactSSERequestScopedFailureEvent(c *gin.Context, statusCode int, opsErrType, code, message string) {
+	writeOpenAICompactSSEFailureEventWithOptions(c, statusCode, opsErrType, gin.H{"code": code, "message": message}, true)
+}
+
+func writeOpenAICompactSSEFailureEventWithOptions(c *gin.Context, statusCode int, opsErrType string, clientError gin.H, requestScoped bool) {
+	code, _ := clientError["code"].(string)
+	message, _ := clientError["message"].(string)
 	if c == nil {
 		return
 	}
-	message, _ := clientError["message"].(string)
-	MarkOpsStreamError(c, opsErrType, message, statusCode)
+	if requestScoped {
+		MarkOpsStreamErrorValue(c, OpsStreamError{
+			ErrType:        opsErrType,
+			Code:           code,
+			Message:        message,
+			IntendedStatus: statusCode,
+			RequestScoped:  true,
+		})
+	} else {
+		MarkOpsStreamError(c, opsErrType, message, statusCode)
+	}
 	model := ""
 	if c.Request != nil {
 		ctx := c.Request.Context()

@@ -268,6 +268,12 @@ image_policy_snapshot() {
      ) ORDER BY id)::text, '[]')) FROM groups;"
 }
 
+validate_v0232_migrations() {
+  assert_query_equal "8K migration applied once" 1 "SELECT COUNT(*) FROM schema_migrations WHERE filename='253_group_image_price_8k.sql';"
+  assert_query_equal "8K price remains optional" 1 "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='groups' AND column_name='image_price_8k' AND is_nullable='YES' AND column_default IS NULL AND numeric_precision=20 AND numeric_scale=8;"
+  assert_query_equal "existing groups have no 8K override" 0 "SELECT COUNT(*) FROM groups WHERE image_price_8k IS NOT NULL;"
+}
+
 validate_v0229_migrations() {
   assert_query_equal "Ollama Cloud provider migration applied exactly once" 1 \
     "SELECT COUNT(*) FROM schema_migrations WHERE filename = '243_ollama_cloud_channel_monitor_provider.sql';"
@@ -670,6 +676,7 @@ validate_v0219_migrations
 validate_v0220_migrations
 validate_v0226_migrations
 validate_v0229_migrations
+validate_v0232_migrations
 
 after_migrations="$(docker exec "$postgres" psql -U sub2api -d sub2api -Atqc 'SELECT COUNT(*) FROM schema_migrations;')"
 if git -C "$CANDIDATE_DIR" diff --quiet "$PREVIOUS_SHA" "$CANDIDATE_SHA" -- backend/migrations; then
@@ -708,6 +715,7 @@ validate_v0219_migrations
 validate_v0220_migrations
 validate_v0226_migrations
 validate_v0229_migrations
+validate_v0232_migrations
 assert_query_equal "invalid database indexes" 0 \
   "SELECT COUNT(*) FROM pg_index WHERE NOT indisvalid;"
 

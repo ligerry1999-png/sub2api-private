@@ -138,6 +138,9 @@ for migration in 249_add_usage_logs_api_key_cost_index_notx.sql 250_openai_cache
   assert_contains "$database_rehearsal" "$migration"
 done
 assert_contains "$database_rehearsal" "validate_v0229_migrations"
+assert_contains "$database_rehearsal" "validate_v0232_migrations"
+assert_contains backend/internal/service/image_billing_multiplier.go 'os.Getenv("SUB2API_SPLIT_IMAGE_TOKEN_RATE") == "true"'
+assert_contains backend/internal/service/gateway_image_token_rate_test.go TestPrivateImageTokenRateDefault
 test -f backend/migrations/243_ollama_cloud_channel_monitor_provider.sql || fail "missing provider migration"
 assert_contains "$database_rehearsal" "243_ollama_cloud_channel_monitor_provider.sql"
 assert_contains "frontend/package.json" '"dompurify": "^3.5.0"'
@@ -200,7 +203,7 @@ fi
 test "$actual_migration_sha" = "$expected_migration_sha" || \
   fail "backend/migrations/136_image_logs.sql checksum changed"
 
-test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.29-private.1" || \
+test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.32-private.1" || \
   fail "private version marker changed unexpectedly"
 
 printf 'private upgrade guards passed\n'

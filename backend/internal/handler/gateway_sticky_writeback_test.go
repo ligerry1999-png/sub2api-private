@@ -113,7 +113,7 @@ func (s *stickyWritebackCache) CompareAndDeleteSessionAccountID(ctx context.Cont
 }
 
 // CompareAndBindSessionAccountID mirrors the production Redis comparison.
-func (s *stickyWritebackCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration) (bool, error) {
+func (s *stickyWritebackCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, session string, account int64, ttl time.Duration, replaceable ...int64) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}

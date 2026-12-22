@@ -162,4 +162,30 @@ func TestGetDefaultImagePrice_FallbackHardcoded(t *testing.T) {
 
 	cost = svc.CalculateImageCost("gemini-3-pro-image", "2K", 1, nil, 1.0)
 	require.InDelta(t, 0.201, cost.TotalCost, 0.0001)
+
+	t.Setenv("SUB2API_ENABLE_8K_PRICING", "true")
+	cost = svc.CalculateImageCost("gemini-3-pro-image", "8K", 1, nil, 1.0)
+	require.InDelta(t, 0.536, cost.TotalCost, 0.0001)
+}
+
+func TestCalculateImageCost_8KGroupAndNanoBanana3Defaults(t *testing.T) {
+	svc := &BillingService{}
+
+	t.Setenv("SUB2API_ENABLE_8K_PRICING", "true")
+	price8K := 0.42
+	groupConfig := &ImagePriceConfig{Price8K: &price8K}
+	cost := svc.CalculateImageCost("gemini-nano-banana-3", "8K", 2, groupConfig, 1.0)
+	require.InDelta(t, 0.84, cost.TotalCost, 1e-6)
+
+	require.InDelta(t, 0.0336, svc.CalculateImageCost("gemini-nano-banana-3", "1K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.0504, svc.CalculateImageCost("gemini-nano-banana-3", "2K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.1130, svc.CalculateImageCost("gemini-nano-banana-3", "4K", 1, nil, 1.0).TotalCost, 1e-6)
+	require.InDelta(t, 0.3402, svc.CalculateImageCost("gemini-nano-banana-3", "8K", 1, nil, 1.0).TotalCost, 1e-6)
+}
+
+func TestCalculateImageCostPrivateLegacyLargeSize(t *testing.T) {
+	t.Setenv("SUB2API_ENABLE_8K_PRICING", "")
+	price := 0.2
+	cost := (&BillingService{}).CalculateImageCost("gemini-3-pro-image", "7680x4320", 2, &ImagePriceConfig{Price4K: &price}, 1)
+	require.InDelta(t, .4, cost.ActualCost, 1e-8)
 }

@@ -293,6 +293,12 @@ if current == ARGV[1] then
   redis.call('DEL', KEYS[2], KEYS[3])
   return 1
 end
+for i=3,#ARGV do
+  if current == ARGV[i] and redis.call('EXISTS', KEYS[2], KEYS[3]) == 0 then
+    current = false
+    break
+  end
+end
 if current == false then
   redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
   redis.call('DEL', KEYS[2], KEYS[3])
@@ -301,7 +307,7 @@ end
 return 0
 `)
 
-func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration) (bool, error) {
+func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, groupID int64, sessionHash string, accountID int64, ttl time.Duration, replaceable ...int64) (bool, error) {
 	if c == nil || c.rdb == nil {
 		return false, errors.New("gateway cache unavailable")
 	}
@@ -310,12 +316,61 @@ func (c *gatewayCache) CompareAndBindSessionAccountID(ctx context.Context, group
 	}
 	// The bound values are stored as decimal strings (see SetSessionAccountID).
 	key := buildSessionKey(groupID, sessionHash)
+	args := []any{strconv.FormatInt(accountID, 10), ttl.Milliseconds()}
+	for _, id := range replaceable {
+		if id > 0 {
+			args = append(args, strconv.FormatInt(id, 10))
+		}
+	}
 	n, err := compareAndBindStickySessionScript.Run(
 		ctx,
 		c.rdb,
 		[]string{key, sessionRevisionKey(key), sessionCompatAttemptsKey(key)},
-		strconv.FormatInt(accountID, 10),
-		ttl.Milliseconds(),
+		args...,
+	).Int()
+	return n == 1, err
+}
+
+// compareAndRollbackStickySessionScript atomically reverts a tentative sticky
+// binding when a request fails before serving the session. ARGV[1] is the
+// expected tentative account ID, ARGV[2] is the account ID to restore ("0" to
+// delete the key), and ARGV[3] is the fallback TTL in milliseconds when
+// restoring a key without a positive PTTL.
+var compareAndRollbackStickySessionScript = redis.NewScript(`
+local current = redis.call('GET', KEYS[1])
+if current ~= ARGV[1] then
+  return 0
+end
+if ARGV[2] == '0' then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+local pttl = redis.call('PTTL', KEYS[1])
+if pttl <= 0 then
+  pttl = tonumber(ARGV[3])
+end
+redis.call('SET', KEYS[1], ARGV[2], 'PX', pttl)
+return 1
+`)
+
+func (c *gatewayCache) CompareAndRollbackSessionAccountID(ctx context.Context, groupID int64, sessionHash string, expectedAccountID int64, restoreAccountID int64, fallbackTTL time.Duration) (bool, error) {
+	if c == nil || c.rdb == nil {
+		return false, errors.New("gateway cache unavailable")
+	}
+	if strings.TrimSpace(sessionHash) == "" || expectedAccountID <= 0 || fallbackTTL.Milliseconds() <= 0 {
+		return false, errors.New("invalid sticky session rollback")
+	}
+	restoreVal := "0"
+	if restoreAccountID > 0 {
+		restoreVal = strconv.FormatInt(restoreAccountID, 10)
+	}
+	n, err := compareAndRollbackStickySessionScript.Run(
+		ctx,
+		c.rdb,
+		[]string{buildSessionKey(groupID, sessionHash)},
+		strconv.FormatInt(expectedAccountID, 10),
+		restoreVal,
+		fallbackTTL.Milliseconds(),
 	).Int()
 	return n == 1, err
 }
@@ -411,6 +466,7 @@ func (c *gatewayCache) CompareAndDeleteOpenAIResponsesSessionWindow(ctx context.
 
 var _ service.OpenAIWSSessionPreemptionCache = (*gatewayCache)(nil)
 var _ service.GatewayStickySessionCompareCache = (*gatewayCache)(nil)
+var _ service.GatewayStickySessionRollbackCache = (*gatewayCache)(nil)
 
 const (
 	grokVideoPendingBillingPrefix = "grok_video_pending:"
