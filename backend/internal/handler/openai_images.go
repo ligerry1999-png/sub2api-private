@@ -158,7 +158,13 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
+	if !parsed.Stream {
+		requestCtx = service.WithOrderedImages(requestCtx, apiKey.Group, routingModel)
+	}
 	maxAccountSwitches := h.maxAccountSwitches
+	if service.HasOrderedImages(requestCtx) && maxAccountSwitches > 1 {
+		maxAccountSwitches = 1
+	}
 	switchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
@@ -189,6 +195,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if service.HasOrderedImages(requestCtx) && len(failedAccountIDs) > 0 {
+				c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
+			}
 			if len(failedAccountIDs) == 0 {
 				if tier, unsupported := h.gatewayService.OpenAIImageSizeTierUnsupported(c.Request.Context(), apiKey.GroupID, routingModel, parsed.Size, "", parsed.RequiredCapabilityForModel(channelMapping.MappedModel)); unsupported {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -280,6 +289,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardImages(requestCtx, c, account, body, parsed, channelMapping.MappedModel)
 		}()
+		service.ReportOrderedImage(requestCtx, account.ID, routingModel, result, err)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
@@ -373,6 +383,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						c.Header(service.OpenAIImagesDeliveryFailureHeader, "true")
 					}
 					if switchCount >= maxAccountSwitches {
+						if service.HasOrderedImages(requestCtx) {
+							c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
+						}
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

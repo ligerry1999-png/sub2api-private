@@ -837,7 +837,17 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		zap.String("endpoint", parsed.Endpoint),
 	)
 	upstreamStart := time.Now()
+	ordered := HasOrderedImages(ctx) && !parsed.Stream
+	var stopHeaderTimer func() bool
+	if ordered {
+		var cancel context.CancelFunc
+		upstreamReq, stopHeaderTimer, cancel = imageHeaderBudget(upstreamReq, 120*time.Second)
+		defer cancel()
+	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	if stopHeaderTimer != nil {
+		stopHeaderTimer()
+	}
 	upstreamDuration := time.Since(upstreamStart)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, upstreamDuration.Milliseconds())
 	if err != nil {
@@ -861,6 +871,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			Kind:               "request_error",
 			Message:            safeErr,
 		})
+		if ordered && ctx.Err() == nil {
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport", MaxAccountSwitches: 1}
+		}
 		markImageOutcomeUnknown(c, err)
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
 	}

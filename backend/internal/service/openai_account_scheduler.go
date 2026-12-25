@@ -2203,6 +2203,15 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	excludedIDs map[int64]struct{},
 	requiredCapability OpenAIImagesCapability,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	if ids, ok := ctx.Value(orderedImagesKey{}).([]int64); ok && len(ids) > 0 {
+		accounts, err := s.listSchedulableAccounts(ctx, groupID, PlatformOpenAI)
+		if err != nil {
+			return nil, OpenAIAccountScheduleDecision{}, err
+		}
+		return privateImageHealth.selectOrdered(ids, accounts, requestedModel, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+			return s.selectAccountWithScheduler(ctx, groupID, "", "", requestedModel, skip, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
+		})
+	}
 	selection, decision, err := s.selectAccountWithScheduler(ctx, groupID, "", sessionHash, requestedModel, excludedIDs, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
 	if err == nil && selection != nil && selection.Account != nil {
 		return selection, decision, nil

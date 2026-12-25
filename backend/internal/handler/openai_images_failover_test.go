@@ -91,6 +91,12 @@ func (u *openAIImagesFailoverHTTPUpstream) Do(_ *http.Request, _ string, account
 }
 
 func TestOpenAIGatewayHandlerImages_EmptyResultSwitchesOnlyOnce(t *testing.T) {
+	checkImageSwitch(t, nil, []int64{1, 2})
+}
+func TestOpenAIGatewayHandlerImages_PrivateOrdered(t *testing.T) {
+	checkImageSwitch(t, map[string][]int64{"gpt-image-1": {3, 1}}, []int64{3, 1})
+}
+func checkImageSwitch(t *testing.T, routes map[string][]int64, want []int64) {
 	gin.SetMode(gin.TestMode)
 	groupID := int64(3131)
 	accounts := make([]service.Account, 3)
@@ -129,13 +135,13 @@ func TestOpenAIGatewayHandlerImages_EmptyResultSwitchesOnlyOnce(t *testing.T) {
 	c.Request = req
 	c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
 		ID: 99, GroupID: &groupID,
-		Group: &service.Group{ID: groupID, AllowImageGeneration: true},
+		Group: &service.Group{ID: groupID, AllowImageGeneration: true, ModelRoutingEnabled: routes != nil, ModelRouting: routes},
 		User:  &service.User{ID: 100},
 	})
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
 
 	handler.Images(c)
-	require.Equal(t, []int64{1, 2}, upstream.calls())
+	require.Equal(t, want, upstream.calls())
 	require.Equal(t, http.StatusBadGateway, rec.Code)
 	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
 	require.Equal(t, "true", rec.Header().Get(service.OpenAIImagesDeliveryFailureHeader))
