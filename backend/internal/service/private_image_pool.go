@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 // Only explicit model routes on image groups opt in. Reuse the standard
@@ -27,9 +30,54 @@ func WithOrderedImages(ctx context.Context, group *Group, model string) context.
 	if group == nil || !group.ModelRoutingEnabled || len(group.ModelRouting[model]) == 0 {
 		return ctx
 	}
-	return context.WithValue(ctx, orderedImagesKey{}, group.ModelRouting[model])
+	// Snapshot and de-duplicate the configured chain without changing the
+	// cached group. An invalid nonempty list must not unlock unrelated accounts.
+	ids := make([]int64, 0, len(group.ModelRouting[model]))
+	seen := make(map[int64]bool)
+	for _, id := range group.ModelRouting[model] {
+		if id > 0 && !seen[id] {
+			ids = append(ids, id)
+			seen[id] = true
+		}
+	}
+	return context.WithValue(ctx, orderedImagesKey{}, ids)
 }
 func HasOrderedImages(ctx context.Context) bool { return ctx.Value(orderedImagesKey{}) != nil }
+
+// OrderedImageSwitchLimit counts transitions, never the first attempt.
+// Keep the gateway-wide cap as the upper bound even for a very long list.
+func OrderedImageSwitchLimit(ctx context.Context, limit int) int {
+	if ids, ok := ctx.Value(orderedImagesKey{}).([]int64); ok {
+		return max(0, min(limit, len(ids)-1))
+	}
+	return limit
+}
+
+// Some relays wrap a policy refusal in a 5xx or 200. Inspect error fields,
+// not user prompts. A refusal must never be retried down the account chain.
+func orderedImageRefusal(body []byte) *OpenAIImagesUpstreamError {
+	if !gjson.GetBytes(body, "error").Exists() && !gjson.GetBytes(body, "code").Exists() {
+		return nil
+	}
+	code := strings.ToLower(extractUpstreamErrorCode(body))
+	if code == "" {
+		code = strings.ToLower(gjson.GetBytes(body, "code").String())
+	}
+	kind := strings.ToLower(gjson.GetBytes(body, "error.type").String())
+	text := strings.ToLower(extractUpstreamErrorMessage(body))
+	signal := strings.NewReplacer("_", " ", "-", " ").Replace(code + " " + kind + " " + text)
+	refused := false
+	for _, marker := range []string{"content policy", "content filter", "safety violation", "safety policy", "policy violation", "moderation blocked", "moderation rejected", "安全策略", "内容审核未通过", "违反内容政策"} {
+		if strings.Contains(signal, marker) {
+			refused = true
+			break
+		}
+	}
+	if !refused {
+		return nil
+	}
+	return &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "image_generation_user_error", Code: "content_policy_violation", Message: "Image request rejected by upstream safety policy"}
+}
 
 func (h *imageCircuits) allow(k imagePoolKey, now time.Time) bool {
 	h.mu.Lock()
@@ -79,10 +127,15 @@ type imagePick func(map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountS
 
 func (h *imageCircuits) selectOrdered(ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	var decision OpenAIAccountScheduleDecision
-	for _, id := range ids {
-		if _, skip := excluded[id]; skip {
-			continue
+	// Busy, cooling and otherwise unavailable entries before the last
+	// failed pick stay behind us, even if they become ready mid-request.
+	start := 0
+	for i, id := range ids {
+		if _, used := excluded[id]; used {
+			start = i + 1
 		}
+	}
+	for _, id := range ids[start:] {
 		skip := make(map[int64]struct{}, len(accounts)+len(excluded))
 		for other := range excluded {
 			skip[other] = struct{}{}

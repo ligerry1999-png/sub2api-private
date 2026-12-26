@@ -161,10 +161,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	if !parsed.Stream {
 		requestCtx = service.WithOrderedImages(requestCtx, apiKey.Group, routingModel)
 	}
-	maxAccountSwitches := h.maxAccountSwitches
-	if service.HasOrderedImages(requestCtx) && maxAccountSwitches > 1 {
-		maxAccountSwitches = 1
-	}
+	ordered := service.HasOrderedImages(requestCtx)
+	maxAccountSwitches := service.OrderedImageSwitchLimit(requestCtx, h.maxAccountSwitches)
 	switchCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
@@ -195,7 +193,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
-			if service.HasOrderedImages(requestCtx) && len(failedAccountIDs) > 0 {
+			if ordered && len(failedAccountIDs) > 0 {
 				c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
 			}
 			if len(failedAccountIDs) == 0 {
@@ -216,7 +214,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
-				if lastFailoverErr.Source == "openai_images_worker" && !service.OpenAIImageWorkerFallbackAllowedFromContext(requestCtx) && lastFailedAccountID > 0 {
+				if !ordered && lastFailoverErr.Source == "openai_images_worker" && !service.OpenAIImageWorkerFallbackAllowedFromContext(requestCtx) && lastFailedAccountID > 0 {
 					requestCtx = service.WithOpenAIImageWorkerFallbackAllowed(requestCtx)
 					delete(failedAccountIDs, lastFailedAccountID)
 					reqLog.Warn("openai.images.worker_failover_selection_exhausted_native_fallback_enabled",
@@ -383,7 +381,8 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						c.Header(service.OpenAIImagesDeliveryFailureHeader, "true")
 					}
 					if switchCount >= maxAccountSwitches {
-						if service.HasOrderedImages(requestCtx) {
+						if ordered {
+							c.Header(service.OpenAIImagesDeliveryFailureHeader, "true")
 							c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
 						}
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
@@ -401,7 +400,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						zap.Int("max_switches", maxAccountSwitches),
 					}, failoverErr)
 					reqLog.Warn("openai.images.upstream_failover_switching", switchFields...)
-					if failoverErr.Source == "openai_images_worker" && !service.OpenAIImageWorkerFallbackAllowedFromContext(requestCtx) && switchCount >= maxAccountSwitches {
+					if !ordered && failoverErr.Source == "openai_images_worker" && !service.OpenAIImageWorkerFallbackAllowedFromContext(requestCtx) && switchCount >= maxAccountSwitches {
 						requestCtx = service.WithOpenAIImageWorkerFallbackAllowed(requestCtx)
 						delete(failedAccountIDs, account.ID)
 						reqLog.Warn("openai.images.worker_failover_final_native_fallback_enabled",

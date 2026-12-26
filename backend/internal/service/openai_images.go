@@ -872,7 +872,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			Message:            safeErr,
 		})
 		if ordered && ctx.Err() == nil {
-			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport", MaxAccountSwitches: 1}
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport"}
 		}
 		markImageOutcomeUnknown(c, err)
 		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
@@ -893,6 +893,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+		if ordered {
+			if refusal := orderedImageRefusal(respBody); refusal != nil {
+				_ = resp.Body.Close()
+				writeOpenAIImagesUpstreamErrorResponse(c, refusal)
+				return nil, refusal
+			}
+		}
 		if isOpenAIImagesInsufficientBalance(respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
@@ -1193,6 +1200,12 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 		}
 		return OpenAIUsage{}, 0, nil, nil, err
 	}
+	if HasOrderedImages(ctx) {
+		if refusal := orderedImageRefusal(body); refusal != nil {
+			writeOpenAIImagesUpstreamErrorResponse(c, refusal)
+			return OpenAIUsage{}, 0, nil, nil, refusal
+		}
+	}
 	if transientOpenAIImagesBusinessFailure(body) {
 		// Some compatible providers return HTTP 200 with a service-unavailable
 		// error body and no image. No image was delivered, so this is an upstream
@@ -1222,6 +1235,10 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	delivery := s.openAIImagesResultDeliveryOptions(c, parsed, account)
 	if delivery != nil && emptyOpenAIImagesResult(body) {
 		const message = "upstream returned no image output"
+		limit := 1
+		if HasOrderedImages(ctx) {
+			limit = 0 // Use the handler's bounded chain. Do not mark a later success as failed.
+		}
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
 			ProxyName:          opsUpstreamProxyName(account),
@@ -1241,7 +1258,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 		return OpenAIUsage{}, 0, nil, nil, &UpstreamFailoverError{
 			StatusCode:         http.StatusBadGateway,
 			ResponseBody:       []byte(`{"error":{"type":"upstream_error","code":"upstream_result_missing","message":"upstream returned no image output"}}`),
-			MaxAccountSwitches: 1,
+			MaxAccountSwitches: limit,
 		}
 	}
 	if delivery != nil {

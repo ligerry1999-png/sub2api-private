@@ -64,6 +64,7 @@ type openAIImagesFailoverHTTPUpstream struct {
 	mu         sync.Mutex
 	accountIDs []int64
 	jsonBody   string
+	respond    func(int64) (*http.Response, error)
 }
 
 func (u *openAIImagesFailoverHTTPUpstream) Do(_ *http.Request, _ string, accountID int64, _ int) (*http.Response, error) {
@@ -71,6 +72,9 @@ func (u *openAIImagesFailoverHTTPUpstream) Do(_ *http.Request, _ string, account
 	u.accountIDs = append(u.accountIDs, accountID)
 	jsonBody := u.jsonBody
 	u.mu.Unlock()
+	if u.respond != nil {
+		return u.respond(accountID)
+	}
 	if jsonBody != "" {
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -97,22 +101,34 @@ func TestOpenAIGatewayHandlerImages_PrivateOrdered(t *testing.T) {
 	checkImageSwitch(t, map[string][]int64{"gpt-image-1": {3, 1}}, []int64{3, 1})
 }
 func checkImageSwitch(t *testing.T, routes map[string][]int64, want []int64) {
+	upstream := &openAIImagesFailoverHTTPUpstream{jsonBody: `{"created":123,"data":[]}`}
+	rec, usage := runImageChain(t, routes, []int64{1, 2, 3}, 10, upstream)
+	require.Empty(t, usage)
+	require.Equal(t, want, upstream.calls())
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+	require.Equal(t, "true", rec.Header().Get(service.OpenAIImagesDeliveryFailureHeader))
+}
+
+func runImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit int, upstream *openAIImagesFailoverHTTPUpstream) (*httptest.ResponseRecorder, chan *service.UsageLog) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	groupID := int64(3131)
-	accounts := make([]service.Account, 3)
+	accounts := make([]service.Account, len(ids))
 	for i := range accounts {
 		accounts[i] = service.Account{
-			ID: int64(i + 1), Name: "image-account", Platform: service.PlatformOpenAI,
+			ID: ids[i], Name: "image-account", Platform: service.PlatformOpenAI,
 			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
 			Priority: i, Credentials: map[string]any{"api_key": "test-key"},
 		}
 	}
-	upstream := &openAIImagesFailoverHTTPUpstream{jsonBody: `{"created":123,"data":[]}`}
+	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Pricing.DataDir = t.TempDir()
 	gatewayService := service.NewOpenAIGatewayService(
 		openAIImagesFailoverAccountRepo{accounts: accounts},
-		nil, nil, nil, nil, nil, nil, cfg,
-		nil, nil, nil, nil, nil, upstream,
+		usage, nil, nil, nil, nil, nil, cfg,
+		nil, nil, service.NewBillingService(cfg, nil), nil, nil, upstream,
 		nil, nil, nil, nil, nil, nil, nil, nil,
 	)
 	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -122,7 +138,7 @@ func checkImageSwitch(t *testing.T, routes map[string][]int64, want []int64) {
 		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
 		nil, nil, nil, nil, cfg,
 	)
-	handler.maxAccountSwitches = 10
+	handler.maxAccountSwitches = limit
 
 	requestCtx := logger.IntoContext(context.Background(), zap.NewNop())
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations",
@@ -141,10 +157,66 @@ func checkImageSwitch(t *testing.T, routes map[string][]int64, want []int64) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
 
 	handler.Images(c)
-	require.Equal(t, want, upstream.calls())
-	require.Equal(t, http.StatusBadGateway, rec.Code)
-	require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
-	require.Equal(t, "true", rec.Header().Get(service.OpenAIImagesDeliveryFailureHeader))
+	return rec, usage.created
+}
+
+func TestOpenAIGatewayHandlerImages_OrderedChain(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		ids, route, want []int64
+		limit            int
+		success, policy  int64
+	}{
+		{"fourth delivers", []int64{401, 402, 403, 404}, []int64{404, 403, 402, 401}, []int64{404, 403, 402, 401}, 10, 401, 0},
+		{"third stops", []int64{411, 412, 413, 414}, []int64{413, 413, 412, 411, 414}, []int64{413, 412, 411}, 10, 411, 0},
+		{"unavailable and exhausted", []int64{421, 422, 423, 424}, []int64{422, 499, 423, 422, 0, 424}, []int64{422, 423, 424}, 10, 0, 0},
+		{"global budget", []int64{431, 432, 433, 434}, []int64{433, 434, 432, 431}, []int64{433, 434, 432}, 2, 0, 0},
+		{"safety stops", []int64{441, 442, 443}, []int64{443, 442, 441}, []int64{443, 442}, 10, 441, 442},
+		{"one only", []int64{451, 452}, []int64{451}, []int64{451}, 10, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			upstream := &openAIImagesFailoverHTTPUpstream{respond: func(id int64) (*http.Response, error) {
+				status := http.StatusOK
+				body := `{"created":123,"data":[]}`
+				switch id {
+				case tt.success:
+					body = `{"created":123,"data":[{"b64_json":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2XkAAAAASUVORK5CYII="}]}`
+				case tt.policy:
+					status = 502
+					body = `{"error":{"code":"content_policy_violation","message":"content policy violation"}}`
+				case 413:
+					status = http.StatusTooManyRequests
+					body = `{"error":{"message":"rate limit exceeded"}}`
+				case 412:
+					status = http.StatusBadGateway
+					body = `{"error":{"message":"upstream unavailable"}}`
+				case 403:
+					return nil, context.DeadlineExceeded
+				case 402:
+					body = `{"error":{"code":"service_unavailable"}}`
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+			}}
+			rec, usage := runImageChain(t, map[string][]int64{"gpt-image-1": tt.route}, tt.ids, tt.limit, upstream)
+			require.Equal(t, tt.want, upstream.calls())
+			if tt.policy > 0 {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Empty(t, usage)
+			} else if tt.success > 0 {
+				require.Equal(t, http.StatusOK, rec.Code)
+				require.NotEmpty(t, gjson.GetBytes(rec.Body.Bytes(), "data.0.url").String())
+				require.Len(t, usage, 1)
+				require.Equal(t, tt.success, (<-usage).AccountID)
+			} else {
+				require.Equal(t, http.StatusBadGateway, rec.Code)
+				require.Equal(t, "true", rec.Header().Get(service.OpenAIImagesOutcomeUnknownHeader))
+				require.Empty(t, usage)
+				return
+			}
+			require.Empty(t, rec.Header().Get(service.OpenAIImagesDeliveryFailureHeader))
+			require.Empty(t, rec.Header().Get(service.OpenAIImagesOutcomeUnknownHeader))
+		})
+	}
 }
 
 func (u *openAIImagesFailoverHTTPUpstream) calls() []int64 {
