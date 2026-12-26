@@ -884,6 +884,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		zap.String("outcome", "http_response"),
 		zap.Int("upstream_status_code", resp.StatusCode),
 		zap.String("upstream_request_id", resp.Header.Get("x-request-id")),
+		zap.Strings("billing_refs", imageBillingReferences(resp.Header)),
+		imageTimeoutRay(resp.StatusCode, resp.Header),
 		zap.Int64("duration_ms", upstreamDuration.Milliseconds()),
 	)
 	if resp.StatusCode >= 400 {
