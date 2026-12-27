@@ -205,61 +205,14 @@ jobs:
 
           IMAGE_QUEUE_PAUSE_KEY="$(grep '^GATEWAY_ASYNC_IMAGE_QUEUE_PAUSE_KEY=' "$RUNTIME_DIR/.env" | tail -n 1 | cut -d= -f2-)"
           test -n "$IMAGE_QUEUE_PAUSE_KEY"
-          queue_pause_set=false
-
-          pause_image_queue() {
-            pause_result="$(docker exec sub2api-private-redis redis-cli SET "$IMAGE_QUEUE_PAUSE_KEY" "$RELEASE_SHA" EX 3600)"
-            queue_pause_set=true
-            test "$pause_result" = "OK"
-            echo "Paused image-job dequeue; new submissions remain queued"
-          }
-
-          resume_image_queue() {
-            if [ "$queue_pause_set" = "true" ]; then
-              docker exec sub2api-private-redis redis-cli DEL "$IMAGE_QUEUE_PAUSE_KEY" >/dev/null || true
-              queue_pause_set=false
-              echo "Resumed image-job dequeue"
-            fi
-          }
-
-          resume_queue_on_pre_restart_failure() {
-            exit_code="$?"
-            trap - ERR
-            resume_image_queue
-            exit "$exit_code"
-          }
-          trap resume_queue_on_pre_restart_failure ERR
-
+          IMAGE_QUEUE_DB="$(grep '^REDIS_DB=' "$RUNTIME_DIR/.env" | tail -n 1 | cut -d= -f2- || true)"
+          IMAGE_QUEUE_DB="${IMAGE_QUEUE_DB:-0}"
+          [[ "$IMAGE_QUEUE_DB" =~ ^[0-9]+$ ]]
+          command -v python3 >/dev/null
+          source "$DEPLOY_DIR/image-queue-handoff.sh"
+          trap resume_queue_on_pre_restart_failure EXIT
+          trap 'exit 143' TERM
           pause_image_queue
-
-          wait_for_running_image_jobs() {
-            jobs_root="$RUNTIME_DIR/data/image_jobs"
-            if [ ! -d "$jobs_root" ]; then
-              echo "No image job directory found; continuing deployment"
-              return 0
-            fi
-            pending_jobs="$({ find "$jobs_root" -name meta.json -type f -exec \
-              grep -lE '"status"[[:space:]]*:[[:space:]]*"pending"' {} + 2>/dev/null || true; } | wc -l | tr -d ' ')"
-            echo "Preserving ${pending_jobs} pending image job(s) for recovery after restart"
-            idle_checks=0
-            for attempt in $(seq 1 120); do
-              running_jobs="$({ find "$jobs_root" -name meta.json -type f -exec \
-                grep -lE '"status"[[:space:]]*:[[:space:]]*"running"' {} + 2>/dev/null || true; } | wc -l | tr -d ' ')"
-              if [ "$running_jobs" = "0" ]; then
-                idle_checks=$((idle_checks + 1))
-                if [ "$idle_checks" -ge 2 ]; then
-                  echo "No image jobs are running; continuing deployment with pending jobs preserved"
-                  return 0
-                fi
-              else
-                idle_checks=0
-                echo "Waiting for ${running_jobs} running image job(s) before restart"
-              fi
-              sleep 15
-            done
-            echo "Timed out waiting for running image jobs; deployment stopped before restart"
-            return 1
-          }
 
           create_verified_postgres_backup() {
             backup_stamp="$(date -u '+%Y%m%dT%H%M%SZ')"
@@ -293,51 +246,26 @@ jobs:
           wait_for_running_image_jobs
           create_verified_postgres_backup
 
-          previous_image="$(docker inspect -f '{{.Config.Image}}' sub2api-private 2>/dev/null || true)"
-          if [ -z "$previous_image" ]; then
-            previous_image="$(grep '^SUB2API_IMAGE=' "$RUNTIME_DIR/.env" | tail -n 1 | cut -d= -f2- || true)"
-          fi
-          if [ -z "$previous_image" ]; then
-            previous_image="sub2api:private-prod"
-          fi
-          rollback_available=false
+          # Pin the running image by content, even if its original tag changed.
+          previous_id="$(docker inspect -f '{{.Image}}' sub2api-private)"
+          [[ "$previous_id" =~ ^sha256:[0-9a-f]{64}$ ]]
           rollback_image="sub2api:private-prev-${RELEASE_SHA}"
-          if docker image inspect "$previous_image" >/dev/null 2>&1; then
-            docker tag "$previous_image" "$rollback_image"
-            rollback_available=true
-          fi
-
-          rollback_sub2api() {
-            exit_code="$?"
-            trap - ERR
-            resume_image_queue
-            if [ "$rollback_available" = "true" ]; then
-              echo "Deployment failed; restoring the rehearsal-verified previous image..."
-              upsert_env "$RUNTIME_DIR/.env" "SUB2API_IMAGE" "$rollback_image"
-              docker compose --env-file "$RUNTIME_DIR/.env" -p tanzhongyu -f docker-compose.yml up -d --force-recreate sub2api || true
-              for rollback_attempt in $(seq 1 30); do
-                if curl -fsS http://127.0.0.1:18080/health >/dev/null; then
-                  echo "Previous Sub2API image restored"
-                  break
-                fi
-                sleep 2
-              done
-            fi
-            echo "Database backup retained at: ${POSTGRES_BACKUP_FILE:-unknown}"
-            exit "$exit_code"
-          }
-          trap rollback_sub2api ERR
+          docker tag "$previous_id" "$rollback_image"
+          test "$(docker image inspect --format '{{.Id}}' "$rollback_image")" = "$previous_id"
 
           echo "Loading prebuilt Sub2API image..."
           docker load -i /tmp/sub2api-image.tgz
           rm -f /tmp/sub2api-image.tgz
           next_image="sub2api:private-${RELEASE_SHA}"
-          docker image inspect "$next_image" >/dev/null
+          next_id="$(docker image inspect --format '{{.Id}}' "$next_image")"
+          [[ "$next_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          require_queue_pause
+          trap rollback_sub2api EXIT
           upsert_env "$RUNTIME_DIR/.env" "SUB2API_IMAGE" "$next_image"
-          docker compose --env-file "$RUNTIME_DIR/.env" -p tanzhongyu -f docker-compose.yml up -d --no-build sub2api
+          docker compose --env-file "$RUNTIME_DIR/.env" -p tanzhongyu -f docker-compose.yml up -d --no-build --no-deps sub2api
 
           for attempt in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18080/health >/dev/null; then
+            if curl -fsS --max-time 3 http://127.0.0.1:18080/health >/dev/null; then
               break
             fi
             if [ "$attempt" = "30" ]; then
@@ -365,7 +293,7 @@ jobs:
             echo "Sub2API container is not healthy: ${container_health:-unknown}"
             false
           }
-          resume_image_queue
+          test "$(docker inspect --format '{{.Image}}' sub2api-private)" = "$next_id"
 
           expected_version="$(tr -d '\r\n' < "$REPO_DIR/backend/cmd/server/VERSION")"
           test "$(tr -d '\r\n' < "$REPO_DIR/.release-commit")" = "$RELEASE_SHA"
@@ -383,9 +311,9 @@ jobs:
             body="${4:-}"
             out="/tmp/sub2api-route-probe.out"
             if [ "$method" = "POST" ]; then
-              status="$(curl -sS -o "$out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:18080${path}" || true)"
+              status="$(curl -sS --max-time 8 -o "$out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:18080${path}" || true)"
             else
-              status="$(curl -sS -o "$out" -w '%{http_code}' "http://127.0.0.1:18080${path}" || true)"
+              status="$(curl -sS --max-time 8 -o "$out" -w '%{http_code}' "http://127.0.0.1:18080${path}" || true)"
             fi
             if [ "$status" != "$expected_status" ]; then
               echo "Custom route probe failed: ${method} ${path} status=${status}, expected=${expected_status}"
@@ -441,8 +369,13 @@ jobs:
             systemctl enable --now sub2api-storage-cleanup.timer
           fi
 
-          trap - ERR
-          echo "Database backup retained at: $POSTGRES_BACKUP_FILE"
-          docker image prune -f >/dev/null || true
           docker compose --env-file "$RUNTIME_DIR/.env" -p tanzhongyu -f docker-compose.yml ps
+          test "$(docker inspect --format '{{.Image}}' sub2api-private)" = "$next_id"
+          test "$(docker inspect --format '{{.State.Health.Status}}' sub2api-private)" = "healthy"
+          require_queue_pause
+          # No automatic rollback after dequeue can resume, even if the reply is lost.
+          trap - EXIT
+          echo "Database backup retained at: $POSTGRES_BACKUP_FILE"
+          resume_image_queue || { echo "ALERT: Verify queue pause ownership and TTL immediately." >&2; exit 1; }
+          docker image prune -f >/dev/null || true
           REMOTE

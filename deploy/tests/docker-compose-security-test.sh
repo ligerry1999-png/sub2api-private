@@ -81,24 +81,38 @@ if grep -Fq 'upsert_env "$RUNTIME_DIR/.env" "ASYNC_IMAGE_MAX_CONCURRENT"' .githu
   exit 1
 fi
 
-grep -Fq 'Preserving ${pending_jobs} pending image job(s) for recovery after restart' \
-  .github/workflows/deploy-server.yml || {
-  printf 'deployment must explicitly preserve pending image jobs\n' >&2
+handoff=deploy/tanzhongyu/image-queue-handoff.sh
+workflow=.github/workflows/deploy-server.yml
+grep -Fq 'source "$DEPLOY_DIR/image-queue-handoff.sh"' "$workflow"
+grep -Fq 'Preserving ${pending_jobs} pending image job(s) for recovery after restart' "$handoff"
+grep -Fq 'image_queue_redis SET "$IMAGE_QUEUE_PAUSE_KEY" "$queue_owner" EX 3600 NX' "$handoff"
+grep -Fq 'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) end' "$handoff"
+if grep -Eq '(redis-cli|image_queue_redis) DEL ' "$handoff" "$workflow"; then
+  echo "deployment must only release its own pause key" >&2
   exit 1
-}
-
-grep -Fq 'redis-cli SET "$IMAGE_QUEUE_PAUSE_KEY" "$RELEASE_SHA" EX 3600' \
-  .github/workflows/deploy-server.yml || {
-  printf 'deployment must pause queue dequeue before draining running jobs\n' >&2
-  exit 1
-}
-
-grep -Fq 'redis-cli DEL "$IMAGE_QUEUE_PAUSE_KEY"' \
-  .github/workflows/deploy-server.yml || {
-  printf 'deployment must always remove the queue pause key\n' >&2
-  exit 1
-}
-
+fi
+grep -Fq 'if ! restore_previous_image || ! resume_image_queue; then' "$handoff"
+grep -Fq 'if [ "$running_jobs" = 0 ]; then' "$handoff"
+last_probe=$(grep -n '^[[:space:]]*probe_custom_route [PG]' "$workflow" | tail -n 1 | cut -d: -f1)
+first_resume=$(grep -n '^[[:space:]]*resume_image_queue' "$workflow" | head -n 1 | cut -d: -f1)
+test "$first_resume" -gt "$last_probe"
+awk '
+  $1 == "pause_image_queue" { pause=NR }
+  $1 == "wait_for_running_image_jobs" { drain=NR }
+  $1 == "create_verified_postgres_backup" { backup=NR }
+  $1 == "trap" && $2 == "rollback_sub2api" && $3 == "EXIT" { rollback=NR }
+  /up -d --no-build --no-deps sub2api/ { start=NR }
+  $1 == "probe_custom_route" { probe=NR }
+  $1 == "trap" && $2 == "-" && $3 == "EXIT" { disarmed=NR }
+  $1 == "resume_image_queue" { resume=NR }
+  END {
+    if (!(pause && pause < drain && drain < backup && backup < rollback && rollback < start &&
+      start < probe && probe < disarmed && disarmed < resume)) {
+      print "invalid image queue handoff order" > "/dev/stderr"
+      exit 1
+    }
+  }
+' "$workflow"
 container_healthy_line=$(grep -nF 'test "$container_health" = "healthy"' \
   .github/workflows/deploy-server.yml | tail -n 1 | cut -d: -f1)
 final_resume_line=$(grep -nF 'resume_image_queue' \
@@ -116,7 +130,7 @@ test "$final_resume_line" -gt "$container_healthy_line" || {
   exit 1
 }
 
-if grep -Fq '"(pending|running)"' .github/workflows/deploy-server.yml; then
+if grep -Fq '"(pending|running)"' "$workflow" "$handoff"; then
   printf 'deployment must wait for running jobs only, not pending jobs\n' >&2
   exit 1
 fi

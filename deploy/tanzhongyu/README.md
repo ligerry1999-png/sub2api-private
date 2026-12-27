@@ -57,9 +57,16 @@ This directory contains the private deployment layer for Sub2API.
 2. Confirm the normal CI and security scan are green for the same commit.
 3. Rehearse database migration and old-image rollback against a restored copy
    of the production PostgreSQL dump.
-4. Confirm there are no running image jobs. Pending jobs stay queued and resume
-   after the new container is healthy.
+4. Confirm that Python 3 is available to read job metadata and that no image
+   jobs are running. Pending jobs resume after the actual image, container
+   health, revision, routes and host configuration have passed their checks.
 5. Only then run the same commit with `deploy=true`.
 
 The workflow must stop before restart if it cannot create and verify a real
 PostgreSQL backup.
+
+The rollout uses the Redis database selected by `REDIS_DB` and an owned,
+one-hour pause. A rollback requires an immutable previous image ID and no
+running or checkpointed unfinished jobs. Inspect any recovery alert immediately,
+including the remaining pause TTL. Verify the proxy and host timers separately.
+See [queue recovery and local rehearsals](../../docs/PRIVATE_IMAGE_JOB_QUEUE_CN.md).
