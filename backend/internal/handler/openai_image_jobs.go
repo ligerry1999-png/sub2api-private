@@ -62,6 +62,7 @@ type openAIImageJobStore struct {
 	mu            sync.RWMutex
 	jobs          map[string]*openAIImageJob
 	cancelFuncs   map[string]context.CancelFunc
+	originTickets sync.Map
 }
 
 type openAIImageJob struct {
@@ -88,6 +89,9 @@ type openAIImageJob struct {
 	StartedAt     *time.Time `json:"started_at,omitempty"`
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
+
+	// Private execution checkpoint. Never expose through imageJobPayload.
+	Origin *service.ImageOriginReceipt `json:"origin,omitempty"`
 }
 
 // openAIImageJobRequest is the durable execution envelope stored beside
@@ -147,6 +151,10 @@ func (h *OpenAIGatewayHandler) CreateImageGenerationJob(c *gin.Context) {
 }
 
 func (h *OpenAIGatewayHandler) GetImageJob(c *gin.Context) {
+	if c.Param("job_id") == "by-submission" {
+		h.getImageJobBySubmission(c)
+		return
+	}
 	job, ok := h.lookupImageJob(c)
 	if !ok {
 		return
@@ -348,15 +356,11 @@ func (h *OpenAIGatewayHandler) createImageJob(c *gin.Context, endpoint string) {
 		}
 		if !claimed {
 			existingJob, exists := h.imageJobStore.get(existing)
-			if !exists {
-				// A process may have died after claiming the Redis key but before the
-				// atomic directory rename. Release only our matching stale mapping.
-				_ = h.imageJobDispatcher.releaseIdempotency(c.Request.Context(), apiKey.ID, endpoint, idempotencyKey, existing)
-				_, claimed, claimErr = h.imageJobDispatcher.claimIdempotency(c.Request.Context(), apiKey.ID, endpoint, idempotencyKey, job.ID)
-				if claimErr != nil || !claimed {
-					h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Image job idempotency state is temporarily unavailable")
-					return
-				}
+			if !exists || existingJob.APIKeyID != apiKey.ID || existingJob.UserID != subject.UserID || existingJob.Endpoint != endpoint {
+				// The first writer may still be persisting the request. Only that
+				// writer may release its claim on a known pre-admission failure.
+				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Image job idempotency state is temporarily unavailable")
+				return
 			} else {
 				if existingJob.RequestHash != "" && existingJob.RequestHash != requestHash {
 					h.errorResponse(c, http.StatusConflict, "invalid_request_error", "Idempotency-Key was already used with a different image request")
@@ -513,6 +517,14 @@ func (h *OpenAIGatewayHandler) forwardImageJob(ctx context.Context, jobID string
 	// synchronous gateway persists it and returns a compact public file URL.
 	req.Header.Set("X-Sub2API-Image-Job-ID", jobID)
 	req.Header.Set("X-Image-Result-Delivery", "file_url")
+	if h.imageJobStore != nil {
+		if job, ok := h.imageJobStore.get(jobID); ok && job.Origin != nil && !job.Origin.CanResume() {
+			return openAIImageJobResult{statusCode: http.StatusBadGateway, outcomeUnknown: true, err: errImageOriginUnavailable}
+		}
+		ticket := h.imageJobStore.newOriginTicket(jobID)
+		defer h.imageJobStore.originTickets.Delete(ticket)
+		req.Header.Set(imageOriginHeader, ticket)
+	}
 
 	client := &http.Client{Timeout: timeout + 15*time.Second}
 	resp, err := client.Do(req)
@@ -1124,6 +1136,7 @@ func (s *openAIImageJobStore) finishStoredResult(jobID string, statusCode int, c
 		}
 		committed = true
 		job.Status = openAIImageJobStatusSuccess
+		job.Origin = nil
 		job.HTTPStatus = statusCode
 		job.ContentType = contentType
 		job.ResultBytes = resultBytes
@@ -1511,6 +1524,10 @@ func cloneOpenAIImageJob(job *openAIImageJob) *openAIImageJob {
 		return nil
 	}
 	clone := *job
+	if job.Origin != nil {
+		v := *job.Origin
+		clone.Origin = &v
+	}
 	if job.GroupID != nil {
 		v := *job.GroupID
 		clone.GroupID = &v

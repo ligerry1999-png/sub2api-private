@@ -227,8 +227,14 @@ func (d *openAIImageJobDispatcher) RunOnce(ctx context.Context) error {
 	if job.NextAttemptAt != nil && time.Now().Before(*job.NextAttemptAt) {
 		return d.queue.RequeueAfter(context.WithoutCancel(ctx), job.ID, time.Until(*job.NextAttemptAt))
 	}
+	if job.Origin != nil && !job.Origin.CanResume() {
+		return d.finishAttempt(context.WithoutCancel(ctx), job, openAIImageJobResult{statusCode: http.StatusBadGateway, outcomeUnknown: true})
+	}
 	request, err := d.store.readRequest(job.ID)
 	if err != nil {
+		if job.Origin != nil {
+			return d.finishAttempt(context.WithoutCancel(ctx), job, openAIImageJobResult{statusCode: http.StatusInternalServerError, outcomeUnknown: true})
+		}
 		d.store.markFailed(job.ID, time.Now(), http.StatusInternalServerError, "Image job request is not available", openAIImageJobErrorInternal, false)
 		return d.queue.Ack(context.WithoutCancel(ctx), job.ID)
 	}
@@ -294,17 +300,27 @@ func (d *openAIImageJobDispatcher) finishAttempt(ctx context.Context, job *openA
 		errorType = openAIImageJobErrorDelivery
 		retryable = false
 	}
+	current, ok := d.store.get(job.ID)
+	localCapacity := !result.outcomeUnknown && !result.deliveryFailed && isRetryableLocalImageJobCapacity(result.statusCode, message)
+	// A restarted worker can fail before it even reaches the original
+	// provider (e.g. revoked credentials). Only an explicit rejection clears
+	// the journal. Local slot waits remain safe while the receipt is live.
+	policyRefusal := result.statusCode == http.StatusBadRequest && strings.Contains(message, "content_policy_violation")
+	if job.Origin != nil && (!ok || current.Origin != nil) && !policyRefusal && !result.deliveryFailed &&
+		(!localCapacity || !job.Origin.CanResume()) {
+		result.outcomeUnknown = true
+		localCapacity = false
+	}
 	if result.outcomeUnknown {
 		message = "Image request outcome unknown; automatic regeneration skipped to avoid duplicate billing"
 		errorType, retryable = openAIImageJobErrorDelivery, false
 	}
-	localCapacity := !result.outcomeUnknown && !result.deliveryFailed && isRetryableLocalImageJobCapacity(result.statusCode, message)
 	if localCapacity {
 		errorType = openAIImageJobErrorRateLimited
 		retryable = true
 	}
 	attempts := job.Attempts
-	if current, ok := d.store.get(job.ID); ok {
+	if ok {
 		attempts = current.Attempts
 	}
 	if retryable && (localCapacity || attempts < d.opts.MaxAttempts) {

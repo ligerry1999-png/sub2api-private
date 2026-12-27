@@ -182,6 +182,12 @@ func (q *fakeOpenAIImageJobQueue) ClaimIdempotency(_ context.Context, scope stri
 	return jobID, true, nil
 }
 
+func (q *fakeOpenAIImageJobQueue) LookupIdempotency(_ context.Context, scope string) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.idempotency[scope], nil
+}
+
 func (q *fakeOpenAIImageJobQueue) ReleaseIdempotency(_ context.Context, scope string, jobID string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

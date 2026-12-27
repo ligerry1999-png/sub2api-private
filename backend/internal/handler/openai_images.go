@@ -161,6 +161,12 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	if !parsed.Stream {
 		requestCtx = service.WithOrderedImages(requestCtx, apiKey.Group, routingModel)
 	}
+	requestCtx, err = h.imageOriginContext(requestCtx, c, subject.UserID, apiKey.ID, body)
+	if err != nil {
+		c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
+		h.errorResponse(c, http.StatusBadGateway, "api_error", errImageOriginUnavailable.Error())
+		return
+	}
 	ordered := service.HasOrderedImages(requestCtx)
 	maxAccountSwitches := service.OrderedImageSwitchLimit(requestCtx, h.maxAccountSwitches)
 	switchCount := 0
