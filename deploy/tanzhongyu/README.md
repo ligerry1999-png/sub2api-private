@@ -34,10 +34,18 @@ This directory contains the private deployment layer for Sub2API.
 - Nginx image uploads: 100 MB request limit and 600-second request-body timeout.
 - Production image worker bridge remains disabled by default; native OAuth
   image generation stays available as the fallback path.
+- Explicitly ordered, non-streaming API key routes get a new 120-second
+  deadline from HTTP 200 for the whole response body and required downloads.
+  On timeout before delivery, advance once to the next eligible account.
+  Observe the original response for up to 20 minutes from the headers, subject
+  to transport limits. Only the winner publishes files and records usage.
+  Join `openai.images.delivery_timeout` and `openai.images.late_result` by
+  `upstream_attempt_id`. Only validated images marked `unused` count as waste.
+  A missing event or `unconfirmed` is not proof of an image or upstream charge.
 - Async image URL delivery saves a private `delivery-source.json` receipt before
   downloading. A download timeout retries the same URL with a fresh 60-second
   attempt deadline, up to three GET attempts in the original forwarding request.
-  A recovered download completes the existing usage, billing, and image-log path.
+  A timely recovered download completes the existing usage, billing, and image-log path.
   After those attempts are exhausted or a process restarts with a receipt,
   the job stops safely with its source available for reconciliation; it does not
   bypass finalization or repeat paid generation automatically.

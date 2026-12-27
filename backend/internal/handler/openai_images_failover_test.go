@@ -112,6 +112,11 @@ func checkImageSwitch(t *testing.T, routes map[string][]int64, want []int64) {
 
 func runImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit int, upstream *openAIImagesFailoverHTTPUpstream) (*httptest.ResponseRecorder, chan *service.UsageLog) {
 	t.Helper()
+	return newImageChain(t, routes, ids, limit, upstream)()
+}
+
+func newImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit int, upstream *openAIImagesFailoverHTTPUpstream) func() (*httptest.ResponseRecorder, chan *service.UsageLog) {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	groupID := int64(3131)
 	accounts := make([]service.Account, len(ids))
@@ -156,8 +161,10 @@ func runImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit i
 	})
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 100})
 
-	handler.Images(c)
-	return rec, usage.created
+	return func() (*httptest.ResponseRecorder, chan *service.UsageLog) {
+		handler.Images(c)
+		return rec, usage.created
+	}
 }
 
 func TestOpenAIGatewayHandlerImages_OrderedChain(t *testing.T) {

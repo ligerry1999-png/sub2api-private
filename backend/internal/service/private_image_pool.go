@@ -169,8 +169,8 @@ func (h *imageCircuits) selectOrdered(ids []int64, accounts []Account, model str
 	return nil, decision, ErrNoAvailableAccounts
 }
 
-// Bound only the wait for response headers. Keep the existing long body
-// download deadline, and never replay a flushed or partially delivered result.
+// Stop the header clock when headers arrive. The separate delivery clock
+// allows late observation without cancelling the underlying HTTP request.
 func imageHeaderBudget(r *http.Request, budget time.Duration) (*http.Request, func() bool, context.CancelFunc) {
 	ctx, cancel := context.WithCancel(r.Context())
 	timer := time.AfterFunc(budget, cancel)

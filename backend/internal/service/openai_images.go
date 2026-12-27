@@ -839,12 +839,17 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	upstreamStart := time.Now()
 	ordered := HasOrderedImages(ctx) && !parsed.Stream
 	var stopHeaderTimer func() bool
+	var cancel context.CancelFunc
 	if ordered {
-		var cancel context.CancelFunc
 		upstreamReq, stopHeaderTimer, cancel = imageHeaderBudget(upstreamReq, 120*time.Second)
-		defer cancel()
+		defer func() {
+			if cancel != nil {
+				cancel()
+			}
+		}()
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	headerTime := time.Now()
 	if stopHeaderTimer != nil {
 		stopHeaderTimer()
 	}
@@ -941,7 +946,21 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		}
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	var wait *orderedImageWait
+	if ordered && resp.StatusCode == http.StatusOK {
+		// Transfer ownership of the response and cancellation to the reader.
+		downloadCtx := upstreamReq.Context()
+		wait = &orderedImageWait{
+			headers: headerTime, cancel: cancel, maxBytes: resolveUpstreamResponseReadLimit(s.cfg),
+			log: attemptLog.With(zap.String("upstream_attempt_id", attemptID),
+				zap.String("image_job_id", imageJobID), zap.Int64("account_id", account.ID)),
+			fetch:    func(url string) ([]byte, error) { return s.fetchOpenAIImageURLBytes(downloadCtx, account, url) },
+			backfill: func(body []byte) []byte { return s.backfillOpenAIImagesB64JSON(downloadCtx, account, parsed, body) },
+		}
+		cancel = nil
+	} else {
+		defer func() { _ = resp.Body.Close() }()
+	}
 
 	var usage OpenAIUsage
 	var imageCount int
@@ -1003,7 +1022,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ImageLogResults:  imageResults,
 		}, nil
 	} else {
-		nonStreamUsage, nonStreamCount, nonStreamSizes, imageResults, err := s.handleOpenAIImagesNonStreamingResponse(upstreamCtx, resp, c, account, parsed)
+		nonStreamUsage, nonStreamCount, nonStreamSizes, imageResults, err := s.handleOpenAIImagesNonStreamingResponse(upstreamCtx, resp, c, account, parsed, wait)
 		if err != nil {
 			return nil, err
 		}
@@ -1192,8 +1211,30 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 	c *gin.Context,
 	account *Account,
 	parsed *OpenAIImagesRequest,
+	waits ...*orderedImageWait,
 ) (OpenAIUsage, int, []string, []ImageLogResult, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	var body []byte
+	var err, preparedErr error
+	delivery := s.openAIImagesResultDeliveryOptions(c, parsed, account)
+	prepared := len(waits) > 0 && waits[0] != nil
+	if prepared {
+		p, timeoutErr := waits[0].receive(resp.Body, delivery)
+		if timeoutErr != nil {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+				Platform: account.Platform, AccountID: account.ID, AccountName: account.Name,
+				UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"),
+				Kind: "failover", Message: "HTTP 200 image delivery exceeded 120 seconds",
+			})
+			return OpenAIUsage{}, 0, nil, nil, timeoutErr
+		}
+		body, err, preparedErr = p.body, p.err, p.deliveryErr
+		if errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+			setOpsUpstreamError(c, http.StatusBadGateway, "upstream response too large", "")
+			openAITooLargeError(c)
+		}
+	} else {
+		body, err = ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
+	}
 	if err != nil {
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			recordOpenAIImagesPostUpstreamDeliveryFailure(c, account, resp, err, nil)
@@ -1232,7 +1273,6 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 			ResponseBody: []byte(`{"error":{"type":"upstream_error","code":"upstream_result_missing","message":"upstream image service unavailable without image output"}}`),
 		}
 	}
-	delivery := s.openAIImagesResultDeliveryOptions(c, parsed, account)
 	if delivery != nil && emptyOpenAIImagesResult(body) {
 		const message = "upstream returned no image output"
 		limit := 1
@@ -1262,13 +1302,16 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 		}
 	}
 	if delivery != nil {
-		deliveredBody, deliveryErr := applyOpenAIImagesFileURLDelivery(body, delivery)
+		deliveredBody, deliveryErr := body, preparedErr
+		if deliveryErr == nil {
+			deliveredBody, deliveryErr = applyOpenAIImagesFileURLDelivery(body, delivery)
+		}
 		if deliveryErr != nil {
 			recordOpenAIImagesPostUpstreamDeliveryFailure(c, account, resp, deliveryErr, body)
 			return OpenAIUsage{}, 0, nil, nil, deliveryErr
 		}
 		body = deliveredBody
-	} else {
+	} else if !prepared {
 		body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
 	}
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)

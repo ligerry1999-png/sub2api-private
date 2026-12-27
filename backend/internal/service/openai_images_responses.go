@@ -1189,6 +1189,26 @@ func buildOpenAIImagesAPIResponseWithDelivery(
 	return out, nil
 }
 
+func preserveImageDeliveryReceipt(body []byte, delivery *openAIImagesResultDeliveryOptions) error {
+	if delivery.JobID != "" && delivery.PreserveSource {
+		// Keep the compact URL response before any download can fail. Base64
+		// responses are already self contained and do not need this checkpoint.
+		needsDownload := false
+		for _, item := range gjson.GetBytes(body, "data").Array() {
+			if value := item.Get("url").String(); strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
+				needsDownload = true
+			}
+		}
+		if needsDownload {
+			if err := saveImageDeliverySource(delivery.DataDir, imageDeliverySource{JobID: delivery.JobID,
+				AccountID: delivery.AccountID, BaseURL: delivery.BaseURL, CreatedAt: time.Now(), Response: body}); err != nil {
+				return fmt.Errorf("preserve image delivery receipt: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
 func applyOpenAIImagesFileURLDelivery(body []byte, delivery *openAIImagesResultDeliveryOptions) ([]byte, error) {
 	if delivery == nil || delivery.Mode != openAIImagesResultDeliveryFileURL {
 		return body, nil
@@ -1201,21 +1221,8 @@ func applyOpenAIImagesFileURLDelivery(body []byte, delivery *openAIImagesResultD
 		return nil, fmt.Errorf("upstream image response has no image data")
 	}
 	createdAt := gjson.GetBytes(body, "created").Int()
-	if delivery.JobID != "" && delivery.PreserveSource {
-		// Keep the compact URL response before any download can fail. Base64
-		// responses are already self contained and do not need this checkpoint.
-		needsDownload := false
-		for _, item := range items.Array() {
-			if value := item.Get("url").String(); strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://") {
-				needsDownload = true
-			}
-		}
-		if needsDownload {
-			if err := saveImageDeliverySource(delivery.DataDir, imageDeliverySource{JobID: delivery.JobID,
-				AccountID: delivery.AccountID, BaseURL: delivery.BaseURL, CreatedAt: time.Now(), Response: body}); err != nil {
-				return nil, fmt.Errorf("preserve image delivery receipt: %w", err)
-			}
-		}
+	if err := preserveImageDeliveryReceipt(body, delivery); err != nil {
+		return nil, err
 	}
 	for index, item := range items.Array() {
 		result, ok := imageLogResultFromJSON([]byte(item.Raw))
