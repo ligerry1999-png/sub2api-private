@@ -1,0 +1,370 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
+)
+
+const (
+	originPollWindow = 30 * time.Minute
+	originTaskLimit  = 2 << 20 // Sub2API offloads images and returns a compact URL.
+)
+
+var (
+	originTaskID    = regexp.MustCompile("^imgtask_[0-9a-f]{16}([0-9a-f]{16})?$")
+	originRequestID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
+)
+
+// ImageOriginReceipt is private job metadata. An empty TaskID means a POST
+// might have left the process without a usable receipt. It never permits replay.
+type ImageOriginReceipt struct {
+	AccountID  int64     `json:"account_id"`
+	Binding    string    `json:"binding"`
+	TaskID     string    `json:"task_id,omitempty"`
+	RequestID  string    `json:"request_id,omitempty"`
+	Started    time.Time `json:"started"`
+	Finalizing bool      `json:"finalizing,omitempty"`
+}
+
+// CanResume permits status reads only within the original order's deadline.
+// The account, origin and current credentials are checked again before GET.
+func (r *ImageOriginReceipt) CanResume() bool {
+	if r == nil || r.AccountID <= 0 || r.Binding == "" || !originTaskID.MatchString(r.TaskID) || r.Finalizing {
+		return false
+	}
+	age := time.Since(r.Started)
+	return age >= 0 && age < originPollWindow
+}
+
+type originJournalKey struct{}
+type imageOriginJournal struct {
+	previous *ImageOriginReceipt
+	save     func(*ImageOriginReceipt) error
+}
+
+// WithImageOriginJournal is installed only by the authenticated internal job
+// worker. A restart must never send a previous order to a new account.
+func WithImageOriginJournal(ctx context.Context, previous *ImageOriginReceipt, save func(*ImageOriginReceipt) error) (context.Context, error) {
+	if previous != nil {
+		ids, _ := ctx.Value(orderedImagesKey{}).([]int64)
+		allowed := false
+		for _, id := range ids {
+			if id == previous.AccountID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed || !previous.CanResume() {
+			return ctx, errImageOriginUncertain
+		}
+		ctx = context.WithValue(ctx, orderedImagesKey{}, []int64{previous.AccountID})
+	}
+	return context.WithValue(ctx, originJournalKey{}, imageOriginJournal{previous, save}), nil
+}
+
+func (j imageOriginJournal) store(receipt *ImageOriginReceipt) error {
+	if j.save == nil {
+		return nil
+	}
+	return j.save(receipt)
+}
+
+func originTaskMatches(task ImageTask, id string) bool {
+	return task.Object == "image.generation.task" && originTaskID.MatchString(id) &&
+		(task.ID == id || task.TaskID == id) && (task.ID == "" || task.ID == id) && (task.TaskID == "" || task.TaskID == id)
+}
+
+// Derive both endpoints from the operator's validated base URL. A response's
+// Location/poll_url is untrusted and must never receive an API key.
+func originTaskRoot(req *http.Request) string {
+	u := *req.URL
+	if u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	for _, suffix := range []string{"/images/generations", "/images/edits"} {
+		if strings.HasSuffix(u.Path, suffix) {
+			u.Path = strings.TrimSuffix(u.Path, suffix) + "/images/tasks/"
+			u.RawPath = ""
+			return u.String()
+		}
+	}
+	return ""
+}
+
+// Extract only a canonical task ID from a 202 receipt. Neither the authority
+// nor any path in a response is ever used to construct the outgoing GET.
+func originLocationID(req *http.Request, root string, resp *http.Response) string {
+	values := resp.Header.Values("Location")
+	if root == "" || resp.StatusCode != http.StatusAccepted || len(values) != 1 {
+		return ""
+	}
+	for _, prefix := range []string{root, strings.TrimPrefix(root, "https://"+req.URL.Host)} {
+		if id, ok := strings.CutPrefix(values[0], prefix); ok && originTaskID.MatchString(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Context, account *Account, req *http.Request, proxyURL, endpoint string, ordered bool) (*http.Response, error) {
+	if !ordered {
+		return s.submitImageAttempt(ctx, c, account, req, proxyURL, endpoint, false)
+	}
+	j, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
+	root := originTaskRoot(req)
+	binding := sha256Hex([]byte(req.URL.String() + "\x00" + req.Header.Get("Authorization")))
+	if prior := j.previous; prior != nil {
+		if root == "" || prior.Binding != binding || prior.AccountID != account.ID {
+			return nil, holdImageOrigin(c)
+		}
+		h := make(http.Header)
+		if originRequestID.MatchString(prior.RequestID) {
+			h.Set("X-Request-Id", prior.RequestID)
+		}
+		return s.pollImageOrigin(ctx, c, account, req, proxyURL, root, *prior, h)
+	}
+	if account.GetExtraString("private_image_task_mode") == "sub2api" {
+		if root == "" {
+			return nil, holdImageOrigin(c)
+		}
+		req.URL.Path += "/async"
+		req.URL.RawPath = ""
+	}
+	receipt := ImageOriginReceipt{AccountID: account.ID, Binding: binding, Started: time.Now().UTC()}
+	if err := j.store(&receipt); err != nil {
+		return nil, holdImageOrigin(c)
+	}
+	resp, err := s.submitImageAttempt(ctx, c, account, req, proxyURL, endpoint, true)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
+		return resp, nil
+	}
+	if resp.StatusCode != http.StatusAccepted && resp.StatusCode < 400 {
+		_ = resp.Body.Close()
+		return nil, holdImageOrigin(c)
+	}
+	// Some gateways retain the original receipt even on an HTTP timeout.
+	// Preserve normal handling of refusals and explicit pre-accept rejections.
+	location := originLocationID(req, root, resp)
+	raw, readErr := readOriginBody(resp)
+	if readErr != nil && location == "" {
+		return nil, holdImageOrigin(c)
+	}
+	var task ImageTask
+	if location != "" && !json.Valid(raw) {
+		// After receiving the acceptance header the connection may break
+		// mid-JSON. Never accept a conflicting identifier from a partial body.
+		for _, field := range []string{"id", "task_id"} {
+			if v := gjson.GetBytes(raw, field); v.Exists() && v.String() != location {
+				return nil, holdImageOrigin(c)
+			}
+		}
+		task = ImageTask{TaskID: location, Object: "image.generation.task", Status: ImageTaskStatusProcessing}
+	} else if json.Unmarshal(raw, &task) != nil || (!strings.HasPrefix(task.ID, "imgtask_") && task.TaskID == "" && task.Object != "image.generation.task") {
+		if resp.StatusCode == http.StatusAccepted {
+			return nil, holdImageOrigin(c)
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return resp, nil
+	}
+	id := task.TaskID
+	if id == "" {
+		id = task.ID
+	}
+	if root == "" || (location != "" && location != id) || !originTaskMatches(task, id) ||
+		task.Status != ImageTaskStatusProcessing || len(task.Result) > 0 || len(task.Error) > 0 || task.ImageURL != "" {
+		return nil, holdImageOrigin(c)
+	}
+	accepted := receipt
+	accepted.TaskID = id
+	if value := resp.Header.Get("X-Request-Id"); originRequestID.MatchString(value) {
+		accepted.RequestID = value
+	}
+	if err := j.store(&accepted); err != nil {
+		return nil, holdImageOrigin(c)
+	}
+	return s.pollImageOrigin(ctx, c, account, req, proxyURL, root, accepted, resp.Header)
+}
+
+func readOriginBody(resp *http.Response) ([]byte, error) {
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, originTaskLimit+1))
+	if err != nil || len(raw) > originTaskLimit {
+		return raw, errImageOriginUncertain
+	}
+	return raw, nil
+}
+
+func (s *OpenAIGatewayService) pollImageOrigin(ctx context.Context, c *gin.Context, account *Account, submit *http.Request, proxyURL, root string, receipt ImageOriginReceipt, headers http.Header) (*http.Response, error) {
+	ctx, cancel := context.WithDeadline(ctx, receipt.Started.Add(originPollWindow))
+	defer cancel()
+	polls, failures := 0, 0
+	outcome := "unknown"
+	defer func() {
+		logger.FromContext(c.Request.Context()).Info("openai.images.origin_lookup",
+			zap.Int64("account_id", account.ID), zap.String("image_job_id", safeImageJobID(c)),
+			zap.String("outcome", outcome), zap.Int("reads", polls),
+			zap.Int64("elapsed_ms", time.Since(receipt.Started).Milliseconds()))
+	}()
+	delay := originRetryAfter(headers)
+	for {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, holdImageOrigin(c)
+			case <-time.After(delay):
+			}
+		}
+		if ctx.Err() != nil {
+			return nil, holdImageOrigin(c)
+		}
+		polls++
+		task, retry, err := s.readImageOrigin(ctx, account, submit, proxyURL, root+receipt.TaskID)
+		delay = originPollDelay(time.Since(receipt.Started))
+		if retry > delay {
+			delay = retry
+		}
+		if err != nil {
+			failures++
+			if retry == 0 || failures >= 4 {
+				return nil, holdImageOrigin(c)
+			}
+			continue
+		}
+		failures = 0
+		if !originTaskMatches(task, receipt.TaskID) {
+			return nil, holdImageOrigin(c)
+		}
+		switch task.Status {
+		case ImageTaskStatusProcessing:
+			if len(task.Error) > 0 || len(task.Result) > 0 || task.ImageURL != "" {
+				return nil, holdImageOrigin(c)
+			}
+		case ImageTaskStatusFailed:
+			if len(task.Result) > 0 || task.ImageURL != "" || !gjson.ParseBytes(task.Error).IsObject() {
+				return nil, holdImageOrigin(c)
+			}
+			wrapped := append(append([]byte(`{"error":`), task.Error...), '}')
+			if refusal := orderedImageRefusal(wrapped); refusal != nil {
+				outcome = "refused"
+				writeOpenAIImagesUpstreamErrorResponse(c, refusal)
+				return nil, refusal
+			}
+			// A storage failure may come AFTER generation. Only an explicit
+			// capacity rejection is proof that no image was commissioned.
+			kind := gjson.GetBytes(task.Error, "type").String()
+			if task.HTTPStatus == http.StatusTooManyRequests && (kind == "rate_limit_error" || kind == "rate_limit_exceeded") &&
+				!orderedImageOutcomeUnknown(task.HTTPStatus, wrapped) {
+				outcome = "rejected"
+				return nil, &UpstreamFailoverError{StatusCode: task.HTTPStatus, Source: "private_image_task_rejected"}
+			}
+			return nil, holdImageOrigin(c)
+		case ImageTaskStatusCompleted:
+			images := gjson.GetBytes(task.Result, "data")
+			if task.HTTPStatus != http.StatusOK || len(task.Error) > 0 || !images.IsArray() || len(images.Array()) == 0 ||
+				gjson.GetBytes(task.Result, "error").Exists() {
+				return nil, holdImageOrigin(c)
+			}
+			for _, item := range images.Array() {
+				if _, ok := imageLogResultFromJSON([]byte(item.Raw)); !ok {
+					return nil, holdImageOrigin(c)
+				}
+			}
+			// Another worker must not finalize usage a second time if this
+			// process is interrupted after returning the completed image.
+			journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
+			receipt.Finalizing = true
+			if journal.store(&receipt) != nil {
+				return nil, holdImageOrigin(c)
+			}
+			// Use the POST's identifiers for billing. Never treat a status GET
+			// as another generated image or forward its request ID to the caller.
+			h := headers.Clone()
+			if h == nil {
+				h = make(http.Header)
+			}
+			for _, k := range []string{"Location", "Retry-After", "Content-Length", "Content-Encoding", "Transfer-Encoding"} {
+				h.Del(k)
+			}
+			h.Set("Content-Type", "application/json")
+			outcome = "recovered"
+			return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(bytes.NewReader(task.Result))}, nil
+		default:
+			return nil, holdImageOrigin(c)
+		}
+	}
+}
+
+func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Account, submit *http.Request, proxyURL, endpoint string) (ImageTask, time.Duration, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	ctx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI))
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return ImageTask{}, 0, errImageOriginUncertain
+	}
+	r.Header.Set("Authorization", submit.Header.Get("Authorization"))
+	r.Header.Set("Accept", "application/json")
+	r.Header.Set("Cache-Control", "no-cache")
+	if ua := submit.UserAgent(); ua != "" {
+		r.Header.Set("User-Agent", ua)
+	}
+	resp, err := s.doOpenAIUpstream(r, proxyURL, account)
+	if err != nil {
+		return ImageTask{}, 3 * time.Second, errImageOriginUncertain
+	}
+	retry := originRetryAfter(resp.Header)
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		if resp.StatusCode == 429 || resp.StatusCode == 408 || resp.StatusCode >= 500 {
+			if retry < 3*time.Second {
+				retry = 3 * time.Second
+			}
+			return ImageTask{}, retry, errImageOriginUncertain
+		}
+		return ImageTask{}, 0, errImageOriginUncertain
+	}
+	body, err := readOriginBody(resp)
+	if err != nil {
+		return ImageTask{}, 3 * time.Second, err
+	}
+	var task ImageTask
+	if err = json.Unmarshal(body, &task); err != nil {
+		return ImageTask{}, 0, errImageOriginUncertain
+	}
+	return task, retry, nil
+}
+
+func originPollDelay(elapsed time.Duration) time.Duration {
+	switch {
+	case elapsed >= 10*time.Minute:
+		return 30 * time.Second
+	case elapsed >= 5*time.Minute:
+		return 15 * time.Second
+	case elapsed >= time.Minute:
+		return 6 * time.Second
+	default:
+		return 3 * time.Second
+	}
+}
+
+func originRetryAfter(h http.Header) time.Duration {
+	if n, err := strconv.Atoi(h.Get("Retry-After")); err == nil && n > 0 {
+		return time.Duration(min(n, 60)) * time.Second
+	}
+	return 0
+}

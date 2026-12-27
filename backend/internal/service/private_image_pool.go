@@ -89,7 +89,7 @@ func (h *imageCircuits) allow(k imagePoolKey, now time.Time) bool {
 	if now.Before(st.until) || now.Before(st.probeUntil) {
 		return false
 	}
-	st.probeUntil = now.Add(130 * time.Second)
+	st.probeUntil = now.Add(orderedImageHeaderWait + 10*time.Second)
 	h.state[k] = st
 	return true
 }
@@ -115,6 +115,10 @@ func ReportOrderedImage(ctx context.Context, id int64, model string, result *Ope
 		return
 	}
 	var fail *UpstreamFailoverError
+	if errors.Is(err, errImageOriginUncertain) {
+		privateImageHealth.result(k, time.Now(), false)
+		return
+	}
 	if errors.As(err, &fail) {
 		fail.RetryableOnSameAccount = false
 		if fail.StatusCode == 429 || fail.StatusCode >= 500 || fail.StatusCode == 402 || fail.StatusCode == 401 {

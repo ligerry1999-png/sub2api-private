@@ -12,7 +12,6 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/textproto"
 	"os"
@@ -763,9 +762,26 @@ func (s *OpenAIGatewayService) ForwardImages(
 	if parsed == nil {
 		return nil, fmt.Errorf("parsed images request is required")
 	}
+	journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
+	if journal.previous != nil && (account.Type != AccountTypeAPIKey || parsed.Stream || !HasOrderedImages(ctx)) {
+		return nil, holdImageOrigin(c)
+	}
 	switch account.Type {
 	case AccountTypeAPIKey:
-		return s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
+		result, err := s.forwardOpenAIImagesAPIKey(ctx, c, account, body, parsed, channelMappedModel)
+		var safe *UpstreamFailoverError
+		if errors.As(err, &safe) {
+			// A delivery timeout follows HTTP 200 and may already be paid.
+			// Keep the durable job checkpoint even if a direct request would
+			// normally switch accounts. The observer can only log late results.
+			if journal.save != nil && safe.Source == "private_image_delivery_timeout" {
+				return nil, holdImageOrigin(c)
+			}
+			if journal.store(nil) != nil {
+				return nil, holdImageOrigin(c)
+			}
+		}
+		return result, err
 	case AccountTypeOAuth, AccountTypeSetupToken:
 		return s.forwardOpenAIImagesOAuth(ctx, c, account, parsed, channelMappedModel)
 	default:
@@ -827,70 +843,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
-	attemptID := uuid.NewString()
-	imageJobID := safeImageJobID(c)
-	attemptLog := logger.FromContext(c.Request.Context())
-	attemptLog.Info("openai.images.upstream_attempt_started",
-		zap.String("upstream_attempt_id", attemptID),
-		zap.String("image_job_id", imageJobID),
-		zap.Int64("account_id", account.ID),
-		zap.String("endpoint", parsed.Endpoint),
-	)
-	upstreamStart := time.Now()
 	ordered := HasOrderedImages(ctx) && !parsed.Stream
-	var stopHeaderTimer func() bool
-	var cancel context.CancelFunc
-	if ordered {
-		upstreamReq, stopHeaderTimer, cancel = imageHeaderBudget(upstreamReq, 120*time.Second)
-		defer func() {
-			if cancel != nil {
-				cancel()
-			}
-		}()
-	}
-	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
-	headerTime := time.Now()
-	if stopHeaderTimer != nil {
-		stopHeaderTimer()
-	}
-	upstreamDuration := time.Since(upstreamStart)
-	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, upstreamDuration.Milliseconds())
+	resp, err := s.requestImageOrigin(ctx, c, account, upstreamReq, proxyURL, parsed.Endpoint, ordered)
 	if err != nil {
-		attemptLog.Warn("openai.images.upstream_attempt_completed",
-			zap.String("upstream_attempt_id", attemptID),
-			zap.String("image_job_id", imageJobID),
-			zap.Int64("account_id", account.ID),
-			zap.String("outcome", "transport_error"),
-			zap.Int64("duration_ms", upstreamDuration.Milliseconds()),
-		)
-		safeErr := sanitizeUpstreamErrorMessage(err.Error())
-		setOpsUpstreamError(c, 0, safeErr, "")
-		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
-			ProxyID:            opsUpstreamProxyID(account),
-			ProxyName:          opsUpstreamProxyName(account),
-			Platform:           account.Platform,
-			AccountID:          account.ID,
-			AccountName:        account.Name,
-			UpstreamStatusCode: 0,
-			UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
-			Kind:               "request_error",
-			Message:            safeErr,
-		})
-		if ordered && ctx.Err() == nil {
-			return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport"}
-		}
-		markImageOutcomeUnknown(c, err)
-		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
+		return nil, err
 	}
-	attemptLog.Info("openai.images.upstream_attempt_completed",
-		zap.String("upstream_attempt_id", attemptID),
-		zap.String("image_job_id", imageJobID),
-		zap.Int64("account_id", account.ID),
-		zap.String("outcome", "http_response"),
-		zap.Int("upstream_status_code", resp.StatusCode),
-		zap.String("upstream_request_id", resp.Header.Get("x-request-id")),
-		zap.Int64("duration_ms", upstreamDuration.Milliseconds()),
-	)
 	if resp.StatusCode >= 400 {
 		respBody := s.readUpstreamErrorBody(resp)
 		_ = resp.Body.Close()
@@ -903,6 +860,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 				_ = resp.Body.Close()
 				writeOpenAIImagesUpstreamErrorResponse(c, refusal)
 				return nil, refusal
+			}
+			if orderedImageOutcomeUnknown(resp.StatusCode, respBody) {
+				_ = resp.Body.Close()
+				return nil, holdImageOrigin(c)
 			}
 		}
 		if isOpenAIImagesInsufficientBalance(respBody) {
@@ -947,17 +908,16 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		return s.handleOpenAIImagesErrorResponse(upstreamCtx, resp, c, account, upstreamModel)
 	}
 	var wait *orderedImageWait
-	if ordered && resp.StatusCode == http.StatusOK {
-		// Transfer ownership of the response and cancellation to the reader.
-		downloadCtx := upstreamReq.Context()
-		wait = &orderedImageWait{
-			headers: headerTime, cancel: cancel, maxBytes: resolveUpstreamResponseReadLimit(s.cfg),
-			log: attemptLog.With(zap.String("upstream_attempt_id", attemptID),
-				zap.String("image_job_id", imageJobID), zap.Int64("account_id", account.ID)),
-			fetch:    func(url string) ([]byte, error) { return s.fetchOpenAIImageURLBytes(downloadCtx, account, url) },
-			backfill: func(body []byte) []byte { return s.backfillOpenAIImagesB64JSON(downloadCtx, account, parsed, body) },
+	if attempt, ok := resp.Body.(imageAttemptBody); ok && resp.StatusCode == http.StatusOK {
+		// Only a live POST owns a transport deadline. A recovered async
+		// result is already buffered and must never initiate a new attempt.
+		wait = &attempt.wait
+		wait.fetch = func(url string) ([]byte, error) {
+			return s.fetchOpenAIImageURLBytes(attempt.ctx, account, url)
 		}
-		cancel = nil
+		wait.backfill = func(body []byte) []byte {
+			return s.backfillOpenAIImagesB64JSON(attempt.ctx, account, parsed, body)
+		}
 	} else {
 		defer func() { _ = resp.Body.Close() }()
 	}
@@ -1047,6 +1007,90 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			ImageLogResults:  imageResults,
 		}, nil
 	}
+}
+
+// submitImageAttempt logs only physical POSTs. Resume and status lookups
+// must not create fictitious attempts in accounting.
+func (s *OpenAIGatewayService) submitImageAttempt(ctx context.Context, c *gin.Context, account *Account, upstreamReq *http.Request, proxyURL, endpoint string, ordered bool) (*http.Response, error) {
+	attemptID := uuid.NewString()
+	imageJobID := safeImageJobID(c)
+	attemptLog := logger.FromContext(c.Request.Context())
+	attemptLog.Info("openai.images.upstream_attempt_started",
+		zap.String("upstream_attempt_id", attemptID),
+		zap.String("image_job_id", imageJobID),
+		zap.Int64("account_id", account.ID),
+		zap.String("endpoint", endpoint),
+	)
+	upstreamStart := time.Now()
+	var stopHeaderTimer func() bool
+	var cancel context.CancelFunc
+	if ordered {
+		upstreamReq = upstreamReq.WithContext(WithHTTPUpstreamRedirectsDisabled(upstreamReq.Context()))
+		upstreamReq, stopHeaderTimer, cancel = imageHeaderBudget(upstreamReq, orderedImageHeaderWait)
+	}
+	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	if stopHeaderTimer != nil {
+		stopHeaderTimer()
+		if err != nil || resp == nil || resp.Body == nil {
+			cancel()
+		} else {
+			// Do returns on headers. Cancel only after the receipt/image is read.
+			resp.Body = imageAttemptBody{
+				ReadCloser: resp.Body, ctx: upstreamReq.Context(),
+				wait: orderedImageWait{
+					headers: time.Now(), cancel: cancel, maxBytes: resolveUpstreamResponseReadLimit(s.cfg),
+					log: attemptLog.With(zap.String("upstream_attempt_id", attemptID),
+						zap.String("image_job_id", imageJobID), zap.Int64("account_id", account.ID)),
+				},
+			}
+		}
+	}
+	upstreamDuration := time.Since(upstreamStart)
+	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, upstreamDuration.Milliseconds())
+	if err != nil {
+		attemptLog.Warn("openai.images.upstream_attempt_completed",
+			zap.String("upstream_attempt_id", attemptID),
+			zap.String("image_job_id", imageJobID),
+			zap.Int64("account_id", account.ID),
+			zap.String("outcome", "transport_error"),
+			zap.Int64("duration_ms", upstreamDuration.Milliseconds()),
+		)
+		safeErr := sanitizeUpstreamErrorMessage(err.Error())
+		setOpsUpstreamError(c, 0, safeErr, "")
+		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+			ProxyID:            opsUpstreamProxyID(account),
+			ProxyName:          opsUpstreamProxyName(account),
+			Platform:           account.Platform,
+			AccountID:          account.ID,
+			AccountName:        account.Name,
+			UpstreamStatusCode: 0,
+			UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+			Kind:               "request_error",
+			Message:            safeErr,
+		})
+		if ordered {
+			if !imageDialFailed(err) {
+				return nil, holdImageOrigin(c)
+			}
+			if ctx.Err() == nil {
+				return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport"}
+			}
+		}
+		markImageOutcomeUnknown(c, err)
+		return nil, fmt.Errorf("upstream request failed: %s", safeErr)
+	}
+	attemptLog.Info("openai.images.upstream_attempt_completed",
+		zap.String("upstream_attempt_id", attemptID),
+		zap.String("image_job_id", imageJobID),
+		zap.Int64("account_id", account.ID),
+		zap.String("outcome", "http_response"),
+		zap.Int("upstream_status_code", resp.StatusCode),
+		zap.String("upstream_request_id", resp.Header.Get("x-request-id")),
+		zap.Strings("billing_refs", imageBillingReferences(resp.Header)),
+		imageTimeoutRay(resp.StatusCode, resp.Header),
+		zap.Int64("duration_ms", upstreamDuration.Milliseconds()),
+	)
+	return resp, nil
 }
 
 func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
@@ -1245,6 +1289,9 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 		if refusal := orderedImageRefusal(body); refusal != nil {
 			writeOpenAIImagesUpstreamErrorResponse(c, refusal)
 			return OpenAIUsage{}, 0, nil, nil, refusal
+		}
+		if orderedImageOutcomeUnknown(resp.StatusCode, body) {
+			return OpenAIUsage{}, 0, nil, nil, holdImageOrigin(c)
 		}
 	}
 	if transientOpenAIImagesBusinessFailure(body) {
@@ -2406,8 +2453,7 @@ func (s *OpenAIGatewayService) openAIImageDrainTimeout() time.Duration {
 // A confirmed dial failure is safe to retry. A lost reply after a paid
 // POST is ambiguous, so the async worker must not regenerate the image.
 func markImageOutcomeUnknown(c *gin.Context, err error) {
-	var op *net.OpError
-	if c == nil || (errors.As(err, &op) && op.Op == "dial") {
+	if c == nil || imageDialFailed(err) {
 		return
 	}
 	c.Header(OpenAIImagesOutcomeUnknownHeader, "true")

@@ -290,6 +290,21 @@ func (q *redisOpenAIImageJobQueue) ClaimIdempotency(ctx context.Context, scope s
 	return existing, flag == 1, nil
 }
 
+// LookupIdempotency never claims, renews or deletes an admission key.
+func (q *redisOpenAIImageJobQueue) LookupIdempotency(ctx context.Context, scope string) (string, error) {
+	if q == nil || q.rdb == nil || strings.TrimSpace(scope) == "" {
+		return "", errors.New("invalid image job lookup")
+	}
+	jobID, err := q.rdb.Get(ctx, q.idempotencyRedisKey(scope)).Result()
+	if errors.Is(err, redis.Nil) {
+		return "", nil
+	}
+	if err != nil || !isSafeOpenAIImageJobID(jobID) {
+		return "", errors.New("image job lookup unavailable")
+	}
+	return jobID, nil
+}
+
 func (q *redisOpenAIImageJobQueue) ReleaseIdempotency(ctx context.Context, scope string, jobID string) error {
 	if q == nil || q.rdb == nil || strings.TrimSpace(scope) == "" || !isSafeOpenAIImageJobID(jobID) {
 		return errors.New("invalid openai image job idempotency request")
