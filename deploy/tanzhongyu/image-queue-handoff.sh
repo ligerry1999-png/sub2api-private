@@ -40,6 +40,8 @@ resume_image_queue() {
 resume_queue_on_pre_restart_failure() {
   local exit_code="$?"
   trap - EXIT
+  # Only the explicit completion block may report a successful rollout.
+  if [ "$exit_code" = 0 ]; then exit_code=1; fi
   resume_image_queue || echo "Queue resume was not confirmed. Inspect the pause key." >&2
   exit "$exit_code"
 }
@@ -99,6 +101,7 @@ restore_previous_image() {
 rollback_sub2api() {
   local exit_code="$?"
   trap - EXIT
+  if [ "$exit_code" = 0 ]; then exit_code=1; fi
   echo "Deployment failed. Checking whether it is safe to restore the previous image."
   echo "Database backup retained at: ${POSTGRES_BACKUP_FILE:-unknown}"
   if ! restore_previous_image || ! resume_image_queue; then

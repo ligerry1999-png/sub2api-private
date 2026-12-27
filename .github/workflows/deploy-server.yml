@@ -372,10 +372,13 @@ jobs:
           docker compose --env-file "$RUNTIME_DIR/.env" -p tanzhongyu -f docker-compose.yml ps
           test "$(docker inspect --format '{{.Image}}' sub2api-private)" = "$next_id"
           test "$(docker inspect --format '{{.State.Health.Status}}' sub2api-private)" = "healthy"
-          require_queue_pause
-          # No automatic rollback after dequeue can resume, even if the reply is lost.
-          trap - EXIT
-          echo "Database backup retained at: $POSTGRES_BACKUP_FILE"
-          resume_image_queue || { echo "ALERT: Verify queue pause ownership and TTL immediately." >&2; exit 1; }
+          # Parse the whole completion block before disarming rollback. A truncated
+          # script must not look successful or restore old code after resumption.
+          {
+            require_queue_pause
+            echo "Database backup retained at: $POSTGRES_BACKUP_FILE"
+            trap - EXIT
+            resume_image_queue || { echo "ALERT: Verify queue pause ownership and TTL immediately." >&2; exit 1; }
+          }
           docker image prune -f >/dev/null || true
           REMOTE

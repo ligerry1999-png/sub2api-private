@@ -54,6 +54,7 @@ pause_image_queue
 record pause
 wait_for_running_image_jobs
 if [ "$fault" = backup ]; then exit 6; fi
+if [ "$fault" = incomplete ]; then exit 0; fi
 if [ "$fault" = expire ]; then redis -n 3 EXPIRE paused 10 >/dev/null; fi
 require_queue_pause
 trap rollback_sub2api EXIT
@@ -67,6 +68,7 @@ case "$fault" in
     ;;
   steal) redis -n 3 SET paused other-owner >/dev/null; false ;;
   probe) exit 13 ;;
+  truncated) exit 0 ;;
   *) false ;;
 esac
 '''
@@ -123,7 +125,7 @@ class Handoff(unittest.TestCase):
             self.assertGreater(int(self.redis(3, "TTL", "paused")), 0)
         else:
             self.assertEqual(actual, owner)
-        self.assertEqual("Previous Sub2API image restored" in log, fault == "probe", log)
+        self.assertEqual("Previous Sub2API image restored" in log, fault in ("probe", "truncated"), log)
         self.assertNotIn("private-value", log)
         return log
 
@@ -140,6 +142,12 @@ class Handoff(unittest.TestCase):
 
     def test_backup_failure(self):
         self.exercise("backup", "pause", code=6)
+
+    def test_incomplete_script_before_backup_cannot_claim_success(self):
+        self.exercise("incomplete", "pause")
+
+    def test_truncated_script_after_restart_cannot_claim_success(self):
+        self.exercise("truncated", "pause candidate env start health")
 
     def test_busy(self):
         self.exercise("busy", "", owner="other-owner")
