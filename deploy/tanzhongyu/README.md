@@ -10,8 +10,10 @@ This directory contains the private deployment layer for Sub2API.
   that the image can be built.
 - A production deployment requires an explicit `deploy=true` run after CI,
   security scans, database rehearsal, and a running-image-job drain check have
-  passed. The workflow temporarily pauses queue dequeue while continuing to
-  accept pending jobs, so durable pending work does not block a deployment.
+  passed. The running service can still accept pending jobs while dequeue is
+  paused. Replacing a single container can interrupt HTTP access. Coordinate
+  with the factory to pause new claims and drain its active jobs first. Keep
+  its Web intake open and release its claim lock only after relay verification.
 - The server only receives the release files and prebuilt image, runs
   `docker load`, then restarts the Sub2API container.
 - Application files, PostgreSQL, and Redis use fixed paths under
@@ -34,7 +36,7 @@ This directory contains the private deployment layer for Sub2API.
 - Nginx image uploads: 100 MB request limit and 600-second request-body timeout.
 - Production image worker bridge remains disabled by default; native OAuth
   image generation stays available as the fallback path.
-- Explicitly ordered, non-streaming API key routes get a new 120-second
+- Direct, explicitly ordered, non-streaming API key routes get a new 120-second
   deadline from HTTP 200 for the whole response body and required downloads.
   On timeout before delivery, advance once to the next eligible account.
   Observe the original response for up to 20 minutes from the headers, subject
@@ -42,6 +44,9 @@ This directory contains the private deployment layer for Sub2API.
   Join `openai.images.delivery_timeout` and `openai.images.late_result` by
   `upstream_attempt_id`. Only validated images marked `unused` count as waste.
   A missing event or `unconfirmed` is not proof of an image or upstream charge.
+  For a queued request with a durable upstream submission checkpoint, resolve
+  the recorded attempt or stop. A late response alone cannot authorize a new
+  paid submission.
 - Async image URL delivery saves a private `delivery-source.json` receipt before
   downloading. A download timeout retries the same URL with a fresh 60-second
   attempt deadline, up to three GET attempts in the original forwarding request.
@@ -57,9 +62,16 @@ This directory contains the private deployment layer for Sub2API.
 2. Confirm the normal CI and security scan are green for the same commit.
 3. Rehearse database migration and old-image rollback against a restored copy
    of the production PostgreSQL dump.
-4. Confirm there are no running image jobs. Pending jobs stay queued and resume
-   after the new container is healthy.
+4. Confirm that Python 3 is available to read job metadata and that no image
+   jobs are running. Pending jobs resume after the actual image, container
+   health, revision, routes and host configuration have passed their checks.
 5. Only then run the same commit with `deploy=true`.
 
 The workflow must stop before restart if it cannot create and verify a real
 PostgreSQL backup.
+
+The rollout uses the Redis database selected by `REDIS_DB` and an owned,
+one-hour pause. A rollback requires an immutable previous image ID and no
+running or checkpointed unfinished jobs. Inspect any recovery alert immediately,
+including the remaining pause TTL. Verify the proxy and host timers separately.
+See [queue recovery and local rehearsals](../../docs/PRIVATE_IMAGE_JOB_QUEUE_CN.md).

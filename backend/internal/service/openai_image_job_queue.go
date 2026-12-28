@@ -28,5 +28,6 @@ type OpenAIImageJobQueue interface {
 	Resume(ctx context.Context) error
 	IsPaused(ctx context.Context) (bool, error)
 	ClaimIdempotency(ctx context.Context, scope string, jobID string) (existing string, claimed bool, err error)
+	LookupIdempotency(ctx context.Context, scope string) (string, error)
 	ReleaseIdempotency(ctx context.Context, scope string, jobID string) error
 }

@@ -1,0 +1,219 @@
+//go:build unit
+
+package handler
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
+)
+
+const imageJobUpstreamTask = "imgtask_c03718dce06e4b4bbf33867f23243b95"
+const imageJobPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2XkAAAAASUVORK5CYII="
+
+type jobOriginFixture struct {
+	service.HTTPUpstream
+	mu       sync.Mutex
+	t        *testing.T
+	messages []string
+	first    int64
+	scenario string
+	store    *openAIImageJobStore
+	vendor   *gin.Engine
+}
+
+func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages = append(f.messages, fmt.Sprintf("%d %s %s", id-f.first, req.Method, req.URL.Path))
+	assert.Empty(f.t, req.Header.Get(imageOriginHeader))
+	assert.Empty(f.t, req.Header.Get("X-Sub2API-Image-Job-ID"))
+	job, ok := f.store.get("imgjob_flow")
+	if !assert.True(f.t, ok) || !assert.NotNil(f.t, job.Origin) {
+		return nil, io.ErrClosedPipe
+	}
+	assert.Equal(f.t, id, job.Origin.AccountID)
+	if req.URL.Host == "cdn.example.com" {
+		assert.Empty(f.t, req.Header.Get("Authorization"))
+		assert.Equal(f.t, "GET", req.Method)
+		b, _ := base64.StdEncoding.DecodeString(imageJobPNG)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
+	}
+	assert.Equal(f.t, "Bearer fake-only", req.Header.Get("Authorization"))
+	assert.Equal(f.t, "api.openai.com", req.URL.Host)
+	if f.vendor != nil && id == f.first {
+		if req.Method == http.MethodGet {
+			assert.Equal(f.t, "/v1/images/tasks/"+job.Origin.TaskID, req.URL.Path)
+			assert.NotEmpty(f.t, job.Origin.TaskID)
+		}
+		rec := httptest.NewRecorder()
+		f.vendor.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	}
+	status := 200
+	body := `{"data":[{"b64_json":"` + imageJobPNG + `"}]}`
+	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"submit-id"}}
+	if id == f.first {
+		fields := `"object":"image.generation.task","id":"` + imageJobUpstreamTask + `"`
+		if req.Method == http.MethodPost {
+			assert.Empty(f.t, job.Origin.TaskID)
+			switch f.scenario {
+			case "timeout":
+				status, body = 524, "timeout"
+			case "dial":
+				return nil, &net.OpError{Op: "dial", Err: context.DeadlineExceeded}
+			default:
+				status, body = 202, `{`+fields+`,"status":"processing"}`
+			}
+		} else {
+			assert.Equal(f.t, imageJobUpstreamTask, job.Origin.TaskID)
+			header.Set("X-Request-Id", "poll-id")
+			switch f.scenario {
+			case "rate":
+				body = `{` + fields + `,"status":"failed","http_status":429,"error":{"type":"rate_limit_error"}}`
+			case "missing":
+				status, body = 404, "not found"
+			case "storage":
+				body = `{` + fields + `,"status":"failed","http_status":502,"error":{"message":"failed to store generated image"}}`
+			default:
+				body = `{` + fields + `,"status":"completed","http_status":200,"result":{"data":[{"url":"https://cdn.example.com/result.png?private=only"}]}}`
+			}
+		}
+	}
+	return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+// Exercise both sides of the Sub2API task protocol. Replace only the final
+// vendor's image generation and storage, using the real submission and GET.
+func localTaskSupplier() *gin.Engine {
+	store := &asyncImageMemoryStore{tasks: make(map[string]*service.ImageTaskRecord)}
+	h := &AsyncImageHandler{tasks: service.NewImageTaskServiceWithUploader(store, nil, time.Hour, time.Minute)}
+	h.execute = func(_ string, c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"data": []gin.H{{"url": "https://cdn.example.com/result.png"}}})
+	}
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		group := &service.Group{ID: 33, Platform: service.PlatformOpenAI, AllowImageGeneration: true}
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 25, UserID: 17, GroupID: &group.ID, Group: group})
+		c.Next()
+	})
+	router.POST("/v1/images/generations/async", h.Submit)
+	router.GET("/v1/images/tasks/:task_id", h.Get)
+	return router
+}
+
+// Use real local HTTP between worker and gateway. Only the supplier is simulated.
+func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
+	const post = "0 POST /v1/images/generations/async"
+	const poll = "0 GET /v1/images/tasks/" + imageJobUpstreamTask
+	const fallback = "1 POST /v1/images/generations"
+	for i, tc := range []struct {
+		name      string
+		expected  []string
+		delivered bool
+	}{
+		{"completed", []string{post, poll, "0 GET /result.png"}, true},
+		{"protocol", []string{post, poll, "0 GET /result.png"}, true},
+		{"timeout", []string{post}, false},
+		{"rate", []string{post, poll, fallback}, true},
+		{"dial", []string{post, fallback}, true},
+		{"storage", []string{post, poll}, false},
+		{"missing", []string{post, poll}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := int64(33000 + 2*i)
+			ids := []int64{first, first + 1}
+			upstream := &jobOriginFixture{first: first, t: t, scenario: tc.name}
+			if tc.name == "protocol" {
+				upstream.vendor = localTaskSupplier()
+			}
+			accounts := make([]service.Account, 2)
+			for j, id := range ids {
+				accounts[j] = service.Account{ID: id, Name: "private", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: j, Credentials: map[string]any{"api_key": "fake-only"}}
+			}
+			accounts[0].Extra = map[string]any{"private_image_task_mode": "sub2api"}
+			slots := &helperConcurrencyCacheStub{userSeq: []bool{true}, accountSeq: []bool{true, true}}
+			h, usage := imageChainTestHandler(t, accounts, 3, upstream, service.NewConcurrencyService(slots))
+			store, queue, d, done := newOpenAIImageJobDispatcherTest(t, 1)
+			defer done()
+			h.imageJobStore = store
+			h.cfg.Pricing.DataDir = d.h.cfg.Pricing.DataDir
+			upstream.store = store
+			engine := gin.New()
+			engine.POST("/v1/images/generations", func(c *gin.Context) {
+				gid := int64(3131)
+				c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
+					ID: 22, UserID: 11, GroupID: &gid, User: &service.User{ID: 11}, Group: &service.Group{ID: gid, AllowImageGeneration: true,
+						ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}},
+				})
+				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 11, Concurrency: 1})
+				h.Images(c)
+			})
+			server := httptest.NewServer(engine)
+			defer server.Close()
+			h.cfg.Server.Port = server.Listener.Addr().(*net.TCPAddr).Port
+			job := enqueueFakeOpenAIImageJob(t, store, queue, "imgjob_flow")
+			d.execute = func(ctx context.Context, j *openAIImageJob, r *openAIImageJobRequest) openAIImageJobResult {
+				return h.forwardImageJob(ctx, j.ID, r.Endpoint, r.Body, http.Header{"Content-Type": {r.ContentType}}, 5*time.Second)
+			}
+			require.NoError(t, d.RunOnce(t.Context()))
+			requireOpenAIImageJobQueueEmpty(t, queue)
+			after, ok := store.get(job.ID)
+			require.True(t, ok)
+			require.Equal(t, 1, after.Attempts)
+			upstream.mu.Lock()
+			got := append([]string(nil), upstream.messages...)
+			upstream.mu.Unlock()
+			if tc.name == "protocol" && len(got) >= 2 {
+				require.Regexp(t, "^0 GET /v1/images/tasks/imgtask_[a-f0-9]{32}$", got[1])
+				got[1] = poll // the real service generates a different ID each time
+			}
+			require.Equal(t, tc.expected, got)
+			slots.mu.Lock()
+			users, userReleased, acquired, released := slots.userAcquireCalls, slots.userReleaseCalls, slots.accountAcquireCalls, slots.accountReleaseCalls
+			slots.mu.Unlock()
+			require.Equal(t, 1, users)
+			require.Equal(t, users, userReleased)
+			require.Equal(t, strings.Count(strings.Join(tc.expected, " "), " POST "), acquired)
+			require.Equal(t, acquired, released)
+			if !tc.delivered {
+				require.Equal(t, openAIImageJobStatusFailed, after.Status)
+				require.Equal(t, openAIImageJobErrorDelivery, after.ErrorType)
+				require.NotNil(t, after.Retryable)
+				require.False(t, *after.Retryable)
+				require.Empty(t, usage)
+				return
+			}
+			require.Equal(t, openAIImageJobStatusSuccess, after.Status)
+			require.Nil(t, after.Origin)
+			require.Len(t, usage, 1)
+			row := <-usage
+			require.Equal(t, 1, row.ImageCount)
+			require.NotEqual(t, "poll-id", row.RequestID)
+			file, _, _, err := store.openResult(job.ID)
+			require.NoError(t, err)
+			defer file.Close()
+			raw, err := io.ReadAll(file)
+			require.NoError(t, err)
+			require.NotEmpty(t, gjson.GetBytes(raw, "data.0.url").String())
+			require.NotContains(t, string(raw), "cdn.example.com")
+			require.NotContains(t, string(raw), imageJobUpstreamTask)
+		})
+	}
+}

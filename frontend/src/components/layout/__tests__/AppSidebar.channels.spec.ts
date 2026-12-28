@@ -3,7 +3,14 @@ import { enableAutoUnmount, mount, RouterLinkStub } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import AppSidebar from '../AppSidebar.vue'
 
-const auth = reactive({ isAdmin: true, isSimpleMode: true })
+const auth = reactive({
+  isAdmin: true,
+  isSimpleMode: true,
+  isAccountManager: false,
+  get canAccessAdminArea(): boolean {
+    return this.isAdmin || this.isAccountManager
+  }
+})
 const app = reactive({
   sidebarScrollTop: 0,
   publicSettingsLoaded: true,
@@ -41,6 +48,7 @@ describe('channel navigation', () => {
   beforeEach(() => {
     auth.isAdmin = true
     auth.isSimpleMode = true
+    auth.isAccountManager = false
     app.cachedPublicSettings = { available_channels_enabled: true, channel_monitor_enabled: true }
     vi.stubGlobal('matchMedia', () => ({ matches: false }))
   })
@@ -69,6 +77,15 @@ describe('channel navigation', () => {
     expect(links()).not.toContain('/available-channels')
     expect(links()).toContain('/monitor')
     expect(links().includes('/admin/channels/monitor')).toBe(isAdmin)
+  })
+
+  it('restricts account managers to account management even when both channel flags are enabled', () => {
+    auth.isAdmin = false
+    auth.isAccountManager = true
+    const links = renderLinks()()
+    expect(links).toContain('/admin/accounts')
+    expect(links).not.toContain('/admin/channels/monitor')
+    expect(links).not.toContain('/admin/channels/pricing')
   })
 
   it('keeps one copy of each link in the full admin sidebar', () => {

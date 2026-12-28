@@ -24,6 +24,9 @@ assert_not_contains() {
 }
 
 workflow=".github/workflows/deploy-server.yml"
+handoff="deploy/tanzhongyu/image-queue-handoff.sh"
+bash -n "$handoff"
+test -f deploy/tests/image-queue-handoff-test.py || fail "image queue rehearsal is missing"
 compose="deploy/tanzhongyu/docker-compose.yml"
 env_example="deploy/tanzhongyu/.env.example"
 gateway_routes="backend/internal/server/routes/gateway.go"
@@ -50,7 +53,15 @@ assert_contains "$workflow" "actions/workflows/database-rehearsal.yml/runs"
 assert_contains "$workflow" "pg_dump --format=custom"
 assert_contains "$workflow" "pg_restore --list"
 assert_contains "$workflow" "docker load -i /tmp/sub2api-image.tgz"
-assert_contains "$workflow" "up -d --no-build sub2api"
+assert_contains "$workflow" "up -d --no-build --no-deps sub2api"
+assert_contains "$workflow" 'source "$DEPLOY_DIR/image-queue-handoff.sh"'
+assert_contains "$workflow" "trap rollback_sub2api EXIT"
+assert_contains "$workflow" "trap resume_queue_on_pre_restart_failure EXIT"
+assert_contains "$workflow" 'sub2api-private)" = "$next_id"'
+assert_contains "$handoff" 'up -d --no-build --no-deps --force-recreate sub2api'
+assert_contains "$handoff" 'read_image_job_counts || return 1'
+assert_contains "$handoff" 'if ! restore_previous_image || ! resume_image_queue; then'
+assert_contains "deploy/tanzhongyu/image_queue_snapshot.py" 'protected += job.get("origin") is not None'
 assert_contains "$workflow" 'container_health="$(docker inspect --format'
 assert_contains "$workflow" 'grep -F "commit: ${RELEASE_SHA}"'
 assert_contains "$workflow" "printf '%s\\n' \"\$GITHUB_SHA\" > .release-commit"

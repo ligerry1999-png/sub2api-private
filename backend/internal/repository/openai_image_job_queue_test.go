@@ -34,6 +34,26 @@ func TestRedisOpenAIImageJobQueueAccepts440UniqueJobsWithoutNetwork(t *testing.T
 	require.ErrorIs(t, err, service.ErrOpenAIImageJobQueueEmpty)
 }
 
+func TestRedisOpenAIImageJobLookupNeverCreatesOrExtendsAClaim(t *testing.T) {
+	q, cache, _ := newOpenAIImageJobQueueTest(t)
+	ctx := t.Context()
+	id, err := q.LookupIdempotency(ctx, "missing")
+	require.NoError(t, err)
+	require.Empty(t, id)
+	require.Empty(t, cache.Keys())
+	_, claimed, err := q.ClaimIdempotency(ctx, "original", "imgjob_existing")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	cache.FastForward(24 * time.Hour)
+	key := cache.Keys()[0]
+	ttl := cache.TTL(key)
+	id, err = q.LookupIdempotency(ctx, "original")
+	require.NoError(t, err)
+	require.Equal(t, "imgjob_existing", id)
+	require.Equal(t, ttl, cache.TTL(key))
+	require.Len(t, cache.Keys(), 1)
+}
+
 func TestRedisOpenAIImageJobQueueEnqueueIsIdempotent(t *testing.T) {
 	queue, _, _ := newOpenAIImageJobQueueTest(t)
 	ctx := context.Background()

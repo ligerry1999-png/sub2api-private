@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -127,24 +128,7 @@ func newImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit i
 			Priority: i, Credentials: map[string]any{"api_key": "test-key"},
 		}
 	}
-	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
-	cfg := &config.Config{RunMode: config.RunModeSimple}
-	cfg.Pricing.DataDir = t.TempDir()
-	gatewayService := service.NewOpenAIGatewayService(
-		openAIImagesFailoverAccountRepo{accounts: accounts},
-		usage, nil, nil, nil, nil, nil, cfg,
-		nil, nil, service.NewBillingService(cfg, nil), nil, nil, upstream,
-		nil, nil, nil, nil, nil, nil, nil, nil,
-	)
-	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
-	t.Cleanup(billingService.Stop)
-	handler := NewOpenAIGatewayHandler(
-		gatewayService, service.NewConcurrencyService(nil), billingService,
-		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
-		nil, nil, nil, nil, cfg,
-	)
-	handler.maxAccountSwitches = limit
-
+	handler, usage := imageChainTestHandler(t, accounts, limit, upstream, nil)
 	requestCtx := logger.IntoContext(context.Background(), zap.NewNop())
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations",
 		bytes.NewBufferString(`{"model":"gpt-image-1","prompt":"draw a cat"}`)).WithContext(requestCtx)
@@ -163,8 +147,34 @@ func newImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit i
 
 	return func() (*httptest.ResponseRecorder, chan *service.UsageLog) {
 		handler.Images(c)
-		return rec, usage.created
+		return rec, usage
 	}
+}
+
+func imageChainTestHandler(t *testing.T, accounts []service.Account, limit int, upstream service.HTTPUpstream, slots *service.ConcurrencyService) (*OpenAIGatewayHandler, chan *service.UsageLog) {
+	t.Helper()
+	usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Pricing.DataDir = t.TempDir()
+	gatewayService := service.NewOpenAIGatewayService(
+		openAIImagesFailoverAccountRepo{accounts: accounts},
+		usage, nil, nil, nil, nil, nil, cfg,
+		nil, slots, service.NewBillingService(cfg, nil), nil, nil, upstream,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingService.Stop)
+	if slots == nil {
+		slots = service.NewConcurrencyService(nil)
+	}
+	handler := NewOpenAIGatewayHandler(
+		gatewayService, slots, billingService,
+		service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg),
+		nil, nil, nil, nil, cfg,
+	)
+	handler.maxAccountSwitches = limit
+
+	return handler, usage.created
 }
 
 func TestOpenAIGatewayHandlerImages_OrderedChain(t *testing.T) {
@@ -198,7 +208,8 @@ func TestOpenAIGatewayHandlerImages_OrderedChain(t *testing.T) {
 					status = http.StatusBadGateway
 					body = `{"error":{"message":"upstream unavailable"}}`
 				case 403:
-					return nil, context.DeadlineExceeded
+					// Only an unsuccessful dial proves that no image POST reached the origin.
+					return nil, &net.OpError{Op: "dial", Err: context.DeadlineExceeded}
 				case 402:
 					body = `{"error":{"code":"service_unavailable"}}`
 				}
