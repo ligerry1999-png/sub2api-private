@@ -32,11 +32,12 @@ func (h *OpenAIGatewayHandler) imageOriginContext(ctx context.Context, c *gin.Co
 	if h.imageJobStore == nil {
 		return ctx, errImageOriginUnavailable
 	}
-	value, ok := h.imageJobStore.originTickets.LoadAndDelete(ticket)
-	if !ok || value != c.GetHeader("X-Sub2API-Image-Job-ID") {
+	value, found := h.imageJobStore.originTickets.LoadAndDelete(ticket)
+	jobID, ok := value.(string)
+	if !found || !ok || jobID == "" || jobID != c.GetHeader("X-Sub2API-Image-Job-ID") {
 		return ctx, errImageOriginUnavailable
 	}
-	job, ok := h.imageJobStore.get(value.(string))
+	job, ok := h.imageJobStore.get(jobID)
 	if !ok || job.Status != openAIImageJobStatusRunning || job.APIKeyID != keyID || job.UserID != userID ||
 		job.Endpoint != c.Request.URL.Path || (job.RequestHash != "" && job.RequestHash != openAIImageJobRequestHash(job.Endpoint, c.GetHeader("Content-Type"), body)) {
 		return ctx, errImageOriginUnavailable

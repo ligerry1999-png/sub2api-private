@@ -67,6 +67,14 @@ func TestImageOriginInternalHandoffIsBoundToJobAndOwner(t *testing.T) {
 	require.Error(t, check(10, 22, req.Body, ordered))
 	require.Error(t, check(11, 23, req.Body, ordered))
 	require.Error(t, check(11, 22, []byte("wrong"), ordered))
+	for _, wrong := range []any{nil, 42, []byte(job.ID), "another-job"} {
+		store.originTickets.Store("malformed", wrong)
+		c.Request.Header.Set(imageOriginHeader, "malformed")
+		_, err := h.imageOriginContext(ordered, c, 11, 22, req.Body)
+		require.ErrorIs(t, err, errImageOriginUnavailable)
+		_, exists := store.originTickets.Load("malformed")
+		require.False(t, exists)
+	}
 	token := store.newOriginTicket(job.ID)
 	c.Request.Header.Set(imageOriginHeader, token)
 	pinned, err := h.imageOriginContext(ordered, c, 11, 22, req.Body)
