@@ -1118,6 +1118,10 @@ func buildOpenAIImagesAPIResponse(
 }
 
 type openAIImagesResultDeliveryOptions struct {
+	Requested      int
+	Size           string
+	Context        context.Context
+	FetchCandidate func(context.Context, string) ([]byte, error)
 	Mode           string
 	BaseURL        string
 	DataDir        string
@@ -1224,6 +1228,17 @@ func applyOpenAIImagesFileURLDelivery(body []byte, delivery *openAIImagesResultD
 	if err := preserveImageDeliveryReceipt(body, delivery); err != nil {
 		return nil, err
 	}
+	if delivery.selectSingle(body) {
+		chosen, downloads, err := delivery.chooseOriginal(body, openAIImageMaxDownloadBytes)
+		if err != nil {
+			return nil, err
+		}
+		body = chosen
+		items = gjson.GetBytes(body, "data")
+		local := *delivery
+		local.FetchURL = (&orderedImagePayload{downloads: downloads}).cachedDownload
+		delivery = &local
+	}
 	for index, item := range items.Array() {
 		result, ok := imageLogResultFromJSON([]byte(item.Raw))
 		if !ok {
@@ -1269,6 +1284,10 @@ func (s *OpenAIGatewayService) openAIImagesResultDeliveryOptions(c *gin.Context,
 		DataDir: dataDir,
 		JobID:   safeOpenAIImageJobIDFromContext(c),
 	}
+	if parsed != nil {
+		delivery.Requested = parsed.N
+		delivery.Size = parsed.Size
+	}
 	if account != nil {
 		delivery.AccountID = account.ID
 	}
@@ -1283,6 +1302,10 @@ func (s *OpenAIGatewayService) openAIImagesResultDeliveryOptions(c *gin.Context,
 		requestContext := context.Background()
 		if c != nil && c.Request != nil {
 			requestContext = c.Request.Context()
+		}
+		delivery.Context = requestContext
+		delivery.FetchCandidate = func(ctx context.Context, url string) ([]byte, error) {
+			return s.fetchImageURLAttempts(ctx, account, url, 1)
 		}
 		delivery.FetchURL = func(rawURL string) ([]byte, error) {
 			return s.fetchOpenAIImageURLBytes(requestContext, account, rawURL)

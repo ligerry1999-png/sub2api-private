@@ -44,6 +44,14 @@ func (w *orderedImageWait) receive(reader io.ReadCloser, delivery *openAIImagesR
 	ack := make(chan error, 1)
 	abandoned := make(chan struct{})
 	fileURL := delivery != nil
+	var options openAIImagesResultDeliveryOptions
+	if fileURL {
+		options = *delivery
+		if options.Context == nil {
+			options.Context = context.Background()
+		}
+		options.FetchURL = w.fetch
+	}
 	go func() {
 		// Bound the detached POST and all guarded GETs, including a peer
 		// that sends occasional bytes but never finishes the HTTP body.
@@ -62,7 +70,17 @@ func (w *orderedImageWait) receive(reader io.ReadCloser, delivery *openAIImagesR
 				case <-abandoned:
 				}
 				if p.deliveryErr == nil {
-					p.prepareDownloads(w)
+					if options.selectSingle(body) {
+						deadlineCtx, stop := context.WithDeadline(options.Context, deadline)
+						options.Context = deadlineCtx
+						p.body, p.downloads, p.deliveryErr = options.chooseOriginal(body, w.maxBytes)
+						stop()
+						if p.deliveryErr != nil {
+							p.body = body
+						}
+					} else {
+						p.prepareDownloads(w)
+					}
 				}
 			} else if !fileURL && w.backfill != nil {
 				p.body = w.backfill(body)
