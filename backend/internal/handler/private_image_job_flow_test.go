@@ -25,7 +25,7 @@ import (
 )
 
 const imageJobUpstreamTask = "imgtask_c03718dce06e4b4bbf33867f23243b95"
-const imageJobPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2XkAAAAASUVORK5CYII="
+const imageJobPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
 
 type jobOriginFixture struct {
 	service.HTTPUpstream
@@ -52,6 +52,9 @@ func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*ht
 	if req.URL.Host == "cdn.example.com" {
 		assert.Empty(f.t, req.Header.Get("Authorization"))
 		assert.Equal(f.t, "GET", req.Method)
+		if f.scenario == "cdn-unavailable" || req.URL.Path == "/broken.png" || (f.scenario == "late-cdn" && len(f.messages) == 3) {
+			return &http.Response{StatusCode: 404, Header: http.Header{}, Body: http.NoBody}, nil
+		}
 		b, _ := base64.StdEncoding.DecodeString(imageJobPNG)
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	}
@@ -89,6 +92,10 @@ func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*ht
 				body = `{` + fields + `,"status":"failed","http_status":429,"error":{"type":"rate_limit_error"}}`
 			case "missing":
 				status, body = 404, "not found"
+			case "first-good":
+				body = `{` + fields + `,"status":"completed","http_status":200,"result":{"data":[{"url":"https://cdn.example.com/result.png"},{"url":"https://cdn.example.com/broken.png"},{"url":"https://cdn.example.com/unused.png"}]}}`
+			case "alternatives":
+				body = `{` + fields + `,"status":"completed","http_status":200,"result":{"data":[{"url":"https://cdn.example.com/broken.png"},{"url":"https://cdn.example.com/result.png"},{"url":"https://cdn.example.com/unused.png"}]}}`
 			case "storage":
 				body = `{` + fields + `,"status":"failed","http_status":502,"error":{"message":"failed to store generated image"}}`
 			default:
@@ -129,6 +136,10 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 		delivered bool
 	}{
 		{"completed", []string{post, poll, "0 GET /result.png"}, true},
+		{"first-good", []string{post, poll, "0 GET /result.png"}, true},
+		{"cdn-unavailable", []string{post, poll, "0 GET /result.png", "0 GET /result.png", "0 GET /result.png"}, false},
+		{"late-cdn", []string{post, poll, "0 GET /result.png", "0 GET /result.png"}, true},
+		{"alternatives", []string{post, poll, "0 GET /broken.png", "0 GET /result.png"}, true},
 		{"protocol", []string{post, poll, "0 GET /result.png"}, true},
 		{"timeout", []string{post}, false},
 		{"rate", []string{post, poll, fallback}, true},
@@ -170,7 +181,11 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			h.cfg.Server.Port = server.Listener.Addr().(*net.TCPAddr).Port
 			job := enqueueFakeOpenAIImageJob(t, store, queue, "imgjob_flow")
 			d.execute = func(ctx context.Context, j *openAIImageJob, r *openAIImageJobRequest) openAIImageJobResult {
-				return h.forwardImageJob(ctx, j.ID, r.Endpoint, r.Body, http.Header{"Content-Type": {r.ContentType}}, 5*time.Second)
+				timeout := 5 * time.Second
+				if tc.name == "cdn-unavailable" {
+					timeout = 15 * time.Second
+				}
+				return h.forwardImageJob(ctx, j.ID, r.Endpoint, r.Body, http.Header{"Content-Type": {r.ContentType}}, timeout)
 			}
 			require.NoError(t, d.RunOnce(t.Context()))
 			requireOpenAIImageJobQueueEmpty(t, queue)
@@ -211,6 +226,7 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			defer file.Close()
 			raw, err := io.ReadAll(file)
 			require.NoError(t, err)
+			require.Len(t, gjson.GetBytes(raw, "data").Array(), 1)
 			require.NotEmpty(t, gjson.GetBytes(raw, "data.0.url").String())
 			require.NotContains(t, string(raw), "cdn.example.com")
 			require.NotContains(t, string(raw), imageJobUpstreamTask)

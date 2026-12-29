@@ -111,6 +111,11 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBase64(ctx context.Context, ac
 }
 
 func (s *OpenAIGatewayService) fetchOpenAIImageURLBytes(ctx context.Context, account *Account, rawURL string) ([]byte, error) {
+	return s.fetchImageURLAttempts(ctx, account, rawURL, openAIImageURLDownloadMaxAttempts)
+}
+
+// Candidate selection retries complete rounds, not each bad URL in turn.
+func (s *OpenAIGatewayService) fetchImageURLAttempts(ctx context.Context, account *Account, rawURL string, attempts int) ([]byte, error) {
 	if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
 		if encoded := normalizeOpenAIImageBase64(rawURL); encoded != "" {
 			data, err := base64.StdEncoding.DecodeString(encoded)
@@ -146,11 +151,15 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBytes(ctx context.Context, acc
 			port = "80"
 		}
 	}
-	return s.fetchOpenAIImageURLBytesWithTimeout(ctx, account, downloadURL, host, port, openAIImageURLDownloadTimeout)
+	return s.downloadImageAttempts(ctx, account, downloadURL, host, port, openAIImageURLDownloadTimeout, attempts)
 }
 
 func (s *OpenAIGatewayService) fetchOpenAIImageURLBytesWithTimeout(ctx context.Context, account *Account, downloadURL, host, port string, attemptTimeout time.Duration) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(WithHTTPUpstreamPublicHostsOnly(ctx), time.Duration(openAIImageURLDownloadMaxAttempts)*attemptTimeout+3*time.Second)
+	return s.downloadImageAttempts(ctx, account, downloadURL, host, port, attemptTimeout, openAIImageURLDownloadMaxAttempts)
+}
+
+func (s *OpenAIGatewayService) downloadImageAttempts(ctx context.Context, account *Account, downloadURL, host, port string, attemptTimeout time.Duration, attempts int) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(WithHTTPUpstreamPublicHostsOnly(ctx), time.Duration(attempts)*attemptTimeout+3*time.Second)
 	defer cancel()
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -174,7 +183,7 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBytesWithTimeout(ctx context.C
 			zap.String("failure_reason", reason),
 		)
 	}
-	for attempt := 1; attempt <= openAIImageURLDownloadMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= attempts; attempt++ {
 		attemptStarted = time.Now()
 		headerMs, bytesRead, contentLength = -1, 0, -1
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
@@ -189,7 +198,7 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBytesWithTimeout(ctx context.C
 		if err != nil {
 			cancelAttempt()
 			logFailure(attempt, 0, "transport_error")
-			if attempt < openAIImageURLDownloadMaxAttempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadError(err) {
+			if attempt < attempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadError(err) {
 				if waitErr := waitOpenAIImageURLDownloadRetry(ctx, attempt); waitErr == nil {
 					continue
 				}
@@ -206,7 +215,7 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBytesWithTimeout(ctx context.C
 			_ = resp.Body.Close()
 			cancelAttempt()
 			logFailure(attempt, status, "http_status")
-			if attempt < openAIImageURLDownloadMaxAttempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadStatus(status) {
+			if attempt < attempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadStatus(status) {
 				if waitErr := waitOpenAIImageURLDownloadRetry(ctx, attempt); waitErr == nil {
 					continue
 				}
@@ -219,7 +228,7 @@ func (s *OpenAIGatewayService) fetchOpenAIImageURLBytesWithTimeout(ctx context.C
 		cancelAttempt()
 		if readErr != nil {
 			logFailure(attempt, resp.StatusCode, "read_error")
-			if attempt < openAIImageURLDownloadMaxAttempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadError(readErr) {
+			if attempt < attempts && ctx.Err() == nil && retryableOpenAIImageURLDownloadError(readErr) {
 				if waitErr := waitOpenAIImageURLDownloadRetry(ctx, attempt); waitErr == nil {
 					continue
 				}
