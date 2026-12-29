@@ -450,3 +450,64 @@ func TestPrivateImageRejectionOrUncertain(t *testing.T) {
 		})
 	}
 }
+
+func TestOrderedImageCapacitySwitchEvidence(t *testing.T) {
+	for _, tt := range []struct {
+		status     int
+		body       string
+		switchable bool
+	}{
+		{400, `{"error":{"code":"api_error","message":"当前系统过载，如果高密集排队，请稍后重试"}}`, true},
+		{400, `{"error":{"code":"no_available_accounts"}}`, true},
+		{503, `{"error":{"type":"overloaded_error","message":"Server is overloaded"}}`, true},
+		{400, `{"error":{"code":"invalid_request","message":"invalid prompt"}}`, false},
+		{400, `{"error":{"code":"no_available_accounts","message":"违反内容政策"}}`, false},
+		{503, `{"usage":{"total_tokens":4},"error":{"code":"no_available_accounts"}}`, false},
+		{503, `{"job_id":"x","error":{"code":"no_available_accounts"}}`, false},
+		{503, `{"error":{"code":"no_available_accounts","message":"timeout"}}`, false},
+		{524, `{"error":{"code":"no_available_accounts"}}`, false},
+	} {
+		o := &originScenario{t: t, postStatus: tt.status, responses: []string{tt.body}}
+		_, err, _ := testOrigin(t, o, func(a *Account) { a.Extra = nil }, originContext(t), "/v1/images/generations")
+		var fail *UpstreamFailoverError
+		require.Equal(t, tt.switchable, errors.As(err, &fail), tt.body)
+		require.Len(t, o.paths, 1)
+	}
+}
+
+func TestImageRepairRouting(t *testing.T) {
+	h := imageCircuits{state: map[imagePoolKey]imageCircuit{}}
+	model := "gpt-image-2"
+	history := []ImageVisit{{Account: 1, Host: "old.example"}}
+	accounts := []Account{}
+	for i, host := range []string{"old.example", "old.example", "new.example", "unknown.example"} {
+		accounts = append(accounts, Account{ID: int64(i + 1), Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://" + host}})
+	}
+	ids := []int64{1, 2, 3, 4}
+	pick := func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		for i := range accounts {
+			if _, ok := skip[accounts[i].ID]; !ok {
+				require.Equal(t, int64(3), accounts[i].ID)
+				return &AccountSelectionResult{Account: &accounts[i], Acquired: true}, OpenAIAccountScheduleDecision{}, nil
+			}
+		}
+		t.Fatal("no candidate")
+		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+	}
+	ctx := WithImageHistory(t.Context(), history, 3)
+	_, _, err := h.selectOrdered(ctx, ids, accounts, model, nil, pick)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	k := imagePoolKey{3, model}
+	h.state[k] = imageCircuit{lastGood: time.Now()}
+	selected, _, err := h.selectOrdered(ctx, ids, accounts, model, nil, pick)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), selected.Account.ID)
+	selected.ReleaseImagePermit()
+	h.state[k] = imageCircuit{lastGood: time.Now(), until: time.Now().Add(-time.Minute)}
+	_, _, err = h.selectOrdered(ctx, ids, accounts, model, nil, pick)
+	require.ErrorIs(t, err, ErrNoAvailableAccounts)
+	h.state[k] = imageCircuit{}
+	selected, _, err = h.selectOrdered(WithImageHistory(t.Context(), history, 0), ids, accounts, model, nil, pick)
+	require.NoError(t, err)
+	selected.ReleaseImagePermit()
+}

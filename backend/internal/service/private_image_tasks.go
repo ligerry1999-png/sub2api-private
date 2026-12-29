@@ -30,12 +30,14 @@ var (
 // ImageOriginReceipt is private job metadata. An empty TaskID means a POST
 // might have left the process without a usable receipt. It never permits replay.
 type ImageOriginReceipt struct {
-	AccountID  int64     `json:"account_id"`
-	Binding    string    `json:"binding"`
-	TaskID     string    `json:"task_id,omitempty"`
-	RequestID  string    `json:"request_id,omitempty"`
-	Started    time.Time `json:"started"`
-	Finalizing bool      `json:"finalizing,omitempty"`
+	Host             string    `json:"host,omitempty"`
+	NoReceiptTimeout bool      `json:"no_receipt_timeout,omitempty"`
+	AccountID        int64     `json:"account_id"`
+	Binding          string    `json:"binding"`
+	TaskID           string    `json:"task_id,omitempty"`
+	RequestID        string    `json:"request_id,omitempty"`
+	Started          time.Time `json:"started"`
+	Finalizing       bool      `json:"finalizing,omitempty"`
 }
 
 // CanResume permits status reads only within the original order's deadline.
@@ -142,12 +144,18 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		req.URL.Path += "/async"
 		req.URL.RawPath = ""
 	}
-	receipt := ImageOriginReceipt{AccountID: account.ID, Binding: binding, Started: time.Now().UTC()}
+	receipt := ImageOriginReceipt{AccountID: account.ID, Host: imageHost(req.URL.String()), Binding: binding, Started: time.Now().UTC()}
 	if err := j.store(&receipt); err != nil {
 		return nil, holdImageOrigin(c)
 	}
 	resp, err := s.submitImageAttempt(ctx, c, account, req, proxyURL, endpoint, true)
 	if err != nil {
+		if err == errImageHeaderTimeout {
+			expired := receipt
+			expired.NoReceiptTimeout = true
+			_ = j.store(&expired)
+			return nil, holdImageOrigin(c)
+		}
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
@@ -177,6 +185,13 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 	} else if json.Unmarshal(raw, &task) != nil || (!strings.HasPrefix(task.ID, "imgtask_") && task.TaskID == "" && task.Object != "image.generation.task") {
 		if resp.StatusCode == http.StatusAccepted {
 			return nil, holdImageOrigin(c)
+		}
+		if resp.StatusCode == 524 && readErr == nil && resp.Header.Get("Location") == "" && !imageAcceptanceEvidence(raw) && orderedImageRefusal(raw) == nil &&
+			!gjson.GetBytes(raw, "task_id").Exists() && !gjson.GetBytes(raw, "id").Exists() && !gjson.GetBytes(raw, "error.id").Exists() &&
+			(len(bytes.TrimSpace(raw)) == 0 || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")) || strings.EqualFold(strings.TrimSpace(string(raw)), "A timeout occurred") || strings.EqualFold(strings.TrimSpace(string(raw)), "timeout")) {
+			expired := receipt
+			expired.NoReceiptTimeout = true
+			_ = j.store(&expired)
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return resp, nil

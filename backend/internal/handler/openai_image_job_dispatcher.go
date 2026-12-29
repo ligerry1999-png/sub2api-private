@@ -323,6 +323,19 @@ func (d *openAIImageJobDispatcher) finishAttempt(ctx context.Context, job *openA
 	if ok {
 		attempts = current.Attempts
 	}
+	// Once earlier providers have been excluded, waiting for a compatible
+	// account cannot be unlimited. A repair may wait for capacity, never
+	// send another POST after its sole provider was attempted.
+	if ok && current.Origin == nil && len(current.Visits) > 0 {
+		localCapacity = false
+		if current.RepairOf != "" {
+			for _, v := range current.Visits {
+				if v.Account == current.RepairAccount {
+					retryable = false
+				}
+			}
+		}
+	}
 	if retryable && (localCapacity || attempts < d.opts.MaxAttempts) {
 		delay := d.retryDelay(attempts)
 		next := time.Now().Add(delay)

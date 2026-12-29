@@ -1,0 +1,119 @@
+//go:build unit
+
+package handler
+
+import (
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestImageRepairAdmission(t *testing.T) {
+	t.Setenv("PRIVATE_IMAGE_REPAIR", `{"key_id":22,"group_id":11,"account_id":3,"model":"gpt-image-2","max_cny_micros":450000}`)
+	s, _, d, closeTest := newOpenAIImageJobDispatcherTest(t, 1)
+	defer closeTest()
+	h := &OpenAIGatewayHandler{imageJobStore: s, imageJobDispatcher: d}
+	gid := int64(11)
+	j := durableImageJobTestJob("imgjob_parent", openAIImageJobStatusRunning, time.Now().Add(-10*time.Minute))
+	req := durableImageJobTestRequest()
+	j.PageScope = strings.Repeat("a", 32)
+	j.SingleImage = true
+	j.GroupID = &gid
+	j.RequestHash = openAIImageJobRequestHash(j.Endpoint, req.ContentType, req.Body)
+	require.NoError(t, s.createWithRequest(j, req))
+	writer := s.originWriter(j)
+	require.NoError(t, writer(&service.ImageOriginReceipt{AccountID: 1, Host: "one"}))
+	require.NoError(t, writer(nil))
+	require.NoError(t, writer(&service.ImageOriginReceipt{AccountID: 2, Host: "two", NoReceiptTimeout: true}))
+	require.True(t, s.markFailed(j.ID, time.Now().Add(-4*time.Minute), 502, "lost", openAIImageJobErrorDelivery, false))
+	parent, _ := s.get(j.ID)
+	require.Len(t, parent.Visits, 2)
+	require.Equal(t, int64(450000), h.imageJobPayload(nil, parent)["repair_max_cny_micros"])
+	for _, change := range []func(*openAIImageJob){
+		func(j *openAIImageJob) { j.Origin.TaskID = "imgtask_123" },
+		func(j *openAIImageJob) { j.Origin.NoReceiptTimeout = false },
+		func(j *openAIImageJob) { j.RepairOf = "other" },
+		func(j *openAIImageJob) { j.Visits[0].Account = 3 },
+		func(j *openAIImageJob) { j.SingleImage = false },
+		func(j *openAIImageJob) { j.ErrorType = "content_policy_violation" },
+		func(j *openAIImageJob) { j.Status = openAIImageJobStatusRunning },
+		func(j *openAIImageJob) { j.APIKeyID++ },
+	} {
+		copy := cloneOpenAIImageJob(parent)
+		change(copy)
+		_, ok := repairOffer(copy, time.Now())
+		require.False(t, ok)
+	}
+	submit := func(user int64, cost string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("POST", "/v1/image-jobs/"+j.ID+"/repair", strings.NewReader(`{"max_cny_micros":`+cost+`}`))
+		c.Params = gin.Params{{Key: "job_id", Value: j.ID}}
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 22, UserID: user, GroupID: &gid, Group: &service.Group{ID: gid, AllowImageGeneration: true}})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: user})
+		h.RepairImageJob(c)
+		c.Writer.WriteHeaderNow()
+		return rec
+	}
+	require.Equal(t, 403, submit(12, "450000").Code)
+	require.Equal(t, 409, submit(11, "440000").Code)
+	childID := repairID(j)
+	// Competing scanners may see a conflict while the original body is being
+	// removed. Every acknowledged request must point at one durable child.
+	responses := make(chan *httptest.ResponseRecorder, 32)
+	start := make(chan struct{})
+	for i := 0; i < cap(responses); i++ {
+		go func() { <-start; responses <- submit(11, "450000") }()
+	}
+	close(start)
+	accepted := 0
+	for i := 0; i < cap(responses); i++ {
+		rec := <-responses
+		if rec.Code == 409 {
+			continue
+		}
+		require.Equal(t, 202, rec.Code)
+		require.Contains(t, rec.Body.String(), childID)
+		require.NotContains(t, rec.Body.String(), "account")
+		require.NotContains(t, rec.Body.String(), "visits")
+		accepted++
+	}
+	require.Positive(t, accepted)
+	child, ok := s.get(childID)
+	require.True(t, ok)
+	require.Equal(t, parent.Visits, child.Visits)
+	saved, err := s.readRequest(childID)
+	require.NoError(t, err)
+	require.Equal(t, req.Body, saved.Body)
+	_, err = s.readRequest(j.ID)
+	require.Error(t, err)
+	require.Equal(t, childID, h.imageJobPayload(nil, parent)["repair_job_id"])
+	require.Equal(t, 202, submit(11, "450000").Code)
+	pending, err := s.listPending()
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+}
+
+func TestImageRepairHistoryRestart(t *testing.T) {
+	cfg := durableImageJobTestConfig(t.TempDir(), 10, 1<<20)
+	s := newOpenAIImageJobStore(cfg)
+	j := durableImageJobTestJob("imgjob_first", openAIImageJobStatusRunning, time.Now())
+	j.PageScope = "private"
+	require.NoError(t, s.createWithRequest(j, durableImageJobTestRequest()))
+	w := s.originWriter(j)
+	require.NoError(t, w(&service.ImageOriginReceipt{AccountID: 8, Host: "one"}))
+	require.NoError(t, w(nil))
+	require.True(t, s.markFailed(j.ID, time.Now(), 503, "capacity", "api_error", true))
+	restarted := newOpenAIImageJobStore(cfg)
+	_, err := restarted.listRecoverable()
+	require.NoError(t, err)
+	next := durableImageJobTestJob("imgjob_second", openAIImageJobStatusPending, time.Now())
+	next.PageScope = "private"
+	require.NoError(t, restarted.createWithRequest(next, durableImageJobTestRequest()))
+	require.Equal(t, []service.ImageVisit{{Account: 8, Host: "one"}}, next.Visits)
+}

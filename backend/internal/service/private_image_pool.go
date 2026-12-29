@@ -87,6 +87,7 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 	// A previously accepted order is a GET pinned to its original account.
 	// It must not be rerouted or consume the one new-order trial.
 	resume := journal.previous != nil
+	history := withFailedImageHosts(ctx, accounts, excluded)
 	candidates := append([]int64(nil), ids[start:]...)
 	primaryCount := len(candidates)
 	for index := 0; index < len(candidates); index++ {
@@ -101,7 +102,7 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 		found := false
 		for i := range accounts {
 			if accounts[i].ID == id {
-				found = true
+				found = resume || history.allows(&accounts[i])
 			} else {
 				skip[accounts[i].ID] = struct{}{}
 			}
@@ -112,7 +113,11 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 		var permit *imagePermit
 		if !resume {
 			var overflow bool
-			permit, overflow = h.reserve(imagePoolKey{id, model}, time.Now(), index+1 < primaryCount)
+			if history.repair != 0 {
+				permit = h.reserveRepair(imagePoolKey{id, model}, time.Now())
+			} else {
+				permit, overflow = h.reserve(imagePoolKey{id, model}, time.Now(), index+1 < primaryCount)
+			}
 			if overflow {
 				candidates = append(candidates, id)
 			}
