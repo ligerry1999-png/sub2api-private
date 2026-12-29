@@ -2208,7 +2208,7 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 		if err != nil {
 			return nil, OpenAIAccountScheduleDecision{}, err
 		}
-		return privateImageHealth.selectOrdered(ids, accounts, requestedModel, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return privateImageHealth.selectOrdered(ctx, ids, accounts, requestedModel, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 			return s.selectAccountWithScheduler(ctx, groupID, "", "", requestedModel, skip, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
 		})
 	}
