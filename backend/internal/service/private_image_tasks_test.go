@@ -147,6 +147,10 @@ func TestOrderedImageTaskFailureCannotMasqueradeAsSafeFallback(t *testing.T) {
 		{"timeout", `{` + originFields + `,"status":"failed","http_status":504,"error":{"type":"timeout_error"}}`, false},
 		{"storage failure", `{` + originFields + `,"status":"failed","http_status":502,"error":{"message":"failed to store generated image"}}`, false},
 		{"rate limited", `{` + originFields + `,"status":"failed","http_status":429,"error":{"type":"rate_limit_error"}}`, true},
+		{"capacity", `{` + originFields + `,"status":"failed","http_status":503,"error":{"code":"no_available_accounts"}}`, true},
+		{"billed capacity", `{` + originFields + `,"status":"failed","http_status":503,"error":{"code":"no_available_accounts"},"billing":{"status":"settled"}}`, false},
+		{"nested charge", `{` + originFields + `,"status":"failed","http_status":429,"error":{"type":"rate_limit_error","charged":true}}`, false},
+		{"contradictory", `{` + originFields + `,"status":"failed","http_status":502,"error":{"code":"no_available_account","message":"read timeout"}}`, false},
 		{"error plus result", `{` + originFields + `,"status":"failed","http_status":429,"error":{"type":"rate_limit_error"},"result":{"data":[{}]}}`, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -422,4 +426,27 @@ func TestOrderedImageJournalHoldsLateDelivery(t *testing.T) {
 		require.Len(t, upstream.paths, 1)
 		require.ErrorIs(t, upstream.readCtx.Err(), context.Canceled)
 	})
+}
+
+func TestPrivateImageRejectionOrUncertain(t *testing.T) {
+	for _, test := range []struct {
+		name, body string
+		switchable bool
+	}{
+		{"capacity", `{"error":{"code":"no_available_accounts","message":"No channels"}}`, true},
+		{"unclassified", `Bad Gateway`, false},
+		{"timeout", `{"error":{"code":"no_available_account","message":"read timeout"}}`, false},
+		{"charged", `{"billing":{"status":"settled"},"error":{"code":"no_available_account"}}`, false},
+		{"accepted", `{"accepted":true,"error":{"code":"no_available_account"}}`, false},
+		{"policy", `{"error":{"code":"content_policy_violation"}}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o := &originScenario{t: t, postStatus: 502, responses: []string{test.body}}
+			_, err, _ := testOrigin(t, o, func(a *Account) { a.Extra = nil }, originContext(t), "/v1/images/generations")
+			require.Error(t, err)
+			var switchErr *UpstreamFailoverError
+			require.Equal(t, test.switchable, errors.As(err, &switchErr))
+			require.Len(t, o.paths, 1)
+		})
+	}
 }

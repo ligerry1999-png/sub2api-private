@@ -266,9 +266,7 @@ func (s *OpenAIGatewayService) pollImageOrigin(ctx context.Context, c *gin.Conte
 			}
 			// A storage failure may come AFTER generation. Only an explicit
 			// capacity rejection is proof that no image was commissioned.
-			kind := gjson.GetBytes(task.Error, "type").String()
-			if task.HTTPStatus == http.StatusTooManyRequests && (kind == "rate_limit_error" || kind == "rate_limit_exceeded") &&
-				!orderedImageOutcomeUnknown(task.HTTPStatus, wrapped) {
+			if rejectedImageTask(task.HTTPStatus, wrapped) {
 				outcome = "rejected"
 				return nil, &UpstreamFailoverError{StatusCode: task.HTTPStatus, Source: "private_image_task_rejected"}
 			}
@@ -344,6 +342,9 @@ func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Acc
 	}
 	var task ImageTask
 	if err = json.Unmarshal(body, &task); err != nil {
+		return ImageTask{}, 0, errImageOriginUncertain
+	}
+	if task.Status == ImageTaskStatusFailed && imageAcceptanceEvidence(body) {
 		return ImageTask{}, 0, errImageOriginUncertain
 	}
 	return task, retry, nil

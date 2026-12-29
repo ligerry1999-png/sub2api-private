@@ -11,16 +11,22 @@ func TestPrivateImageCircuit(t *testing.T) {
 	h := imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
 	k := imagePoolKey{156, "model"}
 	now := time.Now()
-	h.result(k, now, false)
-	h.result(k, now.Add(time.Second), true)
-	require.False(t, h.allow(k, now.Add(time.Minute)))
-	require.True(t, h.allow(imagePoolKey{154, "model"}, now))
+	take := func(key imagePoolKey, at time.Time) *imagePermit {
+		p, _ := h.reserve(key, at, false)
+		return p
+	}
+	first, late := take(k, now), take(k, now)
+	first.finish(now, imageUnavailable)
+	late.finish(now.Add(time.Second), imageHealthy)
+	require.Nil(t, take(k, now.Add(time.Minute)))
+	require.NotNil(t, take(imagePoolKey{154, "model"}, now))
 	later := now.Add(3 * time.Minute)
-	require.True(t, h.allow(k, later))
-	require.False(t, h.allow(k, later))
-	h.result(k, later, true)
-	require.True(t, h.allow(k, later))
-	require.True(t, h.allow(k, later))
+	trial := take(k, later)
+	require.NotNil(t, trial)
+	require.Nil(t, take(k, later))
+	trial.finish(later, imageHealthy)
+	require.NotNil(t, take(k, later))
+	require.NotNil(t, take(k, later))
 	require.False(t, HasOrderedImages(WithOrderedImages(t.Context(), &Group{}, "model")))
 }
 func TestPrivateImageTimeout(t *testing.T) {
@@ -48,7 +54,8 @@ func TestPrivateImageChainSkipsBusyAndCoolingWithoutRewinding(t *testing.T) {
 	h := imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
 	ids := []int64{10, 20, 30, 40}
 	accounts := []Account{{ID: 40}, {ID: 30}, {ID: 20}, {ID: 10}, {ID: 50}}
-	h.result(imagePoolKey{20, "m"}, time.Now(), false)
+	down, _ := h.reserve(imagePoolKey{20, "m"}, time.Now(), false)
+	down.finish(time.Now(), imageUnavailable)
 	calls := []int64{}
 	pick := func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 		for i := range accounts {
@@ -66,17 +73,17 @@ func TestPrivateImageChainSkipsBusyAndCoolingWithoutRewinding(t *testing.T) {
 		}
 		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
 	}
-	first, _, err := h.selectOrdered(ids, accounts, "m", nil, pick)
+	first, _, err := h.selectOrdered(t.Context(), ids, accounts, "m", nil, pick)
 	require.NoError(t, err)
 	require.Equal(t, int64(30), first.Account.ID)
-	next, _, err := h.selectOrdered(ids, accounts, "m", map[int64]struct{}{30: {}}, pick)
+	next, _, err := h.selectOrdered(t.Context(), ids, accounts, "m", map[int64]struct{}{30: {}}, pick)
 	require.NoError(t, err)
 	require.Equal(t, int64(40), next.Account.ID)
-	_, _, err = h.selectOrdered(ids, accounts, "m", map[int64]struct{}{40: {}}, pick)
+	_, _, err = h.selectOrdered(t.Context(), ids, accounts, "m", map[int64]struct{}{40: {}}, pick)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	require.Equal(t, []int64{10, 30, 40}, calls)
 	// The next independent request gets the primary again.
-	fresh, _, err := h.selectOrdered(ids, accounts, "m", nil, pick)
+	fresh, _, err := h.selectOrdered(t.Context(), ids, accounts, "m", nil, pick)
 	require.NoError(t, err)
 	require.Equal(t, int64(10), fresh.Account.ID)
 }

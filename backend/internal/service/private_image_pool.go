@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -18,13 +17,6 @@ type imagePoolKey struct {
 	account int64
 	model   string
 }
-type imageCircuit struct{ until, probeUntil time.Time }
-type imageCircuits struct {
-	mu    sync.Mutex
-	state map[imagePoolKey]imageCircuit
-}
-
-var privateImageHealth = imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
 
 func WithOrderedImages(ctx context.Context, group *Group, model string) context.Context {
 	if group == nil || !group.ModelRoutingEnabled || len(group.ModelRouting[model]) == 0 {
@@ -79,57 +71,9 @@ func orderedImageRefusal(body []byte) *OpenAIImagesUpstreamError {
 	return &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "image_generation_user_error", Code: "content_policy_violation", Message: "Image request rejected by upstream safety policy"}
 }
 
-func (h *imageCircuits) allow(k imagePoolKey, now time.Time) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	st, ok := h.state[k]
-	if !ok {
-		return true
-	}
-	if now.Before(st.until) || now.Before(st.probeUntil) {
-		return false
-	}
-	st.probeUntil = now.Add(orderedImageHeaderWait + 10*time.Second)
-	h.state[k] = st
-	return true
-}
-func (h *imageCircuits) result(k imagePoolKey, now time.Time, ok bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if ok {
-		// Late successes already in flight must not close a fresh cooldown.
-		if !now.Before(h.state[k].until) {
-			delete(h.state, k)
-		}
-		return
-	}
-	h.state[k] = imageCircuit{until: now.Add(3 * time.Minute)}
-}
-func ReportOrderedImage(ctx context.Context, id int64, model string, result *OpenAIForwardResult, err error) {
-	if !HasOrderedImages(ctx) {
-		return
-	}
-	k := imagePoolKey{id, model}
-	if result != nil && result.ImageCount > 0 {
-		privateImageHealth.result(k, time.Now(), true)
-		return
-	}
-	var fail *UpstreamFailoverError
-	if errors.Is(err, errImageOriginUncertain) {
-		privateImageHealth.result(k, time.Now(), false)
-		return
-	}
-	if errors.As(err, &fail) {
-		fail.RetryableOnSameAccount = false
-		if fail.StatusCode == 429 || fail.StatusCode >= 500 || fail.StatusCode == 402 || fail.StatusCode == 401 {
-			privateImageHealth.result(k, time.Now(), false)
-		}
-	}
-}
-
 type imagePick func(map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error)
 
-func (h *imageCircuits) selectOrdered(ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	var decision OpenAIAccountScheduleDecision
 	// Busy, cooling and otherwise unavailable entries before the last
 	// failed pick stay behind us, even if they become ready mid-request.
@@ -139,7 +83,17 @@ func (h *imageCircuits) selectOrdered(ids []int64, accounts []Account, model str
 			start = i + 1
 		}
 	}
-	for _, id := range ids[start:] {
+	journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
+	// A previously accepted order is a GET pinned to its original account.
+	// It must not be rerouted or consume the one new-order trial.
+	resume := journal.previous != nil
+	candidates := append([]int64(nil), ids[start:]...)
+	primaryCount := len(candidates)
+	for index := 0; index < len(candidates); index++ {
+		id := candidates[index]
+		if resume && journal.previous.AccountID != id {
+			continue
+		}
 		skip := make(map[int64]struct{}, len(accounts)+len(excluded))
 		for other := range excluded {
 			skip[other] = struct{}{}
@@ -152,22 +106,32 @@ func (h *imageCircuits) selectOrdered(ids []int64, accounts []Account, model str
 				skip[accounts[i].ID] = struct{}{}
 			}
 		}
-		if !found || !h.allow(imagePoolKey{id, model}, time.Now()) {
+		if !found {
 			continue
+		}
+		var permit *imagePermit
+		if !resume {
+			var overflow bool
+			permit, overflow = h.reserve(imagePoolKey{id, model}, time.Now(), index+1 < primaryCount)
+			if overflow {
+				candidates = append(candidates, id)
+			}
+			if permit == nil {
+				continue
+			}
 		}
 		selected, d, e := pick(skip)
 		decision = d
-		if e != nil && !errors.Is(e, ErrNoAvailableAccounts) {
-			return nil, d, e
-		}
-		if selected == nil || selected.Account == nil {
-			continue
-		}
-		if selected.Account.ID == id && e == nil && (selected.Acquired || selected.WaitPlan == nil) {
+		if e == nil && selected != nil && selected.Account != nil && selected.Account.ID == id && (selected.Acquired || selected.WaitPlan == nil) {
+			selected.imagePermit = permit
 			return selected, d, nil
 		}
-		if selected.ReleaseFunc != nil {
+		permit.finish(time.Now(), imageNeutral)
+		if selected != nil && selected.ReleaseFunc != nil {
 			selected.ReleaseFunc()
+		}
+		if e != nil && !errors.Is(e, ErrNoAvailableAccounts) {
+			return nil, d, e
 		}
 	}
 	return nil, decision, ErrNoAvailableAccounts

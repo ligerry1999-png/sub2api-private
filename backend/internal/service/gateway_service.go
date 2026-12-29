@@ -662,6 +662,7 @@ type AccountWaitPlan struct {
 }
 
 type AccountSelectionResult struct {
+	imagePermit   *imagePermit
 	Account       *Account
 	Acquired      bool
 	ReleaseFunc   func()

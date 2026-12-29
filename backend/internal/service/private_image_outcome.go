@@ -43,6 +43,9 @@ func imageDialFailed(err error) bool {
 // An intermediary can return an error after the origin accepted a paid POST.
 // Allow a replacement on explicit rejection, never on generic gateway errors.
 func orderedImageOutcomeUnknown(status int, body []byte) bool {
+	if status >= 400 && (imageAcceptanceEvidence(body) || gjson.GetBytes(body, "task_id").Exists() || gjson.GetBytes(body, "error.task_id").Exists()) {
+		return true
+	}
 	switch status {
 	case http.StatusRequestTimeout, 499, http.StatusGatewayTimeout, 524:
 		return true
@@ -80,7 +83,7 @@ func orderedImageOutcomeUnknown(status int, body []byte) bool {
 		return false
 	}
 	switch code {
-	case "upstream_unavailable", "service_unavailable", "server_unavailable", "no_available_channel", "get_channel_failed", "model_not_found", "rate_limit_exceeded":
+	case "no_available_accounts", "no_available_account", "no_available_channels", "no_available_upstream", "upstream_unavailable", "service_unavailable", "server_unavailable", "no_available_channel", "get_channel_failed", "model_not_found", "rate_limit_exceeded":
 		return false
 	}
 	switch msg {
@@ -88,4 +91,36 @@ func orderedImageOutcomeUnknown(status int, body []byte) bool {
 		return false
 	}
 	return true
+}
+
+// Do not interpret a capacity message as a rejection when the envelope
+// also contains evidence of work, output, reservation or settlement.
+func imageAcceptanceEvidence(body []byte) bool {
+	for _, field := range []string{"data.0", "result.data.0", "image_url", "error.image_url", "accepted", "error.accepted", "charged", "error.charged", "billing", "error.billing", "billed_amount_cny", "error.billed_amount_cny"} {
+		v := gjson.GetBytes(body, field)
+		if v.Exists() && v.Type != gjson.Null && v.Type != gjson.False && !(v.Type == gjson.Number && v.Float() == 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// A failed async job can represent a post-generation delivery failure.
+// Only explicit pre-generation capacity errors release the saved order.
+func rejectedImageTask(status int, wrapped []byte) bool {
+	if orderedImageOutcomeUnknown(status, wrapped) {
+		return false
+	}
+	kind := gjson.GetBytes(wrapped, "error.type").String()
+	if status == http.StatusTooManyRequests && (kind == "rate_limit_error" || kind == "rate_limit_exceeded") {
+		return true
+	}
+	if status != 502 && status != 503 {
+		return false
+	}
+	switch gjson.GetBytes(wrapped, "error.code").String() {
+	case "no_available_accounts", "no_available_account", "no_available_channel", "no_available_channels", "no_available_upstream":
+		return true
+	}
+	return false
 }
