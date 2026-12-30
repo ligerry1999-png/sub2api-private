@@ -93,6 +93,7 @@ func TestChatStreamReadErrorBeforeOutputFailsOver(t *testing.T) {
 }
 
 func TestCompatReadErrorFailoverKeepsTempUnschedRuleScope(t *testing.T) {
+	t.Setenv("SUB2API_ALLOW_RESET_REPLAY", "true")
 	type handleFunc func(*OpenAIGatewayService, *http.Response, *gin.Context, *Account, string, string, string, time.Time) (*OpenAIForwardResult, error)
 	for name, handle := range map[string]handleFunc{
 		"messages stream":   (*OpenAIGatewayService).handleAnthropicStreamingResponse,

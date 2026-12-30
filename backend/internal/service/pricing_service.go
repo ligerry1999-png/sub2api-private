@@ -1046,9 +1046,12 @@ func (s *PricingService) resolvePricingEntries(rawData map[string]json.RawMessag
 		rawData[name] = merged
 		inherited, explicit := flags[name], tokenPriceOverridesFromPatch(patch)
 		flags[name] = tokenPriceOverrides{
-			input:     inherited.input || explicit.input,
-			output:    inherited.output || explicit.output,
-			cacheRead: inherited.cacheRead || explicit.cacheRead,
+			input:             inherited.input || explicit.input,
+			output:            inherited.output || explicit.output,
+			cacheRead:         inherited.cacheRead || explicit.cacheRead,
+			inputPriority:     inherited.inputPriority || explicit.inputPriority,
+			outputPriority:    inherited.outputPriority || explicit.outputPriority,
+			cacheReadPriority: inherited.cacheReadPriority || explicit.cacheReadPriority,
 		}
 	}
 	for name := range overrides {

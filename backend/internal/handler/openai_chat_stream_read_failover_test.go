@@ -56,6 +56,7 @@ func TestOpenAIChatStreamReadErrorBeforeOutputSwitchesAccount(t *testing.T) {
 }
 
 func TestOpenAIMessagesStreamReadErrorBeforeContentSwitchesAccount(t *testing.T) {
+	t.Setenv("SUB2API_ALLOW_RESET_REPLAY", "true")
 	for name, delay := range map[string]time.Duration{"nothing written": 0, "ping only": 2300 * time.Millisecond} {
 		t.Run(name, func(t *testing.T) {
 			rec, upstream := serveStreamReadFailover(t, "/v1/messages", 2, preContentHandlerCreated, delay)

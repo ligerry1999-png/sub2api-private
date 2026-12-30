@@ -41,6 +41,9 @@ func (p *openAICompatPartText) at(index int64) string {
 // unclaimed joins, in part order, the text of the parts from index from on that
 // are not in claimed.
 func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) string {
+	return p.remainingText(claimed, from, false)
+}
+func (p *openAICompatPartText) remainingText(claimed map[int64]bool, from int64, paragraphs bool) string {
 	indexes := make([]int64, 0, len(p.parts))
 	for index := range p.parts {
 		if index >= from && !claimed[index] {
@@ -49,8 +52,13 @@ func (p *openAICompatPartText) unclaimed(claimed map[int64]bool, from int64) str
 	}
 	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
 	var text strings.Builder
+	var joiner apicompat.ReasoningJoiner
 	for _, index := range indexes {
-		_, _ = text.WriteString(p.parts[index].String())
+		part := p.parts[index].String()
+		if paragraphs {
+			part = joiner.Join(0, int(index), part)
+		}
+		_, _ = text.WriteString(part)
 	}
 	return text.String()
 }
@@ -86,6 +94,7 @@ type openAICompatOutputSlot struct {
 	done             *apicompat.ResponsesOutput
 	reasoning        strings.Builder
 	reasoningRuns    []openAICompatReasoningRun
+	summaryJoiner    apicompat.ReasoningJoiner
 	summaryText      openAICompatPartText
 	reasoningText    openAICompatPartText
 	text             openAICompatPartText
@@ -108,6 +117,7 @@ type openAICompatReasoningRun struct {
 func (s *openAICompatOutputSlot) appendReasoningDelta(index int64, summary bool, delta string) {
 	if summary {
 		s.summaryText.write(index, delta)
+		delta = s.summaryJoiner.Join(0, int(index), delta)
 	} else {
 		s.reasoningText.write(index, delta)
 	}
@@ -426,7 +436,7 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 						s.summaryText.claimCompactedFinalPart(claimed, int64(i), declared, summaries[i].Text)
 					}
 				}
-				if rest := s.summaryText.unclaimed(claimed, declared); rest != "" {
+				if rest := s.summaryText.remainingText(claimed, declared, true); rest != "" {
 					summaries = append(summaries, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 				}
 			}
@@ -479,7 +489,7 @@ func (s *openAICompatOutputSlot) buildReasoning() (apicompat.ResponsesOutput, bo
 					s.summaryText.claimCompactedFinalPart(claimed, int64(i), declared, part.Text)
 				}
 			}
-			if rest := s.summaryText.unclaimed(claimed, declared); rest != "" {
+			if rest := s.summaryText.remainingText(claimed, declared, true); rest != "" {
 				item.Summary = append(item.Summary, apicompat.ResponsesSummary{Type: "summary_text", Text: rest})
 			}
 		default:

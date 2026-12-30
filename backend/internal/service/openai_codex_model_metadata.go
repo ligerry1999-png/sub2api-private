@@ -513,7 +513,7 @@ func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMes
 		return append(json.RawMessage(nil), rawLists[0]...), true
 	}
 
-	tierIDs := make([]map[string]struct{}, len(candidates))
+	tierIDs := make([]map[string]string, len(candidates))
 	parsedLists := make([][]json.RawMessage, len(candidates))
 	for i, value := range rawLists {
 		if len(value) == 0 || bytes.Equal(value, []byte("null")) {
@@ -525,7 +525,7 @@ func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMes
 		}
 		tiers := parsed.Array()
 		parsedLists[i] = make([]json.RawMessage, 0, len(tiers))
-		tierIDs[i] = make(map[string]struct{}, len(tiers))
+		tierIDs[i] = make(map[string]string, len(tiers))
 		for _, tier := range tiers {
 			id := strings.TrimSpace(tier.Get("id").String())
 			if id == "" {
@@ -533,7 +533,7 @@ func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMes
 				continue
 			}
 			parsedLists[i] = append(parsedLists[i], json.RawMessage(tier.Raw))
-			tierIDs[i][id] = struct{}{}
+			tierIDs[i][id] = tier.Get("description").String()
 		}
 	}
 
@@ -545,7 +545,11 @@ func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMes
 			continue
 		}
 		everyoneDeclares := true
+		sameDescription := true
 		for _, ids := range tierIDs[1:] {
+			if ids[id] != tierIDs[0][id] {
+				sameDescription = false
+			}
 			if _, ok := ids[id]; !ok {
 				everyoneDeclares = false
 				break
@@ -555,6 +559,14 @@ func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMes
 			continue
 		}
 		seen[id] = struct{}{}
+		if !sameDescription {
+			// Never advertise one supplier's price or subscription terms for the entire group.
+			normalized, err := sjson.SetBytes(tier, "description", "")
+			if err != nil {
+				return json.RawMessage("[]"), true
+			}
+			tier = normalized
+		}
 		shared = append(shared, tier)
 	}
 	if len(shared) == 0 {
