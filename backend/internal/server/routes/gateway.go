@@ -332,6 +332,7 @@ func RegisterGatewayRoutes(
 		})
 		gateway.GET("/image-jobs/:job_id", h.OpenAIGateway.GetImageJob)
 		gateway.GET("/image-jobs/:job_id/result", h.OpenAIGateway.GetImageJobResult)
+		gateway.POST("/image-jobs/:job_id/repair", h.OpenAIGateway.RepairImageJob)
 		gateway.POST("/image-jobs/:job_id/cancel", h.OpenAIGateway.CancelImageJob)
 		gateway.DELETE("/image-jobs/:job_id/cancel", h.OpenAIGateway.CancelImageJob)
 

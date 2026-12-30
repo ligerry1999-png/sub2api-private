@@ -77,6 +77,8 @@ func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*ht
 		if req.Method == http.MethodPost {
 			assert.Empty(f.t, job.Origin.TaskID)
 			switch f.scenario {
+			case "overload":
+				status, body = 400, `{"error":{"code":"api_error","message":"当前系统过载，如果高密集排队，请稍后重试"}}`
 			case "timeout":
 				status, body = 524, "timeout"
 			case "dial":
@@ -142,6 +144,7 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 		{"alternatives", []string{post, poll, "0 GET /broken.png", "0 GET /result.png"}, true},
 		{"protocol", []string{post, poll, "0 GET /result.png"}, true},
 		{"timeout", []string{post}, false},
+		{"overload", []string{post, fallback}, true},
 		{"rate", []string{post, poll, fallback}, true},
 		{"dial", []string{post, fallback}, true},
 		{"storage", []string{post, poll}, false},
@@ -207,6 +210,10 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			require.Equal(t, users, userReleased)
 			require.Equal(t, strings.Count(strings.Join(tc.expected, " "), " POST "), acquired)
 			require.Equal(t, acquired, released)
+			if tc.name == "timeout" {
+				require.NotNil(t, after.Origin)
+				require.True(t, after.Origin.NoReceiptTimeout)
+			}
 			if !tc.delivered {
 				require.Equal(t, openAIImageJobStatusFailed, after.Status)
 				require.Equal(t, openAIImageJobErrorDelivery, after.ErrorType)
@@ -232,4 +239,90 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			require.NotContains(t, string(raw), imageJobUpstreamTask)
 		})
 	}
+}
+
+// Exercise real submission, receipt persistence, local loopback routing, repair,
+// a lost repair response and authenticated result reads using fake suppliers.
+func TestImageRepairThroughGateway(t *testing.T) {
+	t.Setenv("PRIVATE_IMAGE_REPAIR", `{"key_id":22,"group_id":11,"account_id":80002,"model":"gpt-image-2","max_cny_micros":450000}`)
+	upstream := &openAIImagesFailoverHTTPUpstream{respond: func(id int64) (*http.Response, error) {
+		code, body := 200, `{"data":[{"b64_json":"`+imageJobPNG+`"}]}`
+		if id == 80001 {
+			code, body = 524, "timeout"
+		}
+		return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}}
+	accounts := make([]service.Account, 2)
+	for i, id := range []int64{80001, 80002} {
+		accounts[i] = service.Account{ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "fixture", "base_url": fmt.Sprintf("https://fixture-%d.example/v1", i)}}
+	}
+	slots := &helperConcurrencyCacheStub{userSeq: []bool{true, true, true}, accountSeq: []bool{true, true, true}}
+	h, usage := imageChainTestHandler(t, accounts, 3, upstream, service.NewConcurrencyService(slots))
+	store, queue, d, done := newOpenAIImageJobDispatcherTest(t, 1)
+	defer done()
+	h.imageJobStore = store
+	h.imageJobDispatcher = d
+	h.cfg.Pricing.DataDir = d.h.cfg.Pricing.DataDir
+	engine := gin.New()
+	engine.Use(func(c *gin.Context) {
+		gid := int64(11)
+		ids := []int64{80001, 80002}
+		if c.Query("warm") == "1" {
+			ids = ids[1:]
+		}
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 22, UserID: 11, GroupID: &gid, User: &service.User{ID: 11}, Group: &service.Group{ID: gid, AllowImageGeneration: true, ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}}})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 11, Concurrency: 1})
+		c.Next()
+	})
+	const base = "/v1/image-jobs/"
+	engine.POST("/v1/images/generations", h.Images)
+	engine.POST(base+"images/generations", h.CreateImageGenerationJob)
+	engine.POST(base+":job_id/repair", h.RepairImageJob)
+	engine.GET(base+":job_id", h.GetImageJob)
+	engine.GET(base+":job_id/result", h.GetImageJobResult)
+	server := httptest.NewServer(engine)
+	defer server.Close()
+	h.cfg.Server.Port = server.Listener.Addr().(*net.TCPAddr).Port
+	d.execute = func(ctx context.Context, j *openAIImageJob, r *openAIImageJobRequest) openAIImageJobResult {
+		return h.forwardImageJob(ctx, j.ID, r.Endpoint, r.Body, http.Header{"Content-Type": {r.ContentType}}, 5*time.Second)
+	}
+	call := func(method, path, body string, want int) gjson.Result {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Image-Page-Scope", strings.Repeat("f", 32))
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		require.Equal(t, want, rec.Code, rec.Body.String())
+		return gjson.ParseBytes(rec.Body.Bytes())
+	}
+	input := string(durableImageJobTestRequest().Body)
+	call("POST", "/v1/images/generations?warm=1", input, 200)
+	id := call("POST", base+"images/generations", input, 202).Get("job_id").String()
+	require.NoError(t, d.RunOnce(t.Context()))
+	status := call("GET", base+id, "", 200)
+	require.Equal(t, "failed", status.Get("status").String())
+	require.Equal(t, int64(450000), status.Get("repair_max_cny_micros").Int(), status.Raw)
+	require.Equal(t, strings.Repeat("f", 32), status.Get("repair_page_scope").String())
+	const cost = `{"max_cny_micros":450000}`
+	call("POST", base+id+"/repair", cost, 409)
+	require.NoError(t, store.update(id, func(j *openAIImageJob) { past := time.Now().Add(-4 * time.Minute); j.FinishedAt = &past }))
+	call("POST", base+id+"/repair", cost, 202)
+	child := call("GET", base+id, "", 200).Get("repair_job_id").String()
+	require.NotEmpty(t, child)
+	require.Equal(t, child, call("POST", base+id+"/repair", cost, 202).Get("job_id").String())
+	require.NoError(t, d.RunOnce(t.Context()))
+	requireOpenAIImageJobQueueEmpty(t, queue)
+	result := call("GET", base+child, "", 200)
+	require.Equal(t, openAIImageJobStatusSuccess, result.Get("status").String(), result.Raw)
+	require.Equal(t, id, result.Get("repair_of").String())
+	call("GET", base+child+"/result", "", 200)
+	call("POST", base+child+"/repair", cost, 409)
+	upstream.mu.Lock()
+	require.Equal(t, []int64{80002, 80001, 80002}, upstream.accountIDs)
+	upstream.mu.Unlock()
+	require.Len(t, usage, 2)
+	slots.mu.Lock()
+	defer slots.mu.Unlock()
+	require.Equal(t, slots.accountAcquireCalls, slots.accountReleaseCalls)
+	require.Equal(t, slots.userAcquireCalls, slots.userReleaseCalls)
 }

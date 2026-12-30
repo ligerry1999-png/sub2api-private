@@ -136,3 +136,6 @@ if grep -Fq '"(pending|running)"' "$workflow" "$handoff"; then
 fi
 
 printf 'docker compose security test passed\n'
+
+# Keep the private repair policy opt-in and supplied by the runtime env file.
+grep -Fqx '      - PRIVATE_IMAGE_REPAIR=${PRIVATE_IMAGE_REPAIR:-}' deploy/tanzhongyu/docker-compose.yml

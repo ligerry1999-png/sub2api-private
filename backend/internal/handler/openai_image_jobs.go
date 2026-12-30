@@ -63,6 +63,7 @@ type openAIImageJobStore struct {
 	jobs          map[string]*openAIImageJob
 	cancelFuncs   map[string]context.CancelFunc
 	originTickets sync.Map
+	prior         map[string]imagePrior
 }
 
 type openAIImageJob struct {
@@ -90,6 +91,13 @@ type openAIImageJob struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
 
+	PageScope     string               `json:"page_scope,omitempty"`
+	SingleImage   bool                 `json:"single_image,omitempty"`
+	Visits        []service.ImageVisit `json:"visits,omitempty"`
+	RetainUntil   *time.Time           `json:"retain_until,omitempty"`
+	RepairOf      string               `json:"repair_of,omitempty"`
+	RepairAccount int64                `json:"repair_account,omitempty"`
+	RepairCost    int64                `json:"repair_cost,omitempty"`
 	// Private execution checkpoint. Never expose through imageJobPayload.
 	Origin *service.ImageOriginReceipt `json:"origin,omitempty"`
 }
@@ -346,6 +354,10 @@ func (h *OpenAIGatewayHandler) createImageJob(c *gin.Context, endpoint string) {
 		UpdatedAt:   time.Now(),
 	}
 
+	if scope := c.GetHeader("X-Image-Page-Scope"); pageScopePattern.MatchString(scope) && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ModelRoutingEnabled && !parsed.Stream && parsed.N == 1 {
+		job.PageScope = openAIImageJobIdempotencyScope(apiKey.ID, endpoint, fmt.Sprintf("%d/%d/%s/%s", subject.UserID, *apiKey.GroupID, job.Model, scope))
+		job.SingleImage = true
+	}
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	if idempotencyKey != "" && h.imageJobDispatcher != nil {
 		existing, claimed, claimErr := h.imageJobDispatcher.claimIdempotency(c.Request.Context(), apiKey.ID, endpoint, idempotencyKey, job.ID)
@@ -605,6 +617,7 @@ func (h *OpenAIGatewayHandler) imageJobPayload(c *gin.Context, job *openAIImageJ
 		"result_url": "/v1/image-jobs/" + job.ID + "/result",
 		"cancel_url": "/v1/image-jobs/" + job.ID + "/cancel",
 	}
+	h.addRepairStatus(payload, job)
 	if job.Model != "" {
 		payload["model"] = job.Model
 	}
@@ -677,6 +690,9 @@ func (s *openAIImageJobStore) createWithRequest(job *openAIImageJob, request *op
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old, ok := s.prior[job.PageScope]; ok && time.Since(old.at) < 2*time.Hour {
+		job.Visits = append([]service.ImageVisit(nil), old.visits...)
+	}
 	if err := s.checkCapacityLocked(int64(len(request.Body))); err != nil {
 		return err
 	}
@@ -813,13 +829,27 @@ func (s *openAIImageJobStore) listNonTerminal(resetRunning bool) ([]*openAIImage
 	// making the dispatcher execute an already-finished request again.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for k, v := range s.prior {
+		if time.Since(v.at) > 2*time.Hour {
+			delete(s.prior, k)
+		}
+	}
 	jobs := make([]*openAIImageJob, 0)
 	for _, entry := range entries {
 		if !entry.IsDir() || !isSafeImageJobID(entry.Name()) {
 			continue
 		}
 		job, readErr := s.readMeta(entry.Name())
-		if readErr != nil || openAIImageJobTerminal(job.Status) {
+		if readErr != nil {
+			continue
+		}
+		if openAIImageJobTerminal(job.Status) {
+			if resetRunning {
+				s.rememberFailure(job)
+			}
+			if job.RetainUntil != nil && time.Now().After(*job.RetainUntil) {
+				s.deleteRequest(job.ID)
+			}
 			continue
 		}
 		if job.Status == openAIImageJobStatusRunning {
@@ -944,6 +974,7 @@ func (s *openAIImageJobStore) markPendingForRetry(jobID string, next time.Time, 
 }
 
 func (s *openAIImageJobStore) markFailed(jobID string, finished time.Time, statusCode int, message string, errorType string, retryable bool) bool {
+	keep := false
 	changed := false
 	_ = s.update(jobID, func(job *openAIImageJob) {
 		if openAIImageJobTerminal(job.Status) {
@@ -960,9 +991,14 @@ func (s *openAIImageJobStore) markFailed(jobID string, finished time.Time, statu
 			duration := finished.Sub(*job.StartedAt).Milliseconds()
 			job.DurationMs = &duration
 		}
+		if _, ok := repairOffer(job, finished); ok {
+			until := finished.Add(repairWindow)
+			job.RetainUntil = &until
+			keep = true
+		}
 		changed = true
 	})
-	if changed {
+	if changed && !keep {
 		s.deleteRequest(jobID)
 	}
 	return changed
@@ -1211,6 +1247,7 @@ func (s *openAIImageJobStore) update(jobID string, mutate func(*openAIImageJob))
 	if err := s.writeMeta(job); err != nil {
 		return err
 	}
+	s.rememberFailure(job)
 	s.jobs[jobID] = cloneOpenAIImageJob(job)
 	return nil
 }
@@ -1524,6 +1561,11 @@ func cloneOpenAIImageJob(job *openAIImageJob) *openAIImageJob {
 		return nil
 	}
 	clone := *job
+	clone.Visits = append([]service.ImageVisit(nil), job.Visits...)
+	if job.RetainUntil != nil {
+		v := *job.RetainUntil
+		clone.RetainUntil = &v
+	}
 	if job.Origin != nil {
 		v := *job.Origin
 		clone.Origin = &v

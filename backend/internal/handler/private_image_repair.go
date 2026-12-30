@@ -1,0 +1,146 @@
+package handler
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"os"
+	"regexp"
+	"time"
+
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+)
+
+const repairWindow = 30 * time.Minute
+
+var pageScopePattern = regexp.MustCompile("^[0-9a-f]{32}$")
+
+type imageRepairRule struct {
+	Key     int64  `json:"key_id"`
+	Group   int64  `json:"group_id"`
+	Account int64  `json:"account_id"`
+	Model   string `json:"model"`
+	Cost    int64  `json:"max_cny_micros"`
+}
+
+func repairRule(j *openAIImageJob) (imageRepairRule, bool) {
+	var r imageRepairRule
+	if json.Unmarshal([]byte(os.Getenv("PRIVATE_IMAGE_REPAIR")), &r) != nil || j.GroupID == nil ||
+		r.Key <= 0 || r.Key != j.APIKeyID || r.Group <= 0 || r.Group != *j.GroupID || r.Model == "" || r.Model != j.Model ||
+		r.Account <= 0 || r.Cost <= 0 || r.Cost > 5000000 {
+		return r, false
+	}
+	return r, true
+}
+
+func repairOffer(j *openAIImageJob, now time.Time) (imageRepairRule, bool) {
+	r, ok := repairRule(j)
+	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
+		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
+		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
+		j.Origin == nil || !j.Origin.NoReceiptTimeout || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		return r, false
+	}
+	tracked := false
+	for _, v := range j.Visits {
+		if v.Account == r.Account || v.Host == "" {
+			return r, false
+		}
+		if v.Account == j.Origin.AccountID && v.Host == j.Origin.Host {
+			tracked = true
+		}
+	}
+	return r, tracked
+}
+
+func repairID(parent *openAIImageJob) string {
+	sum := sha256.Sum256([]byte("repair/v1/" + parent.ID + "/" + parent.RequestHash))
+	return "imgjob_" + hex.EncodeToString(sum[:16])
+}
+
+func (h *OpenAIGatewayHandler) addRepairStatus(payload gin.H, job *openAIImageJob) {
+	if job.RepairOf != "" {
+		payload["repair_of"] = job.RepairOf
+		return
+	}
+	if job.Origin == nil || !job.Origin.NoReceiptTimeout || h == nil || h.imageJobStore == nil {
+		return
+	}
+	if scope := job.PageScope; len(scope) >= 32 && pageScopePattern.MatchString(scope[len(scope)-32:]) {
+		payload["repair_page_scope"] = scope[len(scope)-32:]
+	}
+	if child, ok := h.imageJobStore.get(repairID(job)); ok && child.RepairOf == job.ID && child.APIKeyID == job.APIKeyID && child.UserID == job.UserID {
+		payload["repair_job_id"] = child.ID
+	} else if rule, ok := repairOffer(job, time.Now()); ok && job.RetainUntil != nil {
+		payload["repair_max_cny_micros"] = rule.Cost
+	}
+}
+
+// RepairImageJob accepts no new prompt, URL, provider, or submit body from the caller.
+// The atomic job directory is the idempotency claim even after Redis loss.
+func (h *OpenAIGatewayHandler) RepairImageJob(c *gin.Context) {
+	parent, ok := h.lookupImageJob(c)
+	if !ok {
+		return
+	}
+	key, _ := middleware2.GetAPIKeyFromContext(c)
+	subject, found := middleware2.GetAuthSubjectFromContext(c)
+	if !found || parent.UserID != subject.UserID || key.GroupID == nil || parent.GroupID == nil || *key.GroupID != *parent.GroupID || !service.GroupAllowsImageGeneration(key.Group) {
+		c.Status(http.StatusForbidden)
+		return
+	}
+	id := repairID(parent)
+	store := h.imageJobStore
+	if old, exists := store.get(id); exists && old.RepairOf == parent.ID && old.APIKeyID == key.ID && old.UserID == parent.UserID {
+		c.JSON(http.StatusAccepted, h.imageJobPayload(c, old))
+		return
+	}
+	now := time.Now()
+	rule, allowed := repairOffer(parent, now)
+	var input struct {
+		Cost int64 `json:"max_cny_micros"`
+	}
+	if !allowed || parent.RetainUntil == nil || h.imageJobDispatcher == nil || now.Sub(*parent.FinishedAt) < 3*time.Minute || c.ShouldBindJSON(&input) != nil || input.Cost != rule.Cost {
+		c.Status(http.StatusConflict)
+		return
+	}
+	req, err := store.readRequest(parent.ID)
+	if err != nil || req.Endpoint != parent.Endpoint || openAIImageJobRequestHash(req.Endpoint, req.ContentType, req.Body) != parent.RequestHash {
+		c.Status(http.StatusConflict)
+		return
+	}
+	// Forward through the normal gateway, including authentication, moderation,
+	// model mapping, account and user concurrency and billing.
+	child := &openAIImageJob{ID: id, Status: openAIImageJobStatusPending, Endpoint: parent.Endpoint, UserID: parent.UserID,
+		APIKeyID: parent.APIKeyID, GroupID: parent.GroupID, Model: parent.Model, ImageSize: parent.ImageSize,
+		CreatedAt: now, UpdatedAt: now, RequestHash: parent.RequestHash, RepairOf: parent.ID,
+		RepairAccount: rule.Account, RepairCost: rule.Cost, Visits: parent.Visits}
+	if err := store.createWithRequest(child, req); err != nil {
+		c.Status(http.StatusConflict)
+		return
+	}
+	store.deleteRequest(parent.ID)
+	// The durable reconciler also recovers a missed enqueue.
+	_ = h.imageJobDispatcher.Enqueue(c.Request.Context(), id)
+	c.JSON(http.StatusAccepted, h.imageJobPayload(c, child))
+}
+
+type imagePrior struct {
+	at     time.Time
+	visits []service.ImageVisit
+}
+
+func (s *openAIImageJobStore) rememberFailure(j *openAIImageJob) {
+	if j.PageScope == "" || j.Status != openAIImageJobStatusFailed || len(j.Visits) == 0 || time.Since(j.UpdatedAt) > 2*time.Hour {
+		return
+	}
+	if s.prior == nil {
+		s.prior = make(map[string]imagePrior)
+	}
+	if old := s.prior[j.PageScope]; j.UpdatedAt.After(old.at) {
+		s.prior[j.PageScope] = imagePrior{j.UpdatedAt, j.Visits}
+	}
+}

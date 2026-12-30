@@ -866,6 +866,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 				return nil, holdImageOrigin(c)
 			}
 		}
+		if ordered && orderedCapacityRejection(resp.StatusCode, respBody) {
+			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{Platform: account.Platform, AccountID: account.ID, AccountName: account.Name, UpstreamStatusCode: resp.StatusCode, UpstreamRequestID: resp.Header.Get("x-request-id"), Kind: "failover", Message: "image capacity rejected before admission"})
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable, Source: "private_image_capacity", ResponseBody: respBody}
+		}
 		if isOpenAIImagesInsufficientBalance(respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
@@ -1029,8 +1033,9 @@ func (s *OpenAIGatewayService) submitImageAttempt(ctx context.Context, c *gin.Co
 		upstreamReq, stopHeaderTimer, cancel = imageHeaderBudget(upstreamReq, orderedImageHeaderWait)
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	headerExpired := false
 	if stopHeaderTimer != nil {
-		stopHeaderTimer()
+		headerExpired = !stopHeaderTimer()
 		if err != nil || resp == nil || resp.Body == nil {
 			cancel()
 		} else {
@@ -1069,6 +1074,9 @@ func (s *OpenAIGatewayService) submitImageAttempt(ctx context.Context, c *gin.Co
 			Message:            safeErr,
 		})
 		if ordered {
+			if headerExpired && ctx.Err() == nil && resp == nil && !imageDialFailed(err) {
+				return nil, errImageHeaderTimeout
+			}
 			if !imageDialFailed(err) {
 				return nil, holdImageOrigin(c)
 			}
