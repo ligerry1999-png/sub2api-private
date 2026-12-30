@@ -186,12 +186,17 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusAccepted {
 			return nil, holdImageOrigin(c)
 		}
-		if resp.StatusCode == 524 && readErr == nil && resp.Header.Get("Location") == "" && !imageAcceptanceEvidence(raw) && orderedImageRefusal(raw) == nil &&
-			!gjson.GetBytes(raw, "task_id").Exists() && !gjson.GetBytes(raw, "id").Exists() && !gjson.GetBytes(raw, "error.id").Exists() &&
-			(len(bytes.TrimSpace(raw)) == 0 || bytes.HasPrefix(bytes.TrimSpace(raw), []byte("<")) || strings.EqualFold(strings.TrimSpace(string(raw)), "A timeout occurred") || strings.EqualFold(strings.TrimSpace(string(raw)), "timeout")) {
-			expired := receipt
-			expired.NoReceiptTimeout = true
-			_ = j.store(&expired)
+		if resp.StatusCode == 524 && readErr == nil {
+			eligible := unreceiptedImage524(resp.Header, raw)
+			recorded := false
+			if eligible {
+				expired := receipt
+				expired.NoReceiptTimeout = true
+				recorded = j.save != nil && j.store(&expired) == nil
+			}
+			logger.FromContext(ctx).Info("openai.images.edge_timeout",
+				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
+				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("recorded", recorded))
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return resp, nil
@@ -214,6 +219,65 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 	}
 	return s.pollImageOrigin(ctx, c, account, req, proxyURL, root, accepted, resp.Header)
 }
+
+// A 524 still means unknown delivery. A Ray ID identifies an edge response,
+// never a task or a refund. Only the delayed, budgeted repair may use this hint.
+func unreceiptedImage524(h http.Header, raw []byte) bool {
+	// A transport trace can accompany a timeout. Only ledger identifiers
+	// or actual task references are evidence of a possible receipt.
+	traces := h.Values("X-Request-Id")
+	if len(imageBillingReferences(h)) != 0 || len(traces) > 1 {
+		return false
+	}
+	trace := strings.ToLower(strings.TrimSpace(h.Get("X-Request-Id")))
+	if strings.Contains(trace, ",") || strings.HasPrefix(trace, "imgtask_") || strings.HasPrefix(trace, "imgjob_") {
+		return false
+	}
+	for _, key := range []string{"Location", "Content-Location", "X-Task-ID", "X-Job-ID", "X-Client-Request-ID", "X-OneAPI-Request-ID", "X-Upstream-Request-ID", "X-Billing-ID"} {
+		if len(h.Values(key)) != 0 {
+			return false
+		}
+	}
+	if imageAcceptanceEvidence(raw) || orderedImageRefusal(raw) != nil {
+		return false
+	}
+	for _, field := range []string{"task_id", "id", "error.id"} {
+		if gjson.GetBytes(raw, field).Exists() {
+			return false
+		}
+	}
+	text := strings.ToLower(strings.TrimSpace(string(raw)))
+	switch text {
+	case "", "a timeout occurred", "timeout":
+		return true
+	}
+	ids := h.Values("CF-Ray")
+	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) {
+		return false
+	}
+	// Do not match a number embedded in an arbitrary gateway exception.
+	switch text {
+	case "error code: 524", "cloudflare 524", "524: a timeout occurred", "524 a timeout occurred", "524", "error 524", "cloudflare error 524":
+		return true
+	}
+	if strings.HasPrefix(text, "<") {
+		for _, marker := range []string{"task_id", "job_id", "imgtask_", "imgjob_", "charged", "billing", "billed", "policy_violation", "content_policy", "content policy", "moderation", "safety policy", "审核", "扣费"} {
+			if strings.Contains(text, marker) {
+				return false
+			}
+		}
+		return strings.Contains(text, "524") && strings.Contains(text, "a timeout occurred")
+	}
+	return edge524JSON.MatchString(text) || edge524NestedJSON.MatchString(text)
+}
+
+// Full matches reject extra fields and duplicate keys, even when the last key looks safe.
+const edge524Message = `"(error code: 524|cloudflare 524|524: a timeout occurred)"`
+
+var (
+	edge524JSON       = regexp.MustCompile(`^\{\s*"(error|message)"\s*:\s*` + edge524Message + `\s*\}$`)
+	edge524NestedJSON = regexp.MustCompile(`^\{\s*"error"\s*:\s*\{\s*"message"\s*:\s*` + edge524Message + `\s*\}\s*\}$`)
+)
 
 func readOriginBody(resp *http.Response) ([]byte, error) {
 	defer func() { _ = resp.Body.Close() }()

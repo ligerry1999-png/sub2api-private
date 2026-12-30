@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -244,16 +245,31 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 // Exercise real submission, receipt persistence, local loopback routing, repair,
 // a lost repair response and authenticated result reads using fake suppliers.
 func TestImageRepairThroughGateway(t *testing.T) {
-	t.Setenv("PRIVATE_IMAGE_REPAIR", `{"key_id":22,"group_id":11,"account_id":80002,"model":"gpt-image-2","max_cny_micros":450000}`)
+	t.Run("legacy", func(t *testing.T) {
+		runImageRepairThroughGateway(t, "timeout", http.Header{"Content-Type": {"application/json"}})
+	})
+	t.Run("edge", func(t *testing.T) {
+		runImageRepairThroughGateway(t, "error code: 524\n", http.Header{"Content-Type": {"text/plain"}, "Cf-Ray": {"1234567890abcdef-SJC"}})
+	})
+}
+
+var repairTestAccounts atomic.Int64
+
+func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeader http.Header) {
+	// The circuit breaker is process-wide. Each scenario must start with a cold pool.
+	backup := int64(80000) + repairTestAccounts.Add(2)
+	primary := backup - 1
+	t.Setenv("PRIVATE_IMAGE_REPAIR", fmt.Sprintf(`{"key_id":22,"group_id":11,"account_id":%d,"model":"gpt-image-2","max_cny_micros":450000}`, backup))
 	upstream := &openAIImagesFailoverHTTPUpstream{respond: func(id int64) (*http.Response, error) {
 		code, body := 200, `{"data":[{"b64_json":"`+imageJobPNG+`"}]}`
-		if id == 80001 {
-			code, body = 524, "timeout"
+		h := http.Header{"Content-Type": {"application/json"}}
+		if id == primary {
+			code, body, h = 524, timeoutBody, timeoutHeader
 		}
-		return &http.Response{StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		return &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
 	accounts := make([]service.Account, 2)
-	for i, id := range []int64{80001, 80002} {
+	for i, id := range []int64{primary, backup} {
 		accounts[i] = service.Account{ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "fixture", "base_url": fmt.Sprintf("https://fixture-%d.example/v1", i)}}
 	}
 	slots := &helperConcurrencyCacheStub{userSeq: []bool{true, true, true}, accountSeq: []bool{true, true, true}}
@@ -266,7 +282,7 @@ func TestImageRepairThroughGateway(t *testing.T) {
 	engine := gin.New()
 	engine.Use(func(c *gin.Context) {
 		gid := int64(11)
-		ids := []int64{80001, 80002}
+		ids := []int64{primary, backup}
 		if c.Query("warm") == "1" {
 			ids = ids[1:]
 		}
@@ -318,7 +334,7 @@ func TestImageRepairThroughGateway(t *testing.T) {
 	call("GET", base+child+"/result", "", 200)
 	call("POST", base+child+"/repair", cost, 409)
 	upstream.mu.Lock()
-	require.Equal(t, []int64{80002, 80001, 80002}, upstream.accountIDs)
+	require.Equal(t, []int64{backup, primary, backup}, upstream.accountIDs)
 	upstream.mu.Unlock()
 	require.Len(t, usage, 2)
 	slots.mu.Lock()

@@ -511,3 +511,72 @@ func TestImageRepairRouting(t *testing.T) {
 	require.NoError(t, err)
 	selected.ReleaseImagePermit()
 }
+
+type edgeTimeoutUpstream struct {
+	HTTPUpstream
+	headers http.Header
+	body    string
+	calls   int
+}
+
+func (o *edgeTimeoutUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	o.calls++
+	return &http.Response{StatusCode: 524, Header: o.headers, Body: io.NopCloser(strings.NewReader(o.body))}, nil
+}
+func TestOrderedEdge524(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, header string
+		want               bool
+	}{
+		{"edge text", "error code: 524\n", "", true},
+		{"edge label", "Cloudflare 524", "", true},
+		{"old response", "timeout", "", true},
+		{"html", "<!DOCTYPE html><title>524: A timeout occurred</title>", "", true},
+		{"no ray", "error code: 524", "no-ray", false},
+		{"ambiguous html", "<html>524: A timeout occurred. content_policy_violation</html>", "", false},
+		{"receipt in HTML", "<html>524: A timeout occurred. imgtask_abc</html>", "", false},
+		{"nested edge", `{"error":{"message":"error code: 524"}}`, "", true},
+		{"nested billed", `{"error":{"message":"error code: 524","id":"other"}}`, "", false},
+		{"receipt", "timeout", "X-Request-Id", false},
+		{"ledger", "error code: 524", "X-OneAPI-Request-ID", false},
+		{"task header", "timeout", "X-Task-ID", false},
+		{"location", "timeout", "Location", false},
+		{"charged", `{"error":{"message":"error code: 524"},"charged":true}`, "", false},
+		{"policy", `{"error":{"code":"content_policy_violation"}}`, "", false},
+		{"plain JSON", `{"error":"error code: 524"}`, "", true},
+		{"wrong JSON", `{"error":"error code: 524","billing":1}`, "", false},
+		{"ambiguous", "no_available_accounts", "", false},
+		{"foreign id", `{"task_id":"unknown","message":"timeout"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			if tc.header != "no-ray" {
+				h.Set("CF-Ray", "1234567890abcdef-SJC")
+			}
+			if tc.header != "" && tc.header != "no-ray" {
+				h.Set(tc.header, "11111111-1111-1111-1111-111111111111")
+			}
+			o := &edgeTimeoutUpstream{headers: h, body: tc.body}
+			var saved *ImageOriginReceipt
+			ctx, err := WithImageOriginJournal(originContext(t), nil, func(r *ImageOriginReceipt) error { saved = r; return nil })
+			require.NoError(t, err)
+			_, err, unknown := testOrigin(t, o, func(a *Account) { a.Extra = nil }, ctx, "/v1/images/generations")
+			require.Error(t, err)
+			if tc.name == "policy" {
+				require.Empty(t, unknown)
+			} else {
+				require.Equal(t, "true", unknown)
+			}
+			require.Equal(t, 1, o.calls)
+			require.Equal(t, tc.want, saved != nil && saved.NoReceiptTimeout)
+		})
+	}
+}
+
+func TestImage524RejectsAmbiguousTrace(t *testing.T) {
+	for _, trace := range [][]string{
+		{"imgjob_abc"}, {"trace", "imgtask_abc"}, {"trace, 11111111-1111-1111-1111-111111111111"},
+	} {
+		require.False(t, unreceiptedImage524(http.Header{"X-Request-Id": trace}, []byte("timeout")))
+	}
+}
