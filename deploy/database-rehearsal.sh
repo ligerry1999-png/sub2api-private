@@ -268,6 +268,11 @@ image_policy_snapshot() {
      ) ORDER BY id)::text, '[]')) FROM groups;"
 }
 
+validate_v0233_migrations() {
+  assert_query_equal "8K usage migration applied once" 1 "SELECT count(*) FROM schema_migrations WHERE filename='254_allow_8k_image_usage.sql';"
+  assert_query_equal "8K usage constraint retains mixed and video" 1 "SELECT count(*) FROM pg_constraint WHERE conrelid='public.usage_logs'::regclass AND conname='usage_logs_image_billing_size_check' AND pg_get_constraintdef(oid) LIKE '%8K%' AND pg_get_constraintdef(oid) LIKE '%mixed%' AND pg_get_constraintdef(oid) LIKE '%video%';"
+}
+
 validate_v0232_migrations() {
   assert_query_equal "8K migration applied once" 1 "SELECT COUNT(*) FROM schema_migrations WHERE filename='253_group_image_price_8k.sql';"
   assert_query_equal "8K price remains optional" 1 "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='groups' AND column_name='image_price_8k' AND is_nullable='YES' AND column_default IS NULL AND numeric_precision=20 AND numeric_scale=8;"
@@ -677,6 +682,7 @@ validate_v0220_migrations
 validate_v0226_migrations
 validate_v0229_migrations
 validate_v0232_migrations
+validate_v0233_migrations
 
 after_migrations="$(docker exec "$postgres" psql -U sub2api -d sub2api -Atqc 'SELECT COUNT(*) FROM schema_migrations;')"
 if git -C "$CANDIDATE_DIR" diff --quiet "$PREVIOUS_SHA" "$CANDIDATE_SHA" -- backend/migrations; then
@@ -716,6 +722,7 @@ validate_v0220_migrations
 validate_v0226_migrations
 validate_v0229_migrations
 validate_v0232_migrations
+validate_v0233_migrations
 assert_query_equal "invalid database indexes" 0 \
   "SELECT COUNT(*) FROM pg_index WHERE NOT indisvalid;"
 

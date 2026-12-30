@@ -452,7 +452,7 @@ func hasExtendedNameParam(disposition string) bool {
 			quoted = !quoted
 		case ';':
 			if !quoted {
-				param := strings.TrimLeft(disposition[i+1:], " \t")
+				param := strings.TrimLeftFunc(disposition[i+1:], unicode.IsSpace)
 				if len(param) >= len("name*") && strings.EqualFold(param[:len("name*")], "name*") {
 					return true
 				}

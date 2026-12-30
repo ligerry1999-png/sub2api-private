@@ -16,6 +16,9 @@ services:
       - SERVER_HOST=0.0.0.0
       - SERVER_PORT=8080
       - SERVER_MODE=${SERVER_MODE:-release}
+      - GATEWAY_ALPHA_SEARCH_MAX_CONCURRENT_PER_USER=0
+      - SUB2API_COUNT_OPENAI_SAFETY=false
+      - SUB2API_GEMINI_SEARCH_BILLING=false
       - RUN_MODE=${RUN_MODE:-standard}
       - TZ=${TZ:-Asia/Shanghai}
       - DATABASE_HOST=postgres

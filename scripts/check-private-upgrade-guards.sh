@@ -214,7 +214,14 @@ fi
 test "$actual_migration_sha" = "$expected_migration_sha" || \
   fail "backend/migrations/136_image_logs.sql checksum changed"
 
-test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.32-private.1" || \
+test "$(tr -d '\r\n' < backend/cmd/server/VERSION)" = "0.2.33-private.1" || \
   fail "private version marker changed unexpectedly"
 
+assert_contains "$database_rehearsal" "validate_v0233_migrations"
+assert_contains backend/internal/service/gemini_image_output_accounting_test.go TestHandleNativeNonStreamingResponse_MirroredInlineAndFileDataBilling
+assert_contains backend/internal/service/openai_gateway_service.go ImageCountUnmeasured
+assert_contains backend/internal/service/openai_gateway_service.go ImageLogResults
+assert_contains deploy/tanzhongyu/docker-compose.yml 'PRIVATE_IMAGE_ROUTING='
+assert_contains deploy/tanzhongyu/docker-compose.yml 'SUB2API_GEMINI_SEARCH_BILLING=false'
+assert_contains deploy/tanzhongyu/docker-compose.yml 'SUB2API_COUNT_OPENAI_SAFETY=false'
 printf 'private upgrade guards passed\n'

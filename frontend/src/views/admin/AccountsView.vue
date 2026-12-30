@@ -798,7 +798,8 @@ const usageBatchLoadingByAccountId = ref<Record<string, boolean>>({})
 const usageBatchRequestTokenByAccountId = ref<Record<string, number>>({})
 const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number; refreshKey: string }>()
 const USAGE_BATCH_CACHE_TTL = 5 * 60 * 1000
-const pendingUsageBatch = new Map<number, boolean>()
+const pendingUsageBatchIds = new Set<number>()
+const pendingForcedUsageBatchIds = new Set<number>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
 let usageBatchRequestToken = 0
 
@@ -849,7 +850,8 @@ const advanceUsageBatchToken = (accountID: number) => {
 
 const supersedeUsageBatch = (accountID: number) => {
   advanceUsageBatchToken(accountID)
-  pendingUsageBatch.delete(accountID)
+  pendingUsageBatchIds.delete(accountID)
+  pendingForcedUsageBatchIds.delete(accountID)
 }
 
 const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => {
@@ -868,15 +870,11 @@ const handleAccountUsageLoaded = (account: Account, usage: AccountUsageInfo) => 
   setUsageBatchLoading(accountID, false)
 }
 
-const flushQueuedUsageBatch = async () => {
-  usageBatchFlushTimer = null
-  const accountIDs = Array.from(pendingUsageBatch.keys())
-  const force = accountIDs.some(accountID => pendingUsageBatch.get(accountID))
-  const snapshots = new Map(accounts.value.map(account => [
-    account.id, { platform: account.platform, refreshKey: buildAccountUsageRefreshKey(account) }
-  ]))
-  pendingUsageBatch.clear()
-
+const flushUsageBatchGroup = async (
+  accountIDs: number[],
+  force: boolean,
+  snapshots: Map<number, {platform: Account['platform'], refreshKey: string}>
+) => {
   if (accountIDs.length === 0) return
 
   const requestTokensByAccount = accountIDs.reduce<Record<string, number>>((acc, accountID) => {
@@ -934,6 +932,24 @@ const flushQueuedUsageBatch = async () => {
   }
 }
 
+const flushQueuedUsageBatch = async () => {
+  usageBatchFlushTimer = null
+  const normalIDs = Array.from(pendingUsageBatchIds)
+  const forcedIDs = Array.from(pendingForcedUsageBatchIds)
+  const refreshKeys = new Map(accounts.value.map(account => [account.id, { platform: account.platform, refreshKey: buildAccountUsageRefreshKey(account) }]))
+  pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
+
+  const tasks: Promise<void>[] = []
+  if (normalIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(normalIDs, false, refreshKeys))
+  }
+  if (forcedIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(forcedIDs, true, refreshKeys))
+  }
+  await Promise.all(tasks)
+}
+
 const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   if (!isDesktopViewport.value) return
   if (!accountSupportsBatchUsage(account)) return
@@ -944,7 +960,7 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
 
   if (force) {
     usageBatchCache.delete(cacheKey)
-  } else {
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
     const cached = usageBatchCache.get(cacheKey)
     if (cached && cached.refreshKey === buildAccountUsageRefreshKey(account) && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
       supersedeUsageBatch(cacheKey)
@@ -960,7 +976,12 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
   }
   advanceUsageBatchToken(cacheKey)
   setUsageBatchLoading(cacheKey, true)
-  pendingUsageBatch.set(cacheKey, force || pendingUsageBatch.get(cacheKey) === true)
+  if (force) {
+    pendingUsageBatchIds.delete(cacheKey)
+    pendingForcedUsageBatchIds.add(cacheKey)
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
+    pendingUsageBatchIds.add(cacheKey)
+  }
 
   if (usageBatchFlushTimer !== null) return
   usageBatchFlushTimer = setTimeout(() => {
@@ -2747,7 +2768,8 @@ onUnmounted(() => {
     clearTimeout(usageBatchFlushTimer)
     usageBatchFlushTimer = null
   }
-  pendingUsageBatch.clear()
+  pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
   window.removeEventListener('scroll', handleScroll, true)
   window.removeEventListener('resize', handleViewportResize)
   document.removeEventListener('click', handleClickOutside)

@@ -346,6 +346,15 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 	result := codexModelMetadataOverride{UpstreamModelMetadata: UpstreamModelMetadata{ID: strings.TrimSpace(modelID)}}
 	result.CodexToolCapabilities = make(map[string]json.RawMessage)
 	for _, field := range codexToolCapabilityFields {
+		if field == "service_tiers" {
+			// Tiers are objects, not scalars: intersect them by tier id so a
+			// mixed group keeps the tiers every account declares instead of
+			// discarding the whole list when one account lacks ultrafast.
+			if tiers, declared := intersectCodexServiceTiers(candidates); declared {
+				result.CodexToolCapabilities[field] = tiers
+			}
+			continue
+		}
 		value := bytes.TrimSpace(candidates[0].CodexToolCapabilities[field])
 		shared := len(value) > 0
 		declared := shared
@@ -362,8 +371,6 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 			switch field {
 			case "supports_search_tool", "use_responses_lite":
 				fallback = json.RawMessage("false")
-			case "service_tiers":
-				fallback = intersectCodexServiceTiers(candidates)
 			}
 			result.CodexToolCapabilities[field] = fallback
 		}
@@ -470,62 +477,94 @@ func intersectUpstreamModelMetadata(modelID string, candidates []UpstreamModelMe
 	return result
 }
 
-// intersectCodexServiceTiers keeps tiers supported by every eligible route.
-// If routes explain billing differently, expose the shared tier without a
-// route-specific price or subscription claim.
-func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) json.RawMessage {
-	tiersByRoute := make([]map[string]json.RawMessage, len(candidates))
-	var first []json.RawMessage
+// intersectCodexServiceTiers keeps the service tiers every candidate declares.
+//
+// The Codex model catalog advertises a tier only when all accounts that can
+// serve the model support it. Service tiers are objects ({id,name,description}),
+// so comparing the whole JSON array would drop a shared tier such as "priority"
+// in a mixed group where only some accounts also declare "ultrafast". Identical
+// lists keep their raw bytes; otherwise tiers are matched by id, preserving the
+// first candidate's order and object. An account without a parseable list
+// declares no tiers, which keeps the "only tiers every account supports"
+// contract.
+func intersectCodexServiceTiers(candidates []UpstreamModelMetadata) (json.RawMessage, bool) {
+	if len(candidates) == 0 {
+		return nil, false
+	}
+	rawLists := make([][]byte, len(candidates))
+	declared := false
 	for i, candidate := range candidates {
-		var tiers []json.RawMessage
-		if err := json.Unmarshal(candidate.CodexToolCapabilities["service_tiers"], &tiers); err != nil || len(tiers) == 0 {
-			return json.RawMessage("[]")
+		rawLists[i] = bytes.TrimSpace(candidate.CodexToolCapabilities["service_tiers"])
+		if len(rawLists[i]) > 0 {
+			declared = true
 		}
-		if i == 0 {
-			first = tiers
+	}
+	if !declared {
+		return nil, false
+	}
+	identical := true
+	for _, value := range rawLists[1:] {
+		if !bytes.Equal(rawLists[0], value) {
+			identical = false
+			break
 		}
-		tiersByRoute[i] = make(map[string]json.RawMessage, len(tiers))
+	}
+	if identical {
+		return append(json.RawMessage(nil), rawLists[0]...), true
+	}
+
+	tierIDs := make([]map[string]struct{}, len(candidates))
+	parsedLists := make([][]json.RawMessage, len(candidates))
+	for i, value := range rawLists {
+		if len(value) == 0 || bytes.Equal(value, []byte("null")) {
+			continue
+		}
+		parsed := gjson.ParseBytes(value)
+		if !parsed.IsArray() {
+			return json.RawMessage("[]"), true
+		}
+		tiers := parsed.Array()
+		parsedLists[i] = make([]json.RawMessage, 0, len(tiers))
+		tierIDs[i] = make(map[string]struct{}, len(tiers))
 		for _, tier := range tiers {
-			if id := strings.TrimSpace(gjson.GetBytes(tier, "id").String()); id != "" {
-				tiersByRoute[i][id] = tier
+			id := strings.TrimSpace(tier.Get("id").String())
+			if id == "" {
+				// A tier without an id cannot be matched across accounts.
+				continue
 			}
+			parsedLists[i] = append(parsedLists[i], json.RawMessage(tier.Raw))
+			tierIDs[i][id] = struct{}{}
 		}
 	}
 
-	shared := make([]json.RawMessage, 0, len(first))
-	for _, raw := range first {
-		var tier configuredCodexServiceTier
-		if json.Unmarshal(raw, &tier) != nil || strings.TrimSpace(tier.ID) == "" {
+	shared := make([]json.RawMessage, 0, len(parsedLists[0]))
+	seen := make(map[string]struct{}, len(parsedLists[0]))
+	for _, tier := range parsedLists[0] {
+		id := strings.TrimSpace(gjson.GetBytes(tier, "id").String())
+		if _, duplicate := seen[id]; duplicate {
 			continue
 		}
-		tier.ID = strings.TrimSpace(tier.ID)
-		if _, ok := tiersByRoute[0][tier.ID]; !ok {
-			continue
-		}
-		delete(tiersByRoute[0], tier.ID)
-		present, equal := true, true
-		for _, route := range tiersByRoute[1:] {
-			other, ok := route[tier.ID]
-			if !ok {
-				present = false
+		everyoneDeclares := true
+		for _, ids := range tierIDs[1:] {
+			if _, ok := ids[id]; !ok {
+				everyoneDeclares = false
 				break
 			}
-			equal = equal && bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(other))
 		}
-		if !present {
+		if !everyoneDeclares {
 			continue
 		}
-		if !equal {
-			tier.Description = ""
-			raw, _ = json.Marshal(tier)
-		}
-		shared = append(shared, raw)
+		seen[id] = struct{}{}
+		shared = append(shared, tier)
+	}
+	if len(shared) == 0 {
+		return json.RawMessage("[]"), true
 	}
 	encoded, err := json.Marshal(shared)
 	if err != nil {
-		return json.RawMessage("[]")
+		return json.RawMessage("[]"), true
 	}
-	return encoded
+	return encoded, true
 }
 
 func applyUpstreamModelMetadataToCodexDescriptor(

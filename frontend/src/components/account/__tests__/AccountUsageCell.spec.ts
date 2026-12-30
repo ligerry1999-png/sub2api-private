@@ -253,8 +253,8 @@ describe('AccountUsageCell', () => {
     wrapper.unmount()
   })
 
-  it.each(['anthropic', 'gemini'] as const)('asks the desktop batch manager to refresh %s without force', async (platform) => {
-    const account = makeAccount({ id: 98301, platform, extra: {} })
+  it.each(['anthropic', 'gemini', 'openai'] as const)('asks the desktop batch manager to refresh %s without force', async (platform) => {
+    const account = makeAccount({ id: 98301, platform, type: 'oauth', extra: {} })
     const requestBatchedUsage = vi.fn()
     const wrapper = mount(AccountUsageCell, { props: { account, requestBatchedUsage } })
     await flushPromises()
@@ -308,6 +308,19 @@ describe('AccountUsageCell', () => {
     const usage = { gemini_shared_daily: { utilization: 42 } }
     await wrapper.setProps({ batchedUsage: usage as AccountUsageInfo, batchedUsageLoading: false })
     expect(wrapper.emitted('usage-loaded')).toEqual([[usage]])
+  })
+
+  it('keeps force=true for explicit OpenAI OAuth manual refresh in batch mode', async () => {
+    const account = makeAccount({ id: 98302, platform: 'openai', type: 'oauth', extra: {} })
+    const requestBatchedUsage = vi.fn()
+    const wrapper = mount(AccountUsageCell, {
+      props: { account, requestBatchedUsage, manualRefreshToken: 0 }
+    })
+    await flushPromises()
+    requestBatchedUsage.mockClear()
+    await wrapper.setProps({ manualRefreshToken: 1 })
+    expect(requestBatchedUsage).toHaveBeenCalledTimes(1)
+    expect(requestBatchedUsage).toHaveBeenCalledWith(expect.objectContaining({ id: account.id }), { force: true })
     wrapper.unmount()
   })
 
