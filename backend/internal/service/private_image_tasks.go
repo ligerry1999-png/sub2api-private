@@ -31,6 +31,8 @@ var (
 // might have left the process without a usable receipt. It never permits replay.
 type ImageOriginReceipt struct {
 	Host             string    `json:"host,omitempty"`
+	ReviewOnly       bool      `json:"review_only,omitempty"`
+	TransportFailure bool      `json:"transport_failure,omitempty"`
 	NoReceiptTimeout bool      `json:"no_receipt_timeout,omitempty"`
 	AccountID        int64     `json:"account_id"`
 	Binding          string    `json:"binding"`
@@ -184,6 +186,16 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		task = ImageTask{TaskID: location, Object: "image.generation.task", Status: ImageTaskStatusProcessing}
 	} else if json.Unmarshal(raw, &task) != nil || (!strings.HasPrefix(task.ID, "imgtask_") && task.TaskID == "" && task.Object != "image.generation.task") {
 		if resp.StatusCode == http.StatusAccepted {
+			return nil, holdImageOrigin(c)
+		}
+		automatic, review := imageTransportDisposition(resp.StatusCode, resp.Header, raw)
+		if readErr == nil && (automatic || review) {
+			failure := receipt
+			failure.TransportFailure, failure.ReviewOnly = automatic, review
+			recorded := j.save != nil && j.store(&failure) == nil
+			logger.FromContext(ctx).Info("openai.images.transport_failure",
+				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
+				zap.Int("upstream_status", resp.StatusCode), zap.Bool("recorded", recorded))
 			return nil, holdImageOrigin(c)
 		}
 		if resp.StatusCode == 524 && readErr == nil {

@@ -580,3 +580,40 @@ func TestImage524RejectsAmbiguousTrace(t *testing.T) {
 		require.False(t, unreceiptedImage524(http.Header{"X-Request-Id": trace}, []byte("timeout")))
 	}
 }
+
+func TestImageTransportFailure(t *testing.T) {
+	imageTransportFailure := func(code int, h http.Header, raw []byte) bool {
+		auto, _ := imageTransportDisposition(code, h, raw)
+		return auto
+	}
+	h := http.Header{}
+	h.Set("X-Request-ID", "11111111-1111-1111-1111-111111111111")
+	auto, review := imageTransportDisposition(434, h, nil)
+	require.False(t, auto)
+	require.True(t, review)
+	_, review = imageTransportDisposition(434, nil, nil)
+	require.False(t, review)
+	require.True(t, imageTransportFailure(434, h, []byte(`{"error":{"message":"Upstream request failed","type":"upstream_error","code":"server_error"}}`)))
+	for _, msg := range []string{`{"error":{"message":"bad gateway","type":"content_policy_violation"}}`, `{"error":{"message":"bad gateway","type":"server_error","type":"server_error"}}`, `{"message":"bad gateway","error":"bad gateway"}`, `{"message":"bad gateway"}{}`} {
+		auto, review := imageTransportDisposition(434, h, []byte(msg))
+		require.False(t, auto || review)
+	}
+	for _, code := range []int{434, 408, 502, 504, 599} {
+		require.True(t, imageTransportFailure(code, h, []byte("Upstream request failed")))
+		require.True(t, imageTransportFailure(code, nil, []byte(`{"error":{"message":"Gateway Timeout"}}`)))
+	}
+	for _, code := range []int{200, 202, 302, 400, 401, 403, 404, 409, 422, 429, 524, 600} {
+		require.False(t, imageTransportFailure(code, h, []byte("bad gateway")))
+	}
+	for _, body := range []string{"", "unknown", "bad gateway, policy violation", "no available accounts",
+		`{"error":"bad gateway","charged":true}`, `{"error":"bad gateway","usage":1}`,
+		`{"error":"bad gateway","task_id":"imgtask_123"}`, `{"error":"bad gateway","data":[{}]}`,
+		`{"error":"content_policy_violation","error":"bad gateway"}`, `{"error":{"message":"bad gateway","code":"blocked"}}`} {
+		require.False(t, imageTransportFailure(434, h, []byte(body)), body)
+	}
+	for _, header := range []string{"X-Job-Id", "X-Task-ID", "Location", "X-Billing-ID", "X-Request-ID", "X-OneAPI-Request-ID", "X-Usage"} {
+		conflict := h.Clone()
+		conflict.Add(header, "other")
+		require.False(t, imageTransportFailure(502, conflict, []byte("bad gateway")), header)
+	}
+}

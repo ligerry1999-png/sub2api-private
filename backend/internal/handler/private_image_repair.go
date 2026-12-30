@@ -19,11 +19,12 @@ const repairWindow = 30 * time.Minute
 var pageScopePattern = regexp.MustCompile("^[0-9a-f]{32}$")
 
 type imageRepairRule struct {
-	Key     int64  `json:"key_id"`
-	Group   int64  `json:"group_id"`
-	Account int64  `json:"account_id"`
-	Model   string `json:"model"`
-	Cost    int64  `json:"max_cny_micros"`
+	AllowTransport bool   `json:"allow_transport_failure"`
+	Key            int64  `json:"key_id"`
+	Group          int64  `json:"group_id"`
+	Account        int64  `json:"account_id"`
+	Model          string `json:"model"`
+	Cost           int64  `json:"max_cny_micros"`
 }
 
 func repairRule(j *openAIImageJob) (imageRepairRule, bool) {
@@ -41,7 +42,10 @@ func repairOffer(j *openAIImageJob, now time.Time) (imageRepairRule, bool) {
 	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
 		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
 		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
-		j.Origin == nil || !j.Origin.NoReceiptTimeout || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		j.Origin == nil || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		return r, false
+	}
+	if !j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure) {
 		return r, false
 	}
 	tracked := false
@@ -66,7 +70,23 @@ func (h *OpenAIGatewayHandler) addRepairStatus(payload gin.H, job *openAIImageJo
 		payload["repair_of"] = job.RepairOf
 		return
 	}
-	if job.Origin == nil || !job.Origin.NoReceiptTimeout || h == nil || h.imageJobStore == nil {
+	if h == nil || h.imageJobStore == nil || job.Status != openAIImageJobStatusFailed || job.ErrorType != openAIImageJobErrorDelivery {
+		return
+	}
+	// A lost response or a known receipt must not unlock an independent paid POST.
+	if job.Origin == nil || job.Origin.TaskID != "" || job.Origin.Finalizing || (!job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
+		payload["repair_disposition"] = "lookup_only"
+		return
+	}
+	if job.Origin.ReviewOnly {
+		payload["repair_disposition"] = "manual_review"
+	} else if job.Origin.TransportFailure {
+		payload["repair_disposition"] = "transport_failure"
+	} else {
+		payload["repair_disposition"] = "timeout"
+	}
+	if !job.SingleImage || job.PageScope == "" {
+		payload["repair_disposition"] = "lookup_only"
 		return
 	}
 	if scope := job.PageScope; len(scope) >= 32 && pageScopePattern.MatchString(scope[len(scope)-32:]) {

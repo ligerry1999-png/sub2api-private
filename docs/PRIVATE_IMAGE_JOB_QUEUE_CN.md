@@ -109,3 +109,10 @@
 `internal/service/private_image_tasks.go` 优先处理原站异步回执。仅对完整读取的 524 检查可识别的无回执超时。已有短超时文案继续兼容，新增的错误码文本、限定 JSON 和超时网页需要有效的 CF-Ray。任务线索、账单证据、审核拒绝、未知正文不会据此开放付费重发。日志 `openai.images.edge_timeout` 记录正文长度、识别结果和是否持久化，不记录正文。识别成功仍返回交付未确认，须经原单查证、等待期、备用站健康检查和内容工厂共用预算才能申请额外补图。
 
 在 backend 目录运行 `go test -race -tags unit -count=1 ./internal/service ./internal/handler -run 'TestOrderedEdge524|TestImageRepairThroughGateway|TestImageOriginDurableQueueThroughGateway'`，使用模拟站点检查查单、补单、请求重放及并发释放。
+
+### 传输错误和带参考图的补单（本地候选）
+
+原单查询字段 `repair_disposition` 区分 `timeout`、`transport_failure`、`manual_review` 和 `lookup_only`。只有中转明确给出 `repair_max_cny_micros` 时才能申请自动补单。必须先升级内容工厂以识别这些判定。已有 524 和响应头超时沿用原开关，传输错误另需在原 `PRIVATE_IMAGE_REPAIR` 对象增加 `"allow_transport_failure":true`，默认关闭。
+
+- 无可查询的原单编号时，按完整响应识别传输故障。标准客户端错误仍走原逻辑。对非标准 4xx（如 434）、408 或网关 5xx，仅明确的传输失败消息可进入延时补图流程。禁止立即再发一次。仅有可核账追踪号的空响应只供人工复核。无法识别的响应、审核拒绝、接单、计费或图片证据不赋予这种资格。追踪号不代表已结算或未扣款。
+- 自动补图通过原单保存的请求体复用原端点、文件内容和表单边界，按钮和 Worker 都不能传入新的参考图。测试使用本地模拟站，覆盖带图编辑、重复提交确认、预算、冲突证据和并发释放。运行 `go test -tags unit -race ./internal/service ./internal/handler -run 'TestImageTransportFailure|TestImageRepair|TestOrderedEdge524'`。
