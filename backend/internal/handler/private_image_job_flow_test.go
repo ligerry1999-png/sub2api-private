@@ -245,26 +245,29 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 // Exercise real submission, receipt persistence, local loopback routing, repair,
 // a lost repair response and authenticated result reads using fake suppliers.
 func TestImageRepairThroughGateway(t *testing.T) {
+	t.Run("transport edit", func(t *testing.T) {
+		runImageRepairThroughGateway(t, 434, true, "Upstream request failed", http.Header{"X-Request-Id": {"11111111-1111-1111-1111-111111111111"}})
+	})
 	t.Run("legacy", func(t *testing.T) {
-		runImageRepairThroughGateway(t, "timeout", http.Header{"Content-Type": {"application/json"}})
+		runImageRepairThroughGateway(t, 524, false, "timeout", http.Header{"Content-Type": {"application/json"}})
 	})
 	t.Run("edge", func(t *testing.T) {
-		runImageRepairThroughGateway(t, "error code: 524\n", http.Header{"Content-Type": {"text/plain"}, "Cf-Ray": {"1234567890abcdef-SJC"}})
+		runImageRepairThroughGateway(t, 524, false, "error code: 524\n", http.Header{"Content-Type": {"text/plain"}, "Cf-Ray": {"1234567890abcdef-SJC"}})
 	})
 }
 
 var repairTestAccounts atomic.Int64
 
-func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeader http.Header) {
+func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeoutBody string, timeoutHeader http.Header) {
 	// The circuit breaker is process-wide. Each scenario must start with a cold pool.
 	backup := int64(80000) + repairTestAccounts.Add(2)
 	primary := backup - 1
-	t.Setenv("PRIVATE_IMAGE_REPAIR", fmt.Sprintf(`{"key_id":22,"group_id":11,"account_id":%d,"model":"gpt-image-2","max_cny_micros":450000}`, backup))
+	t.Setenv("PRIVATE_IMAGE_REPAIR", fmt.Sprintf(`{"key_id":22,"group_id":11,"account_id":%d,"model":"gpt-image-2","max_cny_micros":450000,"allow_transport_failure":%t}`, backup, edit))
 	upstream := &openAIImagesFailoverHTTPUpstream{respond: func(id int64) (*http.Response, error) {
 		code, body := 200, `{"data":[{"b64_json":"`+imageJobPNG+`"}]}`
 		h := http.Header{"Content-Type": {"application/json"}}
 		if id == primary {
-			code, body, h = 524, timeoutBody, timeoutHeader
+			code, body, h = statusCode, timeoutBody, timeoutHeader
 		}
 		return &http.Response{StatusCode: code, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}}
@@ -292,6 +295,8 @@ func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeade
 	})
 	const base = "/v1/image-jobs/"
 	engine.POST("/v1/images/generations", h.Images)
+	engine.POST("/v1/images/edits", h.Images)
+	engine.POST(base+"images/edits", h.CreateImageEditJob)
 	engine.POST(base+"images/generations", h.CreateImageGenerationJob)
 	engine.POST(base+":job_id/repair", h.RepairImageJob)
 	engine.GET(base+":job_id", h.GetImageJob)
@@ -302,9 +307,13 @@ func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeade
 	d.execute = func(ctx context.Context, j *openAIImageJob, r *openAIImageJobRequest) openAIImageJobResult {
 		return h.forwardImageJob(ctx, j.ID, r.Endpoint, r.Body, http.Header{"Content-Type": {r.ContentType}}, 5*time.Second)
 	}
+	route, mime := "images/generations", "application/json"
 	call := func(method, path, body string, want int) gjson.Result {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
+		if path == base+route {
+			req.Header.Set("Content-Type", mime)
+		}
 		req.Header.Set("X-Image-Page-Scope", strings.Repeat("f", 32))
 		rec := httptest.NewRecorder()
 		engine.ServeHTTP(rec, req)
@@ -313,7 +322,17 @@ func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeade
 	}
 	input := string(durableImageJobTestRequest().Body)
 	call("POST", "/v1/images/generations?warm=1", input, 200)
-	id := call("POST", base+"images/generations", input, 202).Get("job_id").String()
+	if edit {
+		route = "images/edits"
+		req := nativeImageRequest(t, "/v1/images/edits", false)
+		raw, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		mime = req.Header.Get("Content-Type")
+		png, err := base64.StdEncoding.DecodeString(imageJobPNG)
+		require.NoError(t, err)
+		input = strings.NewReplacer("gpt-image-1", "gpt-image-2", "fixture-image", string(png)).Replace(string(raw))
+	}
+	id := call("POST", base+route, input, 202).Get("job_id").String()
 	require.NoError(t, d.RunOnce(t.Context()))
 	status := call("GET", base+id, "", 200)
 	require.Equal(t, "failed", status.Get("status").String())
@@ -325,6 +344,14 @@ func runImageRepairThroughGateway(t *testing.T, timeoutBody string, timeoutHeade
 	call("POST", base+id+"/repair", cost, 202)
 	child := call("GET", base+id, "", 200).Get("repair_job_id").String()
 	require.NotEmpty(t, child)
+	if edit {
+		require.Equal(t, "transport_failure", status.Get("repair_disposition").String())
+		saved, err := store.readRequest(child)
+		require.NoError(t, err)
+		require.Equal(t, "/v1/images/edits", saved.Endpoint)
+		require.Equal(t, mime, saved.ContentType)
+		require.Equal(t, []byte(input), saved.Body)
+	}
 	require.Equal(t, child, call("POST", base+id+"/repair", cost, 202).Get("job_id").String())
 	require.NoError(t, d.RunOnce(t.Context()))
 	requireOpenAIImageJobQueueEmpty(t, queue)

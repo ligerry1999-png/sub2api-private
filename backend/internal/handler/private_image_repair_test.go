@@ -34,9 +34,16 @@ func TestImageRepairAdmission(t *testing.T) {
 	parent, _ := s.get(j.ID)
 	require.Len(t, parent.Visits, 2)
 	require.Equal(t, int64(450000), h.imageJobPayload(nil, parent)["repair_max_cny_micros"])
+	review := cloneOpenAIImageJob(parent)
+	review.Origin.ReviewOnly = true
+	review.Origin.NoReceiptTimeout = false
+	status := h.imageJobPayload(nil, review)
+	require.Equal(t, "manual_review", status["repair_disposition"])
+	require.NotContains(t, status, "repair_max_cny_micros")
 	for _, change := range []func(*openAIImageJob){
 		func(j *openAIImageJob) { j.Origin.TaskID = "imgtask_123" },
 		func(j *openAIImageJob) { j.Origin.NoReceiptTimeout = false },
+		func(j *openAIImageJob) { j.Origin.NoReceiptTimeout = false; j.Origin.TransportFailure = true },
 		func(j *openAIImageJob) { j.RepairOf = "other" },
 		func(j *openAIImageJob) { j.Visits[0].Account = 3 },
 		func(j *openAIImageJob) { j.SingleImage = false },
