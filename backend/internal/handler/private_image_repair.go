@@ -42,7 +42,10 @@ func repairOffer(j *openAIImageJob, now time.Time) (imageRepairRule, bool) {
 	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
 		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
 		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
-		j.Origin == nil || j.Origin.ReviewOnly || !(j.Origin.NoReceiptTimeout || (r.AllowTransport && j.Origin.TransportFailure)) || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		j.Origin == nil || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		return r, false
+	}
+	if !j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure) {
 		return r, false
 	}
 	tracked := false
