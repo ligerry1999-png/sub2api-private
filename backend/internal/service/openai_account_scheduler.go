@@ -2203,12 +2203,19 @@ func (s *OpenAIGatewayService) SelectAccountWithSchedulerForImages(
 	excludedIDs map[int64]struct{},
 	requiredCapability OpenAIImagesCapability,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
-	if ids, ok := ctx.Value(orderedImagesKey{}).([]int64); ok && len(ids) > 0 {
+	if ids, ok := ctx.Value(orderedImagesKey{}).([]int64); ok {
+		scope, _ := ctx.Value(imageRouteScope{}).(int64)
+		if len(ids) == 0 && requestPlan(ctx) != nil {
+			return nil, OpenAIAccountScheduleDecision{}, ErrImageRouteExhausted
+		}
+		if len(ids) == 0 || (scope > 0 && (groupID == nil || *groupID != scope)) {
+			return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+		}
 		accounts, err := s.listSchedulableAccounts(ctx, groupID, PlatformOpenAI)
 		if err != nil {
 			return nil, OpenAIAccountScheduleDecision{}, err
 		}
-		return privateImageHealth.selectOrdered(ctx, ids, accounts, requestedModel, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return s.imageHealth().selectRoute(ctx, ids, accounts, requestedModel, excludedIDs, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 			return s.selectAccountWithScheduler(ctx, groupID, "", "", requestedModel, skip, OpenAIUpstreamTransportHTTPSSE, "", requiredCapability, false, PlatformOpenAI, false, false)
 		})
 	}

@@ -38,26 +38,33 @@ func repairRule(j *openAIImageJob) (imageRepairRule, bool) {
 }
 
 func repairOffer(j *openAIImageJob, now time.Time) (imageRepairRule, bool) {
+	r, eligible, visited := repairEligibility(j, now)
+	return r, eligible && !visited
+}
+
+// A used account cannot take a second paid request for the same page.
+func repairEligibility(j *openAIImageJob, now time.Time) (imageRepairRule, bool, bool) {
 	r, ok := repairRule(j)
 	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
 		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
 		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
 		j.Origin == nil || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
-		return r, false
+		return r, false, false
 	}
 	if !j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure) {
-		return r, false
+		return r, false, false
 	}
-	tracked := false
+	tracked, visited := false, false
 	for _, v := range j.Visits {
-		if v.Account == r.Account || v.Host == "" {
-			return r, false
+		visited = visited || v.Account == r.Account
+		if v.Host == "" {
+			return r, false, false
 		}
 		if v.Account == j.Origin.AccountID && v.Host == j.Origin.Host {
 			tracked = true
 		}
 	}
-	return r, tracked
+	return r, tracked, visited
 }
 
 func repairID(parent *openAIImageJob) string {
@@ -65,7 +72,32 @@ func repairID(parent *openAIImageJob) string {
 	return "imgjob_" + hex.EncodeToString(sum[:16])
 }
 
-func (h *OpenAIGatewayHandler) addRepairStatus(payload gin.H, job *openAIImageJob) {
+// Quote and admission must agree with the scheduler, including a changed
+// account or a generations payload carrying inline reference images.
+func (h *OpenAIGatewayHandler) imageRepairTarget(c *gin.Context, job *openAIImageJob, rule imageRepairRule, req *openAIImageJobRequest) (managed, ready bool) {
+	if c == nil || c.Request == nil {
+		return true, false
+	}
+	key, _ := middleware2.GetAPIKeyFromContext(c)
+	op, tier := job.RouteOperation, job.ImageSize
+	// Previous jobs predate the private operation field. Only inspect the
+	// retained, hash-bound payload for such jobs, never guess from a title.
+	if op == "" && h.gatewayService != nil && os.Getenv("PRIVATE_IMAGE_ROUTING") != "" {
+		if req == nil {
+			req, _ = h.imageJobStore.readRequest(job.ID)
+		}
+		if req != nil && req.Endpoint == job.Endpoint && openAIImageJobRequestHash(req.Endpoint, req.ContentType, req.Body) == job.RequestHash {
+			parsedCtx := cloneRequestContextForImageJob(c, req.Endpoint, req.Body)
+			parsedCtx.Request.Header.Set("Content-Type", req.ContentType)
+			if r, err := h.gatewayService.ParseOpenAIImagesRequest(parsedCtx, req.Body); err == nil && !r.Stream && r.N == 1 && r.Model == job.Model {
+				op, tier = r.ImageRouteOperation(), r.SizeTier
+			}
+		}
+	}
+	return h.gatewayService.ImageRepairTarget(c.Request.Context(), key, rule.Group, rule.Account, rule.Model, op, tier)
+}
+
+func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, job *openAIImageJob) {
 	if job.RepairOf != "" {
 		payload["repair_of"] = job.RepairOf
 		return
@@ -94,8 +126,12 @@ func (h *OpenAIGatewayHandler) addRepairStatus(payload gin.H, job *openAIImageJo
 	}
 	if child, ok := h.imageJobStore.get(repairID(job)); ok && child.RepairOf == job.ID && child.APIKeyID == job.APIKeyID && child.UserID == job.UserID {
 		payload["repair_job_id"] = child.ID
-	} else if rule, ok := repairOffer(job, time.Now()); ok && job.RetainUntil != nil {
-		payload["repair_max_cny_micros"] = rule.Cost
+	} else if rule, ok, visited := repairEligibility(job, time.Now()); ok {
+		if _, ready := h.imageRepairTarget(c, job, rule, nil); visited || !ready {
+			payload["repair_direct_allowed"] = true
+		} else if job.RetainUntil != nil {
+			payload["repair_max_cny_micros"] = rule.Cost
+		}
 	}
 }
 
@@ -129,6 +165,10 @@ func (h *OpenAIGatewayHandler) RepairImageJob(c *gin.Context) {
 	}
 	req, err := store.readRequest(parent.ID)
 	if err != nil || req.Endpoint != parent.Endpoint || openAIImageJobRequestHash(req.Endpoint, req.ContentType, req.Body) != parent.RequestHash {
+		c.Status(http.StatusConflict)
+		return
+	}
+	if managed, ready := h.imageRepairTarget(c, parent, rule, req); managed && !ready {
 		c.Status(http.StatusConflict)
 		return
 	}

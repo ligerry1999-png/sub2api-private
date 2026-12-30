@@ -36,6 +36,8 @@ const (
 	openAIImageJobStatusCanceled = "canceled"
 
 	openAIImageJobErrorUnknown        = "unknown"
+	openAIImageJobErrorUnavailable    = "service_unavailable"
+	orderedImageRejectedBody          = `{"error":{"type":"service_unavailable","code":"upstream_unavailable","message":"All image providers declined before admission"}}`
 	openAIImageJobErrorInvalidRequest = "invalid_request"
 	openAIImageJobErrorQuotaExceeded  = "quota_exceeded"
 	openAIImageJobErrorRateLimited    = "rate_limited"
@@ -91,13 +93,14 @@ type openAIImageJob struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
 
-	PageScope     string               `json:"page_scope,omitempty"`
-	SingleImage   bool                 `json:"single_image,omitempty"`
-	Visits        []service.ImageVisit `json:"visits,omitempty"`
-	RetainUntil   *time.Time           `json:"retain_until,omitempty"`
-	RepairOf      string               `json:"repair_of,omitempty"`
-	RepairAccount int64                `json:"repair_account,omitempty"`
-	RepairCost    int64                `json:"repair_cost,omitempty"`
+	PageScope      string               `json:"page_scope,omitempty"`
+	SingleImage    bool                 `json:"single_image,omitempty"`
+	RouteOperation string               `json:"route_operation,omitempty"`
+	Visits         []service.ImageVisit `json:"visits,omitempty"`
+	RetainUntil    *time.Time           `json:"retain_until,omitempty"`
+	RepairOf       string               `json:"repair_of,omitempty"`
+	RepairAccount  int64                `json:"repair_account,omitempty"`
+	RepairCost     int64                `json:"repair_cost,omitempty"`
 	// Private execution checkpoint. Never expose through imageJobPayload.
 	Origin *service.ImageOriginReceipt `json:"origin,omitempty"`
 }
@@ -357,6 +360,7 @@ func (h *OpenAIGatewayHandler) createImageJob(c *gin.Context, endpoint string) {
 	if scope := c.GetHeader("X-Image-Page-Scope"); pageScopePattern.MatchString(scope) && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ModelRoutingEnabled && !parsed.Stream && parsed.N == 1 {
 		job.PageScope = openAIImageJobIdempotencyScope(apiKey.ID, endpoint, fmt.Sprintf("%d/%d/%s/%s", subject.UserID, *apiKey.GroupID, job.Model, scope))
 		job.SingleImage = true
+		job.RouteOperation = parsed.ImageRouteOperation()
 	}
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	if idempotencyKey != "" && h.imageJobDispatcher != nil {
@@ -617,7 +621,7 @@ func (h *OpenAIGatewayHandler) imageJobPayload(c *gin.Context, job *openAIImageJ
 		"result_url": "/v1/image-jobs/" + job.ID + "/result",
 		"cancel_url": "/v1/image-jobs/" + job.ID + "/cancel",
 	}
-	h.addRepairStatus(payload, job)
+	h.addRepairStatus(c, payload, job)
 	if job.Model != "" {
 		payload["model"] = job.Model
 	}
@@ -1299,6 +1303,9 @@ func classifyOpenAIImageJobFailure(statusCode int, message string, err error) (s
 		}
 	}
 
+	if statusCode == http.StatusServiceUnavailable && strings.TrimSpace(message) == orderedImageRejectedBody {
+		return openAIImageJobErrorUnavailable, false
+	}
 	text := strings.ToLower(strings.TrimSpace(message))
 	if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden ||
 		strings.Contains(text, "unauthorized") || strings.Contains(text, "invalid api key") ||
@@ -1329,7 +1336,7 @@ func classifyOpenAIImageJobFailure(statusCode int, message string, err error) (s
 
 func normalizeOpenAIImageJobErrorType(errorType string) string {
 	switch strings.TrimSpace(errorType) {
-	case openAIImageJobErrorInvalidRequest,
+	case openAIImageJobErrorUnavailable, openAIImageJobErrorInvalidRequest,
 		openAIImageJobErrorQuotaExceeded,
 		openAIImageJobErrorRateLimited,
 		openAIImageJobErrorAccountAuth,

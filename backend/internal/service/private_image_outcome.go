@@ -97,10 +97,25 @@ func orderedImageOutcomeUnknown(status int, body []byte) bool {
 // Do not interpret a capacity message as a rejection when the envelope
 // also contains evidence of work, output, reservation or settlement.
 func imageAcceptanceEvidence(body []byte) bool {
-	for _, field := range []string{"usage", "error.usage", "job_id", "error.job_id", "error.task_id", "result.task_id", "data.task_id", "output", "url", "b64_json", "data.0", "result.data.0", "image_url", "error.image_url", "accepted", "error.accepted", "charged", "error.charged", "billing", "error.billing", "billed_amount_cny", "error.billed_amount_cny"} {
-		v := gjson.GetBytes(body, field)
-		if v.Exists() && v.Type != gjson.Null && v.Type != gjson.False && !(v.Type == gjson.Number && v.Float() == 0) {
+	// A canonical async envelope uses id and task_id for the order we
+	// are already polling. A second ID inside its error/data is different.
+	root := gjson.ParseBytes(body)
+	for _, path := range []string{"", "error", "data", "error.data", "result", "error.result"} {
+		part := root
+		if path != "" {
+			part = root.Get(path)
+		}
+		if !part.IsObject() {
+			continue
+		}
+		if path != "" && (part.Get("task_id").Exists() || part.Get("id").Exists()) {
 			return true
+		}
+		for _, field := range []string{"usage", "job_id", "output", "url", "b64_json", "data.0", "image_url", "accepted", "charged", "billing", "billed_amount_cny", "charged_amount_cny"} {
+			v := part.Get(field)
+			if v.Exists() && v.Type != gjson.Null && v.Type != gjson.False && !(v.Type == gjson.Number && v.Float() == 0) {
+				return true
+			}
 		}
 	}
 	return false
@@ -129,10 +144,21 @@ func rejectedImageTask(status int, wrapped []byte) bool {
 // Only exact pre-admission signals qualify. A prompt containing the word
 // "overload", a policy decision or a generic proxy error is not evidence.
 func orderedCapacityRejection(status int, raw []byte) bool {
+	if status == 503 && strings.EqualFold(strings.TrimSpace(string(raw)), "no available compatible accounts") {
+		return true
+	}
 	if (status != 400 && status != 503) || !gjson.ValidBytes(raw) || !gjson.GetBytes(raw, "error").IsObject() {
 		return false
 	}
 	code := strings.ToLower(gjson.GetBytes(raw, "error.code").String())
+	if status == 503 && strings.EqualFold(strings.TrimSpace(extractUpstreamErrorMessage(raw)), "no available compatible accounts") {
+		switch strings.ToLower(gjson.GetBytes(raw, "error.type").String()) {
+		case "", "api_error", "upstream_error", "server_error", "service_unavailable":
+			return code == "" || code == "api_error" || code == "service_unavailable" || code == "no_available_accounts"
+		default:
+			return false
+		}
+	}
 	switch code {
 	case "no_available_account", "no_available_accounts", "no_available_channel", "no_available_channels", "no_available_upstream":
 		return true

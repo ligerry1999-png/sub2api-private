@@ -2,12 +2,14 @@ package service
 
 import (
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 )
 
-// Only explicit, ordered image routes use this process-local guard. The
-// account scheduler remains the owner of capacity and all real slot leases.
+// Elapsed cooldown permits independent verification only, never customer traffic.
 const (
 	imageColdAfter     = 90 * time.Second
 	imageFirstCooldown = 3 * time.Minute
@@ -15,44 +17,87 @@ const (
 )
 
 type imageCircuit struct {
-	until, lastGood time.Time
-	cooldown        time.Duration
-	epoch           uint64
-	pending         int
-	probing         bool
+	imageGate
+	lastGood    time.Time
+	goodAccount int64
+	pending     int
 }
 type imageCircuits struct {
-	mu    sync.Mutex
-	state map[imagePoolKey]imageCircuit
+	mu     sync.Mutex
+	state  map[imagePoolKey]imageCircuit
+	routes map[string][]imageDispatch
+	dir    string
 }
-
-var privateImageHealth = imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
 
 type imagePermit struct {
-	owner *imageCircuits
-	key   imagePoolKey
-	epoch uint64
-	once  sync.Once
+	owner   *imageCircuits
+	key     imagePoolKey
+	epoch   uint64
+	account int64
+	edit    bool
+	lease   string
+	once    sync.Once
 }
 
-// Limit a cold primary to one outstanding request while alternatives exist.
-// Overflow may use the ordinary scheduler if none of the alternatives can
-// serve it. This never bypasses an open or half-open circuit.
-func (h *imageCircuits) reserve(k imagePoolKey, now time.Time, spread bool) (permit *imagePermit, overflow bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	st := h.state[k]
-	if now.Before(st.until) || st.probing {
-		return nil, false
+func (h *imageCircuits) reserve(k imagePoolKey, now time.Time, spread bool) (*imagePermit, bool) {
+	permit, overflow, _ := h.admit(k, k.account, false, now, spread, false)
+	return permit, overflow
+}
+
+func (h *imageCircuits) admit(k imagePoolKey, account int64, edit bool, now time.Time, spread, repair bool) (permit *imagePermit, overflow, quarantined bool) {
+	ok := h.change(k, func(st *imageCircuit) {
+		if !st.Until.IsZero() {
+			quarantined = true
+			return
+		}
+		if repair && !st.repairReady(account, now) {
+			return
+		}
+		var lease string
+		if st.Ramp > 0 {
+			// Recovery is already verified. Limit new traffic across workers
+			// until two deliveries, then two at a time through five successes.
+			slots := 1
+			if st.Ramp >= 3 {
+				slots = 2
+			}
+			for i := range slots {
+				if !now.Before(st.Leases[i].Until) {
+					lease = uuid.NewString()
+					st.Leases[i] = imageRampLease{lease, now.Add(35 * time.Minute)}
+					break
+				}
+			}
+			if lease == "" {
+				return
+			}
+		} else if spread && st.pending > 0 && (st.lastGood.IsZero() || now.Sub(st.lastGood) >= imageColdAfter) {
+			overflow = true
+			return
+		}
+		st.pending++
+		permit = &imagePermit{owner: h, key: k, epoch: st.Epoch, account: account, edit: edit, lease: lease}
+	})
+	if !ok {
+		return nil, false, false
 	}
-	if !st.until.IsZero() {
-		st.probing = true
-	} else if spread && st.pending > 0 && (st.lastGood.IsZero() || now.Sub(st.lastGood) >= imageColdAfter) {
-		return nil, true
+	return permit, overflow, quarantined
+}
+
+func (st *imageCircuit) trip(now time.Time, account int64, edit bool) {
+	st.Epoch++
+	st.FailedAccount = account
+	st.Edit = edit
+	st.Ramp = 0
+	st.Leases = [2]imageRampLease{}
+	if st.Cooldown == 0 {
+		st.Cooldown = imageFirstCooldown
+	} else {
+		st.Cooldown = min(st.Cooldown*2, imageMaxCooldown)
 	}
-	st.pending++
-	h.state[k] = st
-	return &imagePermit{owner: h, key: k, epoch: st.epoch}, false
+	st.Until = now.Add(st.Cooldown)
+	st.lastGood = time.Time{}
+	slog.Warn("image_route_quarantined", "account_id", account, "edit", edit, "epoch", st.Epoch, "probe_after", st.Until)
 }
 
 type imageHealthEvent uint8
@@ -68,38 +113,44 @@ func (p *imagePermit) finish(now time.Time, outcome imageHealthEvent) {
 		return
 	}
 	p.once.Do(func() {
-		h := p.owner
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		st := h.state[p.key]
-		st.pending--
-		if p.epoch == st.epoch {
-			st.probing = false
+		p.owner.change(p.key, func(st *imageCircuit) {
+			if st.pending > 0 {
+				st.pending--
+			}
+			if p.epoch != st.Epoch {
+				return
+			}
+			if p.lease != "" && st.Ramp > 0 {
+				found := false
+				for i, l := range st.Leases {
+					if l.ID == p.lease {
+						st.Leases[i] = imageRampLease{}
+						found = true
+					}
+				}
+				if !found {
+					return
+				}
+			}
 			switch outcome {
 			case imageHealthy:
 				st.lastGood = now
-				st.until = time.Time{}
-				st.cooldown = 0
-			case imageUnavailable:
-				st.epoch++ // Responses from earlier in-flight requests cannot end or extend this outage.
-				if st.cooldown == 0 {
-					st.cooldown = imageFirstCooldown
-				} else if st.cooldown < imageMaxCooldown {
-					st.cooldown *= 2
+				st.goodAccount = p.account
+				if st.Ramp > 0 {
+					st.Ramp++
+					if st.Ramp > 5 {
+						st.imageGate = imageGate{Version: 1, Epoch: st.Epoch}
+					}
 				}
-				st.until = now.Add(st.cooldown)
+			case imageUnavailable:
+				st.trip(now, p.account, p.edit)
 			}
-		}
-		if st.pending == 0 && st.until.IsZero() && st.lastGood.IsZero() {
-			delete(h.state, p.key)
-		} else {
-			h.state[p.key] = st
-		}
+		})
 	})
 }
 
 // A cancelled request, a moderation refusal or a slot veto does not prove
-// either health or failure. In particular it must not strand a trial slot.
+// either health or failure. Release the concurrency lease nonetheless.
 func (s *AccountSelectionResult) ReleaseImagePermit() {
 	s.imagePermit.finish(time.Now(), imageNeutral)
 }

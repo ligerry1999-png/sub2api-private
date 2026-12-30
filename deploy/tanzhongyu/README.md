@@ -75,3 +75,7 @@ one-hour pause. A rollback requires an immutable previous image ID and no
 running or checkpointed unfinished jobs. Inspect any recovery alert immediately,
 including the remaining pause TTL. Verify the proxy and host timers separately.
 See [queue recovery and local rehearsals](../../docs/PRIVATE_IMAGE_JOB_QUEUE_CN.md).
+
+See [ordered image route quarantine and isolated probes](../../docs/PRIVATE_IMAGE_PROBES_CN.md).
+
+See [scoped image routing, emergency budgets and factory administration](../../docs/PRIVATE_IMAGE_ROUTING_CN.md).

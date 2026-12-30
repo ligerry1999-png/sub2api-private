@@ -21,12 +21,8 @@ func TestPrivateImageCircuit(t *testing.T) {
 	require.Nil(t, take(k, now.Add(time.Minute)))
 	require.NotNil(t, take(imagePoolKey{154, "model"}, now))
 	later := now.Add(3 * time.Minute)
-	trial := take(k, later)
-	require.NotNil(t, trial)
 	require.Nil(t, take(k, later))
-	trial.finish(later, imageHealthy)
-	require.NotNil(t, take(k, later))
-	require.NotNil(t, take(k, later))
+	require.Nil(t, take(k, later.Add(24*time.Hour)))
 	require.False(t, HasOrderedImages(WithOrderedImages(t.Context(), &Group{}, "model")))
 }
 func TestPrivateImageTimeout(t *testing.T) {

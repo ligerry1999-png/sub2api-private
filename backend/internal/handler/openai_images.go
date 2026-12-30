@@ -159,7 +159,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	requestCtx := service.WithOpenAIImageSizeRouting(service.WithOpenAIImagesEndpoint(service.WithOpenAIImageGenerationIntent(c.Request.Context())), parsed.Size)
 
 	if !parsed.Stream {
-		requestCtx = service.WithOrderedImages(requestCtx, apiKey.Group, routingModel)
+		requestCtx = h.gatewayService.ImageRouteContext(requestCtx, apiKey, routingModel, parsed, c.GetHeader("X-Sub2API-Image-Job-ID"))
+		requestCtx = service.CheckImageRouteModel(requestCtx, channelMapping.MappedModel)
+		requestCtx = service.WithImageEditOperation(requestCtx, parsed.IsEdits() || parsed.HasImageInputs())
 	}
 	requestCtx, err = h.imageOriginContext(requestCtx, c, subject.UserID, apiKey.ID, body)
 	if err != nil {
@@ -167,7 +169,18 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadGateway, "api_error", errImageOriginUnavailable.Error())
 		return
 	}
+	defer h.gatewayService.FinishImageRoute(requestCtx)
 	ordered := service.HasOrderedImages(requestCtx)
+	allDeclined := ordered
+	// Never erase a prior delivery failure just because the final account
+	// rejected the request. Stop the local queue and let the caller route once.
+	reportDeclined := func() bool {
+		if !allDeclined || c.Writer.Written() || c.Writer.Header().Get(service.OpenAIImagesOutcomeUnknownHeader) != "" || c.Writer.Header().Get(service.OpenAIImagesDeliveryFailureHeader) != "" {
+			return false
+		}
+		c.Data(http.StatusServiceUnavailable, "application/json", []byte(orderedImageRejectedBody))
+		return true
+	}
 	maxAccountSwitches := service.OrderedImageSwitchLimit(requestCtx, h.maxAccountSwitches)
 	switchCount := 0
 	profitVetoCount := 0
@@ -199,6 +212,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if ordered && (lastFailoverErr != nil || errors.Is(err, service.ErrOrderedImageQuarantined) || errors.Is(err, service.ErrImageRouteExhausted)) && reportDeclined() {
+				return
+			}
 			if ordered && len(failedAccountIDs) > 0 {
 				c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")
 			}
@@ -296,6 +312,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		}()
 		selection.ReportOrderedImage(result, err)
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
+		service.RecordImageAttempt(requestCtx, account.ID, result, err, forwardDurationMs)
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
 		if upstreamLatencyMs > 0 && forwardDurationMs > upstreamLatencyMs {
@@ -377,6 +394,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
+					allDeclined = allDeclined && account.Type == service.AccountTypeAPIKey && service.ConfirmedImageRejection(failoverErr)
+					if !allDeclined {
+						service.PreventImageReserve(requestCtx)
+					}
 					lastFailoverErr = failoverErr
 					lastFailedAccountID = account.ID
 					if failoverErr.MaxAccountSwitches > 0 {
@@ -388,6 +409,9 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 						c.Header(service.OpenAIImagesDeliveryFailureHeader, "true")
 					}
 					if switchCount >= maxAccountSwitches {
+						if reportDeclined() {
+							return
+						}
 						if ordered {
 							c.Header(service.OpenAIImagesDeliveryFailureHeader, "true")
 							c.Header(service.OpenAIImagesOutcomeUnknownHeader, "true")

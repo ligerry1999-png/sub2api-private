@@ -223,6 +223,10 @@ func RegisterGatewayRoutes(
 	gateway.Use(endpointNorm)
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
+	// Private control is dual-authenticated and has no proxy/logging chain.
+	privateRoutes := r.Group("/v1/sub2api", handler.ImageRouteControlAuth, gin.HandlerFunc(apiKeyAuth))
+	privateRoutes.GET("/image-routing", h.OpenAIGateway.ImageRouteControl)
+	privateRoutes.PUT("/image-routing", h.OpenAIGateway.ImageRouteControl)
 	gateway.Use(groupModelAllowlist)
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)

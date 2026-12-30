@@ -65,3 +65,28 @@ func TestImageJobSubmissionDoesNotStealInFlightClaim(t *testing.T) {
 	require.Equal(t, "imgjob_creating", q.(*fakeOpenAIImageJobQueue).idempotency[scope])
 	requireOpenAIImageJobQueueEmpty(t, q)
 }
+
+func TestImageJobSubmissionDistinguishesUnknownFromClaimInFlight(t *testing.T) {
+	h, q, done := newQueuedOpenAIImageJobAdmissionHandler(t, 10, 1<<20)
+	defer done()
+	key := strings.Repeat("c", 32)
+	read := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("GET", "/v1/image-jobs/by-submission?operation=edit&inspect=claim", nil)
+		c.Params = gin.Params{{Key: "job_id", Value: "by-submission"}}
+		c.Request.Header.Set("Idempotency-Key", key)
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 22, UserID: 11})
+		h.GetImageJob(c)
+		return rec
+	}
+	absent := read()
+	require.Equal(t, http.StatusOK, absent.Code)
+	require.JSONEq(t, `{"status":"unclaimed","endpoint":"/v1/images/edits"}`, absent.Body.String())
+	scope := openAIImageJobIdempotencyScope(22, "/v1/images/edits", key)
+	_, claimed, err := q.ClaimIdempotency(t.Context(), scope, "imgjob_creating")
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, http.StatusNotFound, read().Code)
+	requireOpenAIImageJobQueueEmpty(t, q)
+}

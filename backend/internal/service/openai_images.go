@@ -774,6 +774,11 @@ func (s *OpenAIGatewayService) ForwardImages(
 			// A delivery timeout follows HTTP 200 and may already be paid.
 			// Keep the durable job checkpoint even if a direct request would
 			// normally switch accounts. The observer can only log late results.
+			if requestPlan(ctx) != nil && !ConfirmedImageRejection(safe) {
+				// A managed switch requires evidence that the last POST
+				// was not accepted. Preserve the original checkpoint.
+				return nil, holdImageOrigin(c)
+			}
 			if journal.save != nil && safe.Source == "private_image_delivery_timeout" {
 				return nil, holdImageOrigin(c)
 			}
@@ -829,6 +834,10 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	// 路径本来就无条件脱钩，这里对齐；上游侧仍由 ResponseHeaderTimeout 兜底。
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx, s.openAIImageDrainTimeout())
 	defer releaseUpstreamCtx()
+	// A synthetic health check has no paying client to drain on shutdown.
+	if ctx.Value(privateImageProbeKey{}) == true {
+		upstreamCtx = ctx
+	}
 
 	token, _, err := s.GetAccessToken(upstreamCtx, account)
 	if err != nil {
@@ -861,7 +870,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 				writeOpenAIImagesUpstreamErrorResponse(c, refusal)
 				return nil, refusal
 			}
-			if orderedImageOutcomeUnknown(resp.StatusCode, respBody) {
+			if imageRejectionHasReceipt(resp.Header, respBody) || orderedImageOutcomeUnknown(resp.StatusCode, respBody) {
 				_ = resp.Body.Close()
 				return nil, holdImageOrigin(c)
 			}

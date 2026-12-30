@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,25 @@ import (
 // Only explicit model routes on image groups opt in. Reuse the standard
 // scheduler for auth, model support, rate limits, size rules and slot leases.
 type orderedImagesKey struct{}
+
+var ErrOrderedImageQuarantined = fmt.Errorf("no unquarantined image route: %w", ErrNoAvailableAccounts)
+
+type imageRouteScope struct{}
+type imageEditContextKey struct{}
+
+func WithImageEditOperation(ctx context.Context, edit bool) context.Context {
+	return context.WithValue(ctx, imageEditContextKey{}, edit)
+}
+
+// Account aliases on one station share quarantine inside this group only.
+// The exact faulting account remains pinned for independent verification.
+func imageRouteKey(group, account int64, host, model string) imagePoolKey {
+	if group <= 0 || host == "" {
+		return imagePoolKey{account, model}
+	}
+	return imagePoolKey{group, host + "\x00" + model}
+}
+
 type imagePoolKey struct {
 	account int64
 	model   string
@@ -32,6 +52,7 @@ func WithOrderedImages(ctx context.Context, group *Group, model string) context.
 			seen[id] = true
 		}
 	}
+	ctx = context.WithValue(ctx, imageRouteScope{}, group.ID)
 	return context.WithValue(ctx, orderedImagesKey{}, ids)
 }
 func HasOrderedImages(ctx context.Context) bool { return ctx.Value(orderedImagesKey{}) != nil }
@@ -75,21 +96,27 @@ type imagePick func(map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountS
 
 func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	var decision OpenAIAccountScheduleDecision
-	// Busy, cooling and otherwise unavailable entries before the last
-	// failed pick stay behind us, even if they become ready mid-request.
-	start := 0
-	for i, id := range ids {
+	// Preserve the legacy cursor. Managed requests may revisit an earlier
+	// busy or cold candidate, but never a station that received this page.
+	plan := requestPlan(ctx)
+	group, _ := ctx.Value(imageRouteScope{}).(int64)
+	candidates := make([]int64, 0, len(ids))
+	for _, id := range ids {
 		if _, used := excluded[id]; used {
-			start = i + 1
+			if plan == nil {
+				candidates = candidates[:0]
+			}
+			continue
 		}
+		candidates = append(candidates, id)
 	}
 	journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
 	// A previously accepted order is a GET pinned to its original account.
-	// It must not be rerouted or consume the one new-order trial.
+	// It stays available during quarantine and cannot change route health.
 	resume := journal.previous != nil
 	history := withFailedImageHosts(ctx, accounts, excluded)
-	candidates := append([]int64(nil), ids[start:]...)
 	primaryCount := len(candidates)
+	blocked, attempted := false, false
 	for index := 0; index < len(candidates); index++ {
 		id := candidates[index]
 		if resume && journal.previous.AccountID != id {
@@ -99,37 +126,62 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 		for other := range excluded {
 			skip[other] = struct{}{}
 		}
+		var host string
 		found := false
 		for i := range accounts {
 			if accounts[i].ID == id {
-				found = resume || history.allows(&accounts[i])
+				a := &accounts[i]
+				found = resume || history.allows(a)
+				host = imageHost(a.GetOpenAIBaseURL())
+				if plan != nil {
+					found = found && plan.admissible(a, group, model, resume)
+				}
 			} else {
 				skip[accounts[i].ID] = struct{}{}
 			}
 		}
 		if !found {
+			plan.note(id, "unavailable")
 			continue
 		}
 		var permit *imagePermit
 		if !resume {
-			var overflow bool
-			if history.repair != 0 {
-				permit = h.reserveRepair(imagePoolKey{id, model}, time.Now())
-			} else {
-				permit, overflow = h.reserve(imagePoolKey{id, model}, time.Now(), index+1 < primaryCount)
-			}
+			var overflow, quarantined bool
+			edit, _ := ctx.Value(imageEditContextKey{}).(bool)
+			permit, overflow, quarantined = h.admit(imageRouteKey(group, id, host, model), id, edit, time.Now(), index+1 < primaryCount && history.repair == 0, history.repair != 0)
 			if overflow {
+				plan.note(id, "spread")
 				candidates = append(candidates, id)
 			}
 			if permit == nil {
+				if !overflow && history.repair == 0 {
+					if quarantined {
+						plan.note(id, "isolated")
+						blocked = true
+					} else {
+						plan.note(id, "limited")
+						if plan != nil {
+							plan.busy = true
+						}
+						attempted = true
+					}
+				}
 				continue
 			}
 		}
+		attempted = true
 		selected, d, e := pick(skip)
 		decision = d
-		if e == nil && selected != nil && selected.Account != nil && selected.Account.ID == id && (selected.Acquired || selected.WaitPlan == nil) {
+		if e == nil && selected != nil && selected.Account != nil && selected.Account.ID == id && imageHost(selected.Account.GetOpenAIBaseURL()) == host && (selected.Acquired || selected.WaitPlan == nil) &&
+			(plan == nil || plan.admissible(selected.Account, group, model, resume)) {
 			selected.imagePermit = permit
 			return selected, d, nil
+		}
+		if p := requestPlan(ctx); p != nil && selected != nil && selected.WaitPlan != nil && !selected.Acquired {
+			p.busy = true
+			p.note(id, "busy")
+		} else {
+			plan.note(id, "unavailable")
 		}
 		permit.finish(time.Now(), imageNeutral)
 		if selected != nil && selected.ReleaseFunc != nil {
@@ -138,6 +190,9 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 		if e != nil && !errors.Is(e, ErrNoAvailableAccounts) {
 			return nil, d, e
 		}
+	}
+	if blocked && !attempted && !resume {
+		return nil, decision, ErrOrderedImageQuarantined
 	}
 	return nil, decision, ErrNoAvailableAccounts
 }

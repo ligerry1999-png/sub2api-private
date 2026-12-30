@@ -28,6 +28,15 @@ func imageTransportDisposition(status int, h http.Header, raw []byte) (automatic
 		}
 	}
 	text := strings.ToLower(strings.TrimSpace(string(raw)))
+	// Only an empty or explicitly transient gateway response may enter
+	// the separate capped replacement path. Never replay the original POST.
+	gateway := status == 502 || status == 503 || status == 504 || status == 520
+	if gateway && !orderedImageOutcomeUnknown(status, raw) {
+		return false, false // explicit pre-admission rejection: continue ordered failover
+	}
+	if text == "" && gateway {
+		return true, false
+	}
 	if text == "" {
 		// No diagnostic body. Require a trace for human reconciliation.
 		return false, len(imageBillingReferences(h)) != 0
@@ -37,6 +46,12 @@ func imageTransportDisposition(status int, h http.Header, raw []byte) (automatic
 		text, valid = transportMessage(raw, true)
 		if !valid {
 			return false, false
+		}
+	}
+	if gateway {
+		switch text {
+		case "upstream service temporarily unavailable", "the origin web server returned an invalid or incomplete response.":
+			return true, false
 		}
 	}
 	switch text {
@@ -92,7 +107,7 @@ func transportMessage(raw []byte, outer bool) (string, bool) {
 			message = v
 		case "type", "code":
 			switch v {
-			case "upstream_error", "server_error", "gateway_error", "gateway_timeout", "upstream_timeout", "bad_gateway":
+			case "upstream_error", "server_error", "gateway_error", "service_unavailable", "gateway_timeout", "upstream_timeout", "bad_gateway":
 			default:
 				return "", false
 			}
