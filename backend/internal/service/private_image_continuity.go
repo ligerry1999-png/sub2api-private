@@ -44,19 +44,6 @@ func (history imageHistory) allows(a *Account) bool {
 	return true
 }
 
-// A recovery is never a probe. Reserve under the same mutex as normal traffic.
-func (h *imageCircuits) reserveRepair(k imagePoolKey, now time.Time) *imagePermit {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	st := h.state[k]
-	if !st.until.IsZero() || st.probing || st.lastGood.IsZero() || now.Sub(st.lastGood) > 30*time.Minute {
-		return nil
-	}
-	st.pending++
-	h.state[k] = st
-	return &imagePermit{owner: h, key: k, epoch: st.epoch}
-}
-
 // A single submission may also have several account aliases for the same host.
 // Keep unscoped, non-factory clients on the existing scheduling policy.
 func withFailedImageHosts(ctx context.Context, accounts []Account, excluded map[int64]struct{}) imageHistory {
@@ -72,4 +59,45 @@ func withFailedImageHosts(ctx context.Context, accounts []Account, excluded map[
 		}
 	}
 	return history
+}
+
+func (st imageCircuit) repairReady(account int64, now time.Time) bool {
+	return st.Until.IsZero() && st.Ramp == 0 && st.goodAccount == account && !st.lastGood.IsZero() &&
+		!now.Before(st.lastGood) && now.Sub(st.lastGood) <= 30*time.Minute
+}
+
+// ImageRepairReady is an advisory preflight only. It neither takes a slot nor
+// changes health. Recheck under the same gate at actual dispatch.
+func (s *OpenAIGatewayService) ImageRepairReady(group, account int64, model string) bool {
+	return s.imageRepairAccount(group, account, model) != nil
+}
+
+func (s *OpenAIGatewayService) imageRepairAccount(group, account int64, model string) *Account {
+	if s == nil || group <= 0 || account <= 0 || model == "" || s.accountRepo == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var a *Account
+	var err error
+	if s.schedulerSnapshot != nil {
+		a, err = s.schedulerSnapshot.GetAccount(ctx, account)
+	} else {
+		a, err = s.accountRepo.GetByID(ctx, account)
+	}
+	if err != nil || a == nil || a.ID != account || !a.IsOpenAIApiKey() || !a.IsSchedulable() || !a.matchesSchedulingGroup(&group) || !a.IsModelSupported(model) {
+		return nil
+	}
+	host := imageHost(a.GetOpenAIBaseURL())
+	if host == "" {
+		return nil
+	}
+	var ready bool
+	ok := s.imageHealth().change(imageRouteKey(group, account, host, model), func(st *imageCircuit) {
+		ready = st.repairReady(account, time.Now())
+	})
+	if !ok || !ready {
+		return nil
+	}
+	return a
 }

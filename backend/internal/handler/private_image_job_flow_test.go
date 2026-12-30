@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,7 +61,7 @@ func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*ht
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"image/png"}}, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	}
 	assert.Equal(f.t, "Bearer fake-only", req.Header.Get("Authorization"))
-	assert.Equal(f.t, "api.openai.com", req.URL.Host)
+	assert.Equal(f.t, fmt.Sprintf("station-%d.example", id-f.first), req.URL.Host)
 	if f.vendor != nil && id == f.first {
 		if req.Method == http.MethodGet {
 			assert.Equal(f.t, "/v1/images/tasks/"+job.Origin.TaskID, req.URL.Path)
@@ -73,7 +74,9 @@ func (f *jobOriginFixture) Do(req *http.Request, _ string, id int64, _ int) (*ht
 	status := 200
 	body := `{"data":[{"b64_json":"` + imageJobPNG + `"}]}`
 	header := http.Header{"Content-Type": {"application/json"}, "X-Request-Id": {"submit-id"}}
-	if id == f.first {
+	if f.scenario == "declined-all" {
+		status, body = 503, `{"error":{"message":"No available compatible accounts"}}`
+	} else if id == f.first {
 		fields := `"object":"image.generation.task","id":"` + imageJobUpstreamTask + `"`
 		if req.Method == http.MethodPost {
 			assert.Empty(f.t, job.Origin.TaskID)
@@ -130,6 +133,15 @@ func localTaskSupplier() *gin.Engine {
 
 // Use real local HTTP between worker and gateway. Only the supplier is simulated.
 func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
+	runOriginThroughGateway(t, false)
+}
+
+func TestFactoryManagedQueueThroughGateway(t *testing.T) {
+	runOriginThroughGateway(t, true)
+}
+
+func runOriginThroughGateway(t *testing.T, managed bool) {
+	t.Helper()
 	const post = "0 POST /v1/images/generations/async"
 	const poll = "0 GET /v1/images/tasks/" + imageJobUpstreamTask
 	const fallback = "1 POST /v1/images/generations"
@@ -146,6 +158,7 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 		{"protocol", []string{post, poll, "0 GET /result.png"}, true},
 		{"timeout", []string{post}, false},
 		{"overload", []string{post, fallback}, true},
+		{"declined-all", []string{post, fallback}, false},
 		{"rate", []string{post, poll, fallback}, true},
 		{"dial", []string{post, fallback}, true},
 		{"storage", []string{post, poll}, false},
@@ -154,13 +167,25 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			first := int64(33000 + 2*i)
 			ids := []int64{first, first + 1}
+			group := &service.Group{ID: 3131, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowImageGeneration: true,
+				ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}}
+			key := &service.APIKey{ID: 22, UserID: 11, GroupID: &group.ID, Group: group, User: &service.User{ID: 11}}
+			if managed {
+				// Keep the backup outside shared routing. Only the private
+				// emergency plan can reach it, after a confirmed refusal.
+				group.ModelRouting["gpt-image-2"] = ids[:1]
+				t.Setenv("PRIVATE_IMAGE_ROUTING", fmt.Sprintf(`{"bindings":[{"key":22,"group":3131,"models":["gpt-image-2"]}],
+				"suppliers":[{"id":%d,"label":"First","host":"station-0.example","operations":["generation"]},
+				{"id":%d,"label":"Reserve","host":"station-1.example","operations":["generation"],"maxMicros":200000,"reserveOnly":true}],
+				"dailyCalls":1,"dailyMicros":200000}`, first, first+1))
+			}
 			upstream := &jobOriginFixture{first: first, t: t, scenario: tc.name}
 			if tc.name == "protocol" {
 				upstream.vendor = localTaskSupplier()
 			}
 			accounts := make([]service.Account, 2)
 			for j, id := range ids {
-				accounts[j] = service.Account{ID: id, Name: "private", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: j, Credentials: map[string]any{"api_key": "fake-only"}}
+				accounts[j] = service.Account{ID: id, Name: "private", GroupIDs: []int64{group.ID}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: j, Credentials: map[string]any{"api_key": "fake-only", "base_url": fmt.Sprintf("https://station-%d.example/v1", j)}}
 			}
 			accounts[0].Extra = map[string]any{"private_image_task_mode": "sub2api"}
 			slots := &helperConcurrencyCacheStub{userSeq: []bool{true}, accountSeq: []bool{true, true}}
@@ -172,11 +197,7 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			upstream.store = store
 			engine := gin.New()
 			engine.POST("/v1/images/generations", func(c *gin.Context) {
-				gid := int64(3131)
-				c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{
-					ID: 22, UserID: 11, GroupID: &gid, User: &service.User{ID: 11}, Group: &service.Group{ID: gid, AllowImageGeneration: true,
-						ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}},
-				})
+				c.Set(string(middleware2.ContextKeyAPIKey), key)
 				c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 11, Concurrency: 1})
 				h.Images(c)
 			})
@@ -204,6 +225,12 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 				got[1] = poll // the real service generates a different ID each time
 			}
 			require.Equal(t, tc.expected, got)
+			if managed {
+				view, err := h.gatewayService.ManageImageRoutes(t.Context(), key, "gpt-image-2", nil)
+				require.NoError(t, err)
+				require.Equal(t, strings.Count(strings.Join(got, " "), fallback), view.UsedCalls)
+				require.EqualValues(t, view.UsedCalls*200000, view.UsedMicros)
+			}
 			slots.mu.Lock()
 			users, userReleased, acquired, released := slots.userAcquireCalls, slots.userReleaseCalls, slots.accountAcquireCalls, slots.accountReleaseCalls
 			slots.mu.Unlock()
@@ -214,6 +241,17 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 			if tc.name == "timeout" {
 				require.NotNil(t, after.Origin)
 				require.True(t, after.Origin.NoReceiptTimeout)
+			}
+			if tc.name == "declined-all" {
+				require.Equal(t, openAIImageJobStatusFailed, after.Status)
+				require.Equal(t, 503, after.HTTPStatus)
+				require.Equal(t, "service_unavailable", after.ErrorType)
+				require.Equal(t, "upstream_unavailable", gjson.Get(after.Error, "error.code").String())
+				require.NotNil(t, after.Retryable)
+				require.False(t, *after.Retryable)
+				require.Nil(t, after.Origin)
+				require.Empty(t, usage)
+				return
 			}
 			if !tc.delivered {
 				require.Equal(t, openAIImageJobStatusFailed, after.Status)
@@ -245,23 +283,41 @@ func TestImageOriginDurableQueueThroughGateway(t *testing.T) {
 // Exercise real submission, receipt persistence, local loopback routing, repair,
 // a lost repair response and authenticated result reads using fake suppliers.
 func TestImageRepairThroughGateway(t *testing.T) {
+	checkRepairsThroughGateway(t, false)
+}
+
+func TestFactoryManagedRepairThroughGateway(t *testing.T) {
+	checkRepairsThroughGateway(t, true)
+	t.Run("previous generation job with inline references", func(t *testing.T) {
+		runImageRepairThroughGateway(t, true, 524, "inline", "timeout", http.Header{"Content-Type": {"application/json"}})
+	})
+}
+
+func checkRepairsThroughGateway(t *testing.T, managed bool) {
+	t.Helper()
 	t.Run("transport edit", func(t *testing.T) {
-		runImageRepairThroughGateway(t, 434, true, "Upstream request failed", http.Header{"X-Request-Id": {"11111111-1111-1111-1111-111111111111"}})
+		runImageRepairThroughGateway(t, managed, 434, "edit", "Upstream request failed", http.Header{"X-Request-Id": {"11111111-1111-1111-1111-111111111111"}})
 	})
 	t.Run("legacy", func(t *testing.T) {
-		runImageRepairThroughGateway(t, 524, false, "timeout", http.Header{"Content-Type": {"application/json"}})
+		runImageRepairThroughGateway(t, managed, 524, "generation", "timeout", http.Header{"Content-Type": {"application/json"}})
 	})
 	t.Run("edge", func(t *testing.T) {
-		runImageRepairThroughGateway(t, 524, false, "error code: 524\n", http.Header{"Content-Type": {"text/plain"}, "Cf-Ray": {"1234567890abcdef-SJC"}})
+		runImageRepairThroughGateway(t, managed, 524, "generation", "error code: 524\n", http.Header{"Content-Type": {"text/plain"}, "Cf-Ray": {"1234567890abcdef-SJC"}})
 	})
 }
 
 var repairTestAccounts atomic.Int64
 
-func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeoutBody string, timeoutHeader http.Header) {
+func runImageRepairThroughGateway(t *testing.T, managed bool, statusCode int, operation string, timeoutBody string, timeoutHeader http.Header) {
+	edit := operation == "edit"
 	// The circuit breaker is process-wide. Each scenario must start with a cold pool.
 	backup := int64(80000) + repairTestAccounts.Add(2)
 	primary := backup - 1
+	if managed {
+		t.Setenv("PRIVATE_IMAGE_ROUTING", fmt.Sprintf(`{"bindings":[{"key":22,"group":11,"models":["gpt-image-2"]}],
+		"suppliers":[{"id":%d,"label":"First","host":"fixture-0.example","operations":["generation","edit"]},
+		{"id":%d,"label":"Backup","host":"fixture-1.example","operations":["generation","edit"]}]}`, primary, backup))
+	}
 	t.Setenv("PRIVATE_IMAGE_REPAIR", fmt.Sprintf(`{"key_id":22,"group_id":11,"account_id":%d,"model":"gpt-image-2","max_cny_micros":450000,"allow_transport_failure":%t}`, backup, edit))
 	upstream := &openAIImagesFailoverHTTPUpstream{respond: func(id int64) (*http.Response, error) {
 		code, body := 200, `{"data":[{"b64_json":"`+imageJobPNG+`"}]}`
@@ -273,7 +329,7 @@ func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeo
 	}}
 	accounts := make([]service.Account, 2)
 	for i, id := range []int64{primary, backup} {
-		accounts[i] = service.Account{ID: id, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "fixture", "base_url": fmt.Sprintf("https://fixture-%d.example/v1", i)}}
+		accounts[i] = service.Account{ID: id, GroupIDs: []int64{11}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Concurrency: 1, Credentials: map[string]any{"api_key": "fixture", "base_url": fmt.Sprintf("https://fixture-%d.example/v1", i)}}
 	}
 	slots := &helperConcurrencyCacheStub{userSeq: []bool{true, true, true}, accountSeq: []bool{true, true, true}}
 	h, usage := imageChainTestHandler(t, accounts, 3, upstream, service.NewConcurrencyService(slots))
@@ -289,7 +345,7 @@ func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeo
 		if c.Query("warm") == "1" {
 			ids = ids[1:]
 		}
-		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 22, UserID: 11, GroupID: &gid, User: &service.User{ID: 11}, Group: &service.Group{ID: gid, AllowImageGeneration: true, ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}}})
+		c.Set(string(middleware2.ContextKeyAPIKey), &service.APIKey{ID: 22, UserID: 11, GroupID: &gid, User: &service.User{ID: 11}, Group: &service.Group{ID: gid, Platform: service.PlatformOpenAI, Status: service.StatusActive, AllowImageGeneration: true, ModelRoutingEnabled: true, ModelRouting: map[string][]int64{"gpt-image-2": ids}}})
 		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 11, Concurrency: 1})
 		c.Next()
 	})
@@ -332,8 +388,18 @@ func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeo
 		require.NoError(t, err)
 		input = strings.NewReplacer("gpt-image-1", "gpt-image-2", "fixture-image", string(png)).Replace(string(raw))
 	}
+	if operation == "inline" {
+		input = strings.TrimSuffix(input, "}") + `,"images":[{"image_url":"data:image/png;base64,` + imageJobPNG + `"}]}`
+	}
 	id := call("POST", base+route, input, 202).Get("job_id").String()
 	require.NoError(t, d.RunOnce(t.Context()))
+	if operation == "inline" {
+		stored, ok := store.get(id)
+		require.True(t, ok)
+		require.Equal(t, "edit", stored.RouteOperation)
+		// Previous versions stored only endpoint and size. Reparse the frozen request.
+		require.NoError(t, store.update(id, func(j *openAIImageJob) { j.RouteOperation = "" }))
+	}
 	status := call("GET", base+id, "", 200)
 	require.Equal(t, "failed", status.Get("status").String())
 	require.Equal(t, int64(450000), status.Get("repair_max_cny_micros").Int(), status.Raw)
@@ -341,6 +407,30 @@ func runImageRepairThroughGateway(t *testing.T, statusCode int, edit bool, timeo
 	const cost = `{"max_cny_micros":450000}`
 	call("POST", base+id+"/repair", cost, 409)
 	require.NoError(t, store.update(id, func(j *openAIImageJob) { past := time.Now().Add(-4 * time.Minute); j.FinishedAt = &past }))
+	if managed {
+		// The status quote can become stale while the factory is waiting.
+		raw := os.Getenv("PRIVATE_IMAGE_ROUTING")
+		wrongOp := "edit"
+		if edit || operation == "inline" {
+			wrongOp = "generation"
+		}
+		original := `"host":"fixture-1.example","operations":["generation","edit"]`
+		for _, mismatch := range []string{
+			`"host":"fixture-1.example","operations":["` + wrongOp + `"]`,
+			original + `,"tiers":["4K"]`,
+			strings.Replace(original, "fixture-1.example", "changed.example", 1),
+		} {
+			t.Setenv("PRIVATE_IMAGE_ROUTING", strings.Replace(raw, original, mismatch, 1))
+			offer := call("GET", base+id, "", 200)
+			require.True(t, offer.Get("repair_direct_allowed").Bool(), offer.Raw)
+			require.False(t, offer.Get("repair_max_cny_micros").Exists())
+			call("POST", base+id+"/repair", cost, 409)
+			_, err := store.readRequest(id)
+			require.NoError(t, err)
+			requireOpenAIImageJobQueueEmpty(t, queue)
+		}
+		t.Setenv("PRIVATE_IMAGE_ROUTING", raw)
+	}
 	call("POST", base+id+"/repair", cost, 202)
 	child := call("GET", base+id, "", 200).Get("repair_job_id").String()
 	require.NotEmpty(t, child)

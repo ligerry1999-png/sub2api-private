@@ -57,48 +57,31 @@ func TestPrivateImageBurstAndFaultIsolation(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, int64(31), read.Account.ID)
 	read.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
-	require.True(t, h.state[imagePoolKey{31, "m"}].until.After(time.Now()))
+	require.True(t, h.state[imagePoolKey{31, "m"}].Until.After(time.Now()))
 }
 
-func TestPrivateImageHalfOpenBackoffAndStaleSuccess(t *testing.T) {
+func TestPrivateImageNoCustomerProbeAndStaleSuccess(t *testing.T) {
 	h := imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
 	k := imagePoolKey{31, "m"}
 	now := time.Now()
 	stale, _ := h.reserve(k, now, false)
-	for i, wait := range []time.Duration{3, 6, 12, 24, 24} {
-		p, _ := h.reserve(k, now, false)
-		require.NotNil(t, p)
-		p.finish(now, imageUnavailable)
-		if i == 1 {
-			stale.finish(now.Add(7*time.Minute), imageHealthy)
-		}
-		now = now.Add(wait * time.Minute)
-		denied, _ := h.reserve(k, now.Add(-time.Millisecond), false)
-		require.Nil(t, denied)
-	}
+	fault, _ := h.reserve(k, now, false)
+	fault.finish(now, imageUnavailable)
+	stale.finish(now.Add(7*time.Minute), imageHealthy)
 	var wg sync.WaitGroup
-	trials := make(chan *imagePermit, 64)
 	for i := 0; i < 64; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p, _ := h.reserve(k, now, false)
-			if p != nil {
-				trials <- p
+			permit, _ := h.reserve(k, now.Add(24*time.Hour), false)
+			if permit != nil {
+				t.Error("customer acquired a quarantined route")
 			}
 		}()
 	}
 	wg.Wait()
-	require.Len(t, trials, 1)
-	trial := <-trials
-	trial.finish(now, imageHealthy)
-	trial.finish(now, imageUnavailable)
-	require.Zero(t, h.state[k].cooldown)
+	require.Equal(t, 3*time.Minute, h.state[k].Cooldown)
 	require.Zero(t, h.state[k].pending)
-	for i := 0; i < 5; i++ {
-		p, _ := h.reserve(k, now, true)
-		require.NotNil(t, p)
-	}
 }
 
 func TestPrivateImageBusyTrialAndColdOverflow(t *testing.T) {
@@ -113,11 +96,8 @@ func TestPrivateImageBusyTrialAndColdOverflow(t *testing.T) {
 	}
 	_, _, e := h.selectOrdered(t.Context(), ids, accounts, "m", nil, busy)
 	require.ErrorIs(t, e, ErrNoAvailableAccounts)
-	require.False(t, h.state[k].probing)
 	trial, _ := h.reserve(k, time.Now(), true)
-	require.NotNil(t, trial)
-	trial.finish(time.Now(), imageNeutral)
-	require.False(t, h.state[k].probing)
+	require.Nil(t, trial)
 	k.model = "other"
 	p, _ = h.reserve(k, time.Now(), true)
 	defer p.finish(time.Now(), imageHealthy)
@@ -130,4 +110,28 @@ func TestPrivateImageBusyTrialAndColdOverflow(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, k.account, result.Account.ID)
 	result.ReleaseImagePermit()
+}
+
+func TestOrderedImageQuarantineNotLocalBusy(t *testing.T) {
+	h := imageCircuits{state: make(map[imagePoolKey]imageCircuit)}
+	k := imagePoolKey{31, "m"}
+	busy := func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		return nil, OpenAIAccountScheduleDecision{}, ErrNoAvailableAccounts
+	}
+	pick := func(ids ...int64) error {
+		_, _, err := h.selectOrdered(t.Context(), ids, []Account{{ID: 31}, {ID: 32}}, k.model, nil, busy)
+		return err
+	}
+	require.ErrorIs(t, pick(31), ErrNoAvailableAccounts)
+	require.NotErrorIs(t, pick(31), ErrOrderedImageQuarantined)
+	permit, _ := h.reserve(k, time.Now(), false)
+	permit.finish(time.Now(), imageUnavailable)
+	require.ErrorIs(t, pick(31), ErrOrderedImageQuarantined)
+	require.NotErrorIs(t, pick(31, 32), ErrOrderedImageQuarantined)
+	h.state[k] = imageCircuit{imageGate: imageGate{Ramp: 1}}
+	stage, _ := h.reserve(k, time.Now(), false)
+	require.NotNil(t, stage)
+	require.NotErrorIs(t, pick(31), ErrOrderedImageQuarantined)
+	stage.finish(time.Now(), imageNeutral)
+	require.True(t, orderedCapacityRejection(503, []byte("No available compatible accounts")))
 }

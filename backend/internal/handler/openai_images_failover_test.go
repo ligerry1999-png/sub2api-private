@@ -5,6 +5,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -125,7 +126,9 @@ func newImageChain(t *testing.T, routes map[string][]int64, ids []int64, limit i
 		accounts[i] = service.Account{
 			ID: ids[i], Name: "image-account", Platform: service.PlatformOpenAI,
 			Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true,
-			Priority: i, Credentials: map[string]any{"api_key": "test-key"},
+			// These are different stations. Two aliases of the same host
+			// now intentionally share an outage within an ordered route.
+			Priority: i, Credentials: map[string]any{"api_key": "test-key", "base_url": fmt.Sprintf("https://image-%d.example/v1", ids[i])},
 		}
 	}
 	handler, usage := imageChainTestHandler(t, accounts, limit, upstream, nil)
@@ -160,7 +163,7 @@ func imageChainTestHandler(t *testing.T, accounts []service.Account, limit int, 
 		openAIImagesFailoverAccountRepo{accounts: accounts},
 		usage, nil, nil, nil, nil, nil, cfg,
 		nil, slots, service.NewBillingService(cfg, nil), nil, nil, upstream,
-		nil, nil, nil, nil, nil, nil, nil, nil,
+		&service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
 	)
 	billingService := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(billingService.Stop)

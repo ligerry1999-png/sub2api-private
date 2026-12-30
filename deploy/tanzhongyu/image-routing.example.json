@@ -1,0 +1,32 @@
+{
+  "bindings": [
+    {"key": 10052, "group": 10011, "models": ["gpt-image-2"]},
+    {"key": 10084, "group": 10022, "models": ["gpt-image-2.5-flare", "gpt-image-2.6-flare"]}
+  ],
+  "suppliers": [
+    {
+      "id": 10156, "label": "示例甲", "host": "first.images.example", "statement": "example_a",
+      "models": ["gpt-image-2", "gpt-image-2.5-flare"],
+      "operations": ["generation", "edit"], "unitMicros": 6000
+    },
+    {
+      "id": 10154, "label": "示例乙", "host": "second.images.example", "statement": "example_b",
+      "models": ["gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.6-flare"],
+      "operations": ["generation", "edit", "gif"], "unitMicros": 18000
+    },
+    {
+      "id": 10177, "label": "示例丙", "host": "third.images.example",
+      "models": ["gpt-image-2", "gpt-image-2.5-flare", "gpt-image-2.6-flare"],
+      "operations": ["generation", "edit", "gif"], "unitMicros": 9000
+    },
+    {
+      "id": 10173, "label": "备用站", "host": "reserve.images.example", "statement": "example_d",
+      "models": ["gpt-image-2.5-flare", "gpt-image-2.6-flare"],
+      "operations": ["generation", "edit"], "tiers": ["1K", "2K"],
+      "reserveOnly": true, "unitMicros": 120000, "maxMicros": 200000
+    }
+  ],
+  "busyWaitMs": 500,
+  "dailyCalls": 10,
+  "dailyMicros": 2000000
+}

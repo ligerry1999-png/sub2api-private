@@ -31,6 +31,7 @@ var (
 // might have left the process without a usable receipt. It never permits replay.
 type ImageOriginReceipt struct {
 	Host             string    `json:"host,omitempty"`
+	ChargeEvidence   bool      `json:"charge_evidence,omitempty"`
 	ReviewOnly       bool      `json:"review_only,omitempty"`
 	TransportFailure bool      `json:"transport_failure,omitempty"`
 	NoReceiptTimeout bool      `json:"no_receipt_timeout,omitempty"`
@@ -69,6 +70,13 @@ func WithImageOriginJournal(ctx context.Context, previous *ImageOriginReceipt, s
 				allowed = true
 				break
 			}
+		}
+		// Disabling new submissions must not discard a stored receipt. The
+		// authenticated worker also verifies group membership, origin and
+		// credential binding before its pinned GET in requestImageOrigin.
+		if p := requestPlan(ctx); p != nil && !allowed {
+			v, found := p.suppliers[previous.AccountID]
+			allowed = found && v.Host == previous.Host
 		}
 		if !allowed || !previous.CanResume() {
 			return ctx, errImageOriginUncertain
@@ -160,6 +168,10 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		}
 		return nil, err
 	}
+	// Capture only the actual upstream status, before generic gateway error translation.
+	if plan := requestPlan(ctx); plan != nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
+		plan.lastStatus = resp.StatusCode
+	}
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusCreated {
 		return resp, nil
 	}
@@ -200,15 +212,16 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		}
 		if resp.StatusCode == 524 && readErr == nil {
 			eligible := unreceiptedImage524(resp.Header, raw)
+			review := !eligible && reviewImage524(resp.Header, raw)
 			recorded := false
-			if eligible {
+			if eligible || review {
 				expired := receipt
-				expired.NoReceiptTimeout = true
+				expired.NoReceiptTimeout, expired.ReviewOnly = eligible, review
 				recorded = j.save != nil && j.store(&expired) == nil
 			}
 			logger.FromContext(ctx).Info("openai.images.edge_timeout",
 				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
-				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("recorded", recorded))
+				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("review", review), zap.Bool("recorded", recorded))
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return resp, nil
@@ -223,6 +236,7 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 	}
 	accepted := receipt
 	accepted.TaskID = id
+	accepted.ChargeEvidence = imageChargeHeader(resp.Header) || imageAcceptanceEvidence(raw)
 	if value := resp.Header.Get("X-Request-Id"); originRequestID.MatchString(value) {
 		accepted.RequestID = value
 	}
@@ -234,18 +248,18 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 
 // A 524 still means unknown delivery. A Ray ID identifies an edge response,
 // never a task or a refund. Only the delayed, budgeted repair may use this hint.
-func unreceiptedImage524(h http.Header, raw []byte) bool {
+func image524NoEvidence(h http.Header, raw []byte) bool {
 	// A transport trace can accompany a timeout. Only ledger identifiers
 	// or actual task references are evidence of a possible receipt.
 	traces := h.Values("X-Request-Id")
-	if len(imageBillingReferences(h)) != 0 || len(traces) > 1 {
+	if imageRejectionHasReceipt(h, raw) || len(imageBillingReferences(h)) != 0 || len(traces) > 1 {
 		return false
 	}
 	trace := strings.ToLower(strings.TrimSpace(h.Get("X-Request-Id")))
 	if strings.Contains(trace, ",") || strings.HasPrefix(trace, "imgtask_") || strings.HasPrefix(trace, "imgjob_") {
 		return false
 	}
-	for _, key := range []string{"Location", "Content-Location", "X-Task-ID", "X-Job-ID", "X-Client-Request-ID", "X-OneAPI-Request-ID", "X-Upstream-Request-ID", "X-Billing-ID"} {
+	for _, key := range []string{"X-Client-Request-ID", "X-OneAPI-Request-ID"} {
 		if len(h.Values(key)) != 0 {
 			return false
 		}
@@ -257,6 +271,13 @@ func unreceiptedImage524(h http.Header, raw []byte) bool {
 		if gjson.GetBytes(raw, field).Exists() {
 			return false
 		}
+	}
+	return true
+}
+
+func unreceiptedImage524(h http.Header, raw []byte) bool {
+	if !image524NoEvidence(h, raw) {
+		return false
 	}
 	text := strings.ToLower(strings.TrimSpace(string(raw)))
 	switch text {
@@ -281,6 +302,41 @@ func unreceiptedImage524(h http.Header, raw []byte) bool {
 		return strings.Contains(text, "524") && strings.Contains(text, "a timeout occurred")
 	}
 	return edge524JSON.MatchString(text) || edge524NestedJSON.MatchString(text)
+}
+
+// Only recognize tightly bounded, complete timeout envelopes. A Cloudflare
+// trace and byte count alone say nothing about billing or acceptance.
+func reviewImage524(h http.Header, raw []byte) bool {
+	ids := h.Values("CF-Ray")
+	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) || len(raw) > 4096 || !json.Valid(raw) || !image524NoEvidence(h, raw) {
+		return false
+	}
+	if text, ok := transportMessage(raw, true); ok {
+		switch text {
+		case "gateway timeout", "upstream timeout", "a timeout occurred", "upstream timed out":
+			return true
+		}
+	}
+	obj := gjson.ParseBytes(raw)
+	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("status").Raw != "524" || !strings.EqualFold(obj.Get("title").String(), "A timeout occurred") {
+		return false
+	}
+	for k, v := range obj.Map() {
+		switch k {
+		case "status", "title":
+		case "type":
+			if v.String() != "https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/" {
+				return false
+			}
+		case "detail":
+			if !strings.EqualFold(v.String(), "The origin web server timed out responding to this request.") {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Full matches reject extra fields and duplicate keys, even when the last key looks safe.
@@ -324,7 +380,17 @@ func (s *OpenAIGatewayService) pollImageOrigin(ctx context.Context, c *gin.Conte
 			return nil, holdImageOrigin(c)
 		}
 		polls++
-		task, retry, err := s.readImageOrigin(ctx, account, submit, proxyURL, root+receipt.TaskID)
+		priorEvidence := receipt.ChargeEvidence
+		task, retry, err := s.readImageOrigin(ctx, account, submit, proxyURL, root+receipt.TaskID, &receipt)
+		// Keep polling for a deliverable result, but do not lose evidence
+		// across an intermediate status or a worker restart.
+		if !priorEvidence && receipt.ChargeEvidence {
+			journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
+			snapshot := receipt
+			if journal.store(&snapshot) != nil {
+				return nil, holdImageOrigin(c)
+			}
+		}
 		delay = originPollDelay(time.Since(receipt.Started))
 		if retry > delay {
 			delay = retry
@@ -357,7 +423,7 @@ func (s *OpenAIGatewayService) pollImageOrigin(ctx context.Context, c *gin.Conte
 			}
 			// A storage failure may come AFTER generation. Only an explicit
 			// capacity rejection is proof that no image was commissioned.
-			if rejectedImageTask(task.HTTPStatus, wrapped) {
+			if !receipt.ChargeEvidence && rejectedImageTask(task.HTTPStatus, wrapped) {
 				outcome = "rejected"
 				return nil, &UpstreamFailoverError{StatusCode: task.HTTPStatus, Source: "private_image_task_rejected"}
 			}
@@ -398,7 +464,7 @@ func (s *OpenAIGatewayService) pollImageOrigin(ctx context.Context, c *gin.Conte
 	}
 }
 
-func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Account, submit *http.Request, proxyURL, endpoint string) (ImageTask, time.Duration, error) {
+func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Account, submit *http.Request, proxyURL, endpoint string, receipt *ImageOriginReceipt) (ImageTask, time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	ctx = WithHTTPUpstreamRedirectsDisabled(WithHTTPUpstreamProfile(ctx, HTTPUpstreamProfileOpenAI))
@@ -416,9 +482,13 @@ func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Acc
 	if err != nil {
 		return ImageTask{}, 3 * time.Second, errImageOriginUncertain
 	}
+	receipt.ChargeEvidence = receipt.ChargeEvidence || imageChargeHeader(resp.Header)
 	retry := originRetryAfter(resp.Header)
+	body, readErr := readOriginBody(resp)
 	if resp.StatusCode != http.StatusOK {
-		_ = resp.Body.Close()
+		// Even a transient status response may report settlement. Never
+		// let a later capacity error turn it into a free retry.
+		receipt.ChargeEvidence = receipt.ChargeEvidence || imageAcceptanceEvidence(body)
 		if resp.StatusCode == 429 || resp.StatusCode == 408 || resp.StatusCode >= 500 {
 			if retry < 3*time.Second {
 				retry = 3 * time.Second
@@ -427,16 +497,15 @@ func (s *OpenAIGatewayService) readImageOrigin(ctx context.Context, account *Acc
 		}
 		return ImageTask{}, 0, errImageOriginUncertain
 	}
-	body, err := readOriginBody(resp)
-	if err != nil {
-		return ImageTask{}, 3 * time.Second, err
+	if readErr != nil {
+		return ImageTask{}, 3 * time.Second, readErr
 	}
 	var task ImageTask
 	if err = json.Unmarshal(body, &task); err != nil {
 		return ImageTask{}, 0, errImageOriginUncertain
 	}
-	if task.Status == ImageTaskStatusFailed && imageAcceptanceEvidence(body) {
-		return ImageTask{}, 0, errImageOriginUncertain
+	if task.Status != ImageTaskStatusCompleted && imageAcceptanceEvidence(body) {
+		receipt.ChargeEvidence = true
 	}
 	return task, retry, nil
 }

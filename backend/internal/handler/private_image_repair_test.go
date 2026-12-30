@@ -33,7 +33,17 @@ func TestImageRepairAdmission(t *testing.T) {
 	require.True(t, s.markFailed(j.ID, time.Now().Add(-4*time.Minute), 502, "lost", openAIImageJobErrorDelivery, false))
 	parent, _ := s.get(j.ID)
 	require.Len(t, parent.Visits, 2)
-	require.Equal(t, int64(450000), h.imageJobPayload(nil, parent)["repair_max_cny_micros"])
+	require.Equal(t, true, h.imageJobPayload(nil, parent)["repair_direct_allowed"])
+	cold := &OpenAIGatewayHandler{imageJobStore: s, gatewayService: &service.OpenAIGatewayService{}}
+	unavailable := cold.imageJobPayload(nil, parent)
+	require.Equal(t, true, unavailable["repair_direct_allowed"])
+	require.NotContains(t, unavailable, "repair_max_cny_micros")
+	visited := cloneOpenAIImageJob(parent)
+	visited.Visits[0].Account = 3
+	require.Equal(t, true, h.imageJobPayload(nil, visited)["repair_direct_allowed"])
+	known := cloneOpenAIImageJob(parent)
+	known.Origin.TaskID = "imgtask_abc"
+	require.NotContains(t, cold.imageJobPayload(nil, known), "repair_direct_allowed")
 	review := cloneOpenAIImageJob(parent)
 	review.Origin.ReviewOnly = true
 	review.Origin.NoReceiptTimeout = false

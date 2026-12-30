@@ -133,6 +133,10 @@ func (d *openAIImageJobDispatcher) Start() {
 			d.runWorker(ctx)
 		}()
 	}
+	if d.h != nil && d.h.gatewayService != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); d.h.gatewayService.RunImageProbes(ctx) }()
+	}
 	wg.Add(2)
 	go func() {
 		defer wg.Done()

@@ -89,7 +89,11 @@ func (o *originScenario) Do(r *http.Request, _ string, accountID int64, _ int) (
 	if r.Method == http.MethodPost {
 		o.readCtx = r.Context()
 	}
-	return &http.Response{StatusCode: code, Header: http.Header{"X-Request-Id": {requestID}, "Location": {"https://wrong.example/steal"}, "Content-Type": {"application/json"}}, Body: liveOriginBody{io.NopCloser(strings.NewReader(raw)), r.Context()}}, nil
+	header := http.Header{"X-Request-Id": {requestID}, "Content-Type": {"application/json"}}
+	if code == http.StatusAccepted {
+		header.Set("Location", "https://wrong.example/steal")
+	}
+	return &http.Response{StatusCode: code, Header: header, Body: liveOriginBody{io.NopCloser(strings.NewReader(raw)), r.Context()}}, nil
 }
 
 func testOrigin(t *testing.T, o HTTPUpstream, configure func(*Account), ctx context.Context, endpoint string) (*OpenAIForwardResult, error, string) {
@@ -498,12 +502,12 @@ func TestImageRepairRouting(t *testing.T) {
 	_, _, err := h.selectOrdered(ctx, ids, accounts, model, nil, pick)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	k := imagePoolKey{3, model}
-	h.state[k] = imageCircuit{lastGood: time.Now()}
+	h.state[k] = imageCircuit{goodAccount: 3, lastGood: time.Now()}
 	selected, _, err := h.selectOrdered(ctx, ids, accounts, model, nil, pick)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), selected.Account.ID)
 	selected.ReleaseImagePermit()
-	h.state[k] = imageCircuit{lastGood: time.Now(), until: time.Now().Add(-time.Minute)}
+	h.state[k] = imageCircuit{goodAccount: 3, lastGood: time.Now(), imageGate: imageGate{Until: time.Now().Add(-time.Minute)}}
 	_, _, err = h.selectOrdered(ctx, ids, accounts, model, nil, pick)
 	require.ErrorIs(t, err, ErrNoAvailableAccounts)
 	h.state[k] = imageCircuit{}
@@ -615,5 +619,67 @@ func TestImageTransportFailure(t *testing.T) {
 		conflict := h.Clone()
 		conflict.Add(header, "other")
 		require.False(t, imageTransportFailure(502, conflict, []byte("bad gateway")), header)
+	}
+}
+
+func TestGatewayRecoveryEvidence(t *testing.T) {
+	for _, s := range []int{502, 503, 520} {
+		a, review := imageTransportDisposition(s, nil, []byte(`{"error":{"type":"upstream_error","message":"Service unavailable","code":"service_unavailable"}}`))
+		require.False(t, a || review)
+	}
+	for _, s := range []int{502, 503, 504, 520} {
+		for _, body := range []string{"", "Upstream service temporarily unavailable"} {
+			a, _ := imageTransportDisposition(s, nil, []byte(body))
+			require.True(t, a)
+		}
+		for _, body := range []string{"not allowed", "access forbidden", "content_policy_violation", `{"error":"bad gateway","charged":true}`, "unknown", "<html>Gateway Timeout: charged</html>"} {
+			a, _ := imageTransportDisposition(s, nil, []byte(body))
+			require.False(t, a)
+		}
+		for _, k := range []string{"X-Usage", "X-Billing-ID", "X-Job-ID", "X-Task-Id", "Location", "X-Charged", "X-Image-URL", "X-Request-Cost"} {
+			h := http.Header{}
+			h.Set(k, "value")
+			a, _ := imageTransportDisposition(s, h, nil)
+			require.False(t, a)
+		}
+	}
+}
+
+func TestEdge524ManualReviewNeverTreatsAtypicalResponseAsFree(t *testing.T) {
+	const unknown = `{"type":"https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/","title":"A timeout occurred","status":524,"detail":"The origin web server timed out responding to this request."}`
+	for _, tc := range []struct {
+		name, body, header string
+		review             bool
+	}{
+		{"problem json padded", unknown + strings.Repeat(" ", 919-len(unknown)), "", true},
+		{"unfamiliar gateway", `{"error":{"message":"gateway timeout","type":"gateway_error"}}`, "", true},
+		{"no ray", unknown, "no-ray", false},
+		{"header charge", "timeout", "X-Charged", false},
+		{"header cost", "timeout", "X-Request-Cost", false},
+		{"operation", unknown, "Operation-Location", false},
+		{"unknown body", strings.Repeat("x", 919), "", false},
+		{"policy", `{"title":"A timeout occurred","status":524,"detail":"content policy"}`, "", false},
+		{"billed", `{"title":"A timeout occurred","status":524,"charged":true}`, "", false},
+		{"duplicate", `{"title":"receipt","title":"A timeout occurred","status":524}`, "", false},
+		{"job", `{"title":"A timeout occurred","status":524,"id":"imgtask_known"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := http.Header{}
+			if tc.header != "no-ray" {
+				h.Set("CF-Ray", "1234567890abcdef-SJC")
+			}
+			if tc.header != "" && tc.header != "no-ray" {
+				h.Set(tc.header, "1")
+			}
+			up := &edgeTimeoutUpstream{headers: h, body: tc.body}
+			var saved *ImageOriginReceipt
+			ctx, err := WithImageOriginJournal(originContext(t), nil, func(r *ImageOriginReceipt) error { saved = r; return nil })
+			require.NoError(t, err)
+			_, err, _ = testOrigin(t, up, func(a *Account) { a.Extra = nil }, ctx, "/v1/images/generations")
+			require.Error(t, err)
+			require.Equal(t, 1, up.calls)
+			require.Equal(t, tc.review, saved != nil && saved.ReviewOnly)
+			require.False(t, saved != nil && (saved.NoReceiptTimeout || saved.TransportFailure))
+		})
 	}
 }

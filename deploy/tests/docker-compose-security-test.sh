@@ -139,3 +139,4 @@ printf 'docker compose security test passed\n'
 
 # Keep the private repair policy opt-in and supplied by the runtime env file.
 grep -Fqx '      - PRIVATE_IMAGE_REPAIR=${PRIVATE_IMAGE_REPAIR:-}' deploy/tanzhongyu/docker-compose.yml
+grep -Fqx '      - PRIVATE_IMAGE_PROBES=${PRIVATE_IMAGE_PROBES:-}' deploy/tanzhongyu/docker-compose.yml

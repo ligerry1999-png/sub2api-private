@@ -36,6 +36,13 @@ func (h *OpenAIGatewayHandler) getImageJobBySubmission(c *gin.Context) {
 		h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Image submission lookup unavailable")
 		return
 	}
+	// Only an authenticated missing mapping can report an unclaimed key.
+	// A claimed but not yet persisted job must remain ambiguous, as must
+	// timeouts, bare 404s and legacy servers. This is not proof of no debit.
+	if id == "" && c.Query("inspect") == "claim" {
+		c.JSON(http.StatusOK, gin.H{"status": "unclaimed", "endpoint": endpoint})
+		return
+	}
 	job, ok := h.imageJobStore.get(id)
 	if !ok || job.ID != id || job.APIKeyID != apiKey.ID || job.UserID != apiKey.UserID || job.Endpoint != endpoint {
 		h.errorResponse(c, http.StatusNotFound, "not_found_error", "Image job not found")
