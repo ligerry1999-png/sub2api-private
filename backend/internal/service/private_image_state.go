@@ -42,10 +42,15 @@ func imageLock(dir, name string, wait bool) (*os.File, error) {
 		return nil, err
 	}
 	if err = lockImageFile(f, wait); err != nil {
-		f.Close()
-		return nil, err
+		return nil, errors.Join(err, f.Close())
 	}
 	return f, nil
+}
+
+func releaseImageLock(lock *os.File) {
+	if err := lock.Close(); err != nil {
+		slog.Warn("image_lock_close_failed", "error", err)
+	}
 }
 
 func writeImageRecord(path string, v any) error {
@@ -54,7 +59,11 @@ func writeImageRecord(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() {
+		if e := os.Remove(f.Name()); e != nil && !errors.Is(e, os.ErrNotExist) {
+			slog.Warn("image_state_cleanup_failed", "error", e)
+		}
+	}()
 	err = json.NewEncoder(f).Encode(v)
 	if err == nil {
 		err = f.Sync()
@@ -121,7 +130,7 @@ func (h *imageCircuits) update(k imagePoolKey, fn func(*imageCircuit)) error {
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer releaseImageLock(lock)
 		path = filepath.Join(h.dir, id+".json")
 		data, err := os.ReadFile(path)
 		switch {

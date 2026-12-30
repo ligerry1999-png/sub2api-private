@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -106,32 +107,37 @@ func TestPrivateImageProbeRampFinishesAndBackoffResets(t *testing.T) {
 }
 
 func TestPrivateImageProbeRaceAndStaleTicket(t *testing.T) {
-	h, p, target := probeFixture(t)
-	tripTestRoute(t, h, target)
-	g, _ := h.due(target, time.Now())
-	var calls atomic.Int64
-	var wg sync.WaitGroup
-	for range 32 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			testImagePool(h.dir).verify(target, g, p, time.Now(), func() bool { calls.Add(1); return false })
-		}()
-	}
-	wg.Wait()
-	require.Equal(t, int64(1), calls.Load())
-	for _, m := range []int{6, 12, 24, 24} {
-		gate, due := h.due(target, time.Now())
-		require.False(t, due)
-		require.Equal(t, time.Duration(m)*time.Minute, gate.Cooldown)
-		require.False(t, h.verify(target, g, p, gate.Until, func() bool { t.Fatal("stale probe replay"); return true }))
-		if calls.Load() == 4 {
-			require.False(t, h.verify(target, gate, p, gate.Until, func() bool { t.Fatal("daily limit exceeded"); return true }))
-			break
+	// Keep this set of attempts in one Shanghai billing day regardless of
+	// the host clock. The budget test below covers the midnight rollover.
+	synctest.Test(t, func(t *testing.T) {
+		h, p, target := probeFixture(t)
+		tripTestRoute(t, h, target)
+		g, _ := h.due(target, time.Now())
+		var calls atomic.Int64
+		var wg sync.WaitGroup
+		for range 32 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				testImagePool(h.dir).verify(target, g, p, time.Now(), func() bool { calls.Add(1); return false })
+			}()
 		}
-		require.False(t, h.verify(target, gate, p, gate.Until, func() bool { calls.Add(1); return false }))
-	}
-	require.Equal(t, int64(4), calls.Load())
+		wg.Wait()
+		require.Equal(t, int64(1), calls.Load())
+		for _, m := range []int{6, 12, 24, 24} {
+			gate, due := h.due(target, time.Now())
+			require.False(t, due)
+			require.Equal(t, time.Duration(m)*time.Minute, gate.Cooldown)
+			time.Sleep(time.Until(gate.Until))
+			require.False(t, h.verify(target, g, p, time.Now(), func() bool { t.Fatal("stale probe replay"); return true }))
+			if calls.Load() == 4 {
+				require.False(t, h.verify(target, gate, p, time.Now(), func() bool { t.Fatal("daily limit exceeded"); return true }))
+				break
+			}
+			require.False(t, h.verify(target, gate, p, time.Now(), func() bool { calls.Add(1); return false }))
+		}
+		require.Equal(t, int64(4), calls.Load())
+	})
 }
 
 func TestPrivateImageProbeConfigAndBudget(t *testing.T) {

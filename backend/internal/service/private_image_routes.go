@@ -374,7 +374,7 @@ func (p *imageRoutePlan) bookReserve(ctx context.Context, id int64) bool {
 	if err != nil {
 		return false
 	}
-	defer lock.Close()
+	defer releaseImageLock(lock)
 	return ctx.Err() == nil && reserveImageSpend(filepath.Join(p.dir, reserveFile), time.Now(), p.suppliers[id].MaxMicros, p.registry.DailyCalls, p.registry.DailyMicros, reserveLimit, reserveMicros)
 }
 

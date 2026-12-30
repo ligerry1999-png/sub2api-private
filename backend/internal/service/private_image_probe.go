@@ -74,7 +74,7 @@ func (h *imageCircuits) verify(t imageProbeTarget, prior imageGate, p imageProbe
 	if err != nil {
 		return false
 	}
-	defer lock.Close()
+	defer releaseImageLock(lock)
 	g, ready := h.due(t, now)
 	if !ready || g != prior || !p.charge(h.dir, t, now) {
 		return false

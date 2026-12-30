@@ -155,7 +155,7 @@ func (s *OpenAIGatewayService) ManageImageRoutes(ctx context.Context, key *APIKe
 		if e != nil {
 			return nil, e
 		}
-		defer lock.Close()
+		defer releaseImageLock(lock)
 		p, err = s.imagePlan(key, model)
 		if err != nil {
 			return nil, err
