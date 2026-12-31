@@ -290,7 +290,7 @@ func TestPrivateImageProbeWorkerUsesIsolatedSlot(t *testing.T) {
 	require.Equal(t, 1, gate.Ramp)
 	s.probeImageRoute(t.Context(), p, target)
 	require.Equal(t, 1, u.calls)
-	require.False(t, validProbeImage([]byte(u.out), out.Bytes()), "an unchanged edit input is not a successful probe")
+	require.False(t, validProbeImage([]byte(u.out), out.Bytes(), nil), "an unchanged edit input is not a successful probe")
 }
 func TestPrivateImageInvalidOrderedGroupDoesNotFallBack(t *testing.T) {
 	group := int64(11)
