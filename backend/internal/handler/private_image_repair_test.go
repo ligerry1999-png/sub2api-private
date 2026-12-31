@@ -50,6 +50,9 @@ func TestImageRepairAdmission(t *testing.T) {
 	status := h.imageJobPayload(nil, review)
 	require.Equal(t, "manual_review", status["repair_disposition"])
 	require.NotContains(t, status, "repair_max_cny_micros")
+	require.NotContains(t, status, "repair_direct_allowed")
+	_, offered := repairOffer(review, time.Now())
+	require.False(t, offered)
 	for _, change := range []func(*openAIImageJob){
 		func(j *openAIImageJob) { j.Origin.TaskID = "imgtask_123" },
 		func(j *openAIImageJob) { j.Origin.NoReceiptTimeout = false },

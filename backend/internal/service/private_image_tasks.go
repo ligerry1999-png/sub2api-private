@@ -212,7 +212,7 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		}
 		if resp.StatusCode == 524 && readErr == nil {
 			eligible := unreceiptedImage524(resp.Header, raw)
-			review := !eligible && reviewImage524(resp.Header, raw)
+			review := !eligible && reviewImage524(resp.Header, raw, receipt)
 			recorded := false
 			if eligible || review {
 				expired := receipt
@@ -221,7 +221,8 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 			}
 			logger.FromContext(ctx).Info("openai.images.edge_timeout",
 				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
-				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("review", review), zap.Bool("recorded", recorded))
+				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("review", review),
+				zap.Bool("structured_524", len(raw) <= 4096 && gjson.GetBytes(raw, "cloudflare_error").Type == gjson.True), zap.Bool("recorded", recorded))
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return resp, nil
@@ -306,7 +307,7 @@ func unreceiptedImage524(h http.Header, raw []byte) bool {
 
 // Only recognize tightly bounded, complete timeout envelopes. A Cloudflare
 // trace and byte count alone say nothing about billing or acceptance.
-func reviewImage524(h http.Header, raw []byte) bool {
+func reviewImage524(h http.Header, raw []byte, origin ImageOriginReceipt) bool {
 	ids := h.Values("CF-Ray")
 	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) || len(raw) > 4096 || !json.Valid(raw) || !image524NoEvidence(h, raw) {
 		return false
@@ -318,7 +319,13 @@ func reviewImage524(h http.Header, raw []byte) bool {
 		}
 	}
 	obj := gjson.ParseBytes(raw)
-	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("status").Raw != "524" || !strings.EqualFold(obj.Get("title").String(), "A timeout occurred") {
+	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("status").Raw != "524" {
+		return false
+	}
+	if obj.Get("cloudflare_error").Exists() {
+		return structuredImage524(h, obj.Map(), origin)
+	}
+	if !strings.EqualFold(obj.Get("title").String(), "A timeout occurred") {
 		return false
 	}
 	for k, v := range obj.Map() {
