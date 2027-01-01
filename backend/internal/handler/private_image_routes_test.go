@@ -42,7 +42,7 @@ func managedTestRelay(t *testing.T, up *openAIImagesFailoverHTTPUpstream) (*Open
 	t.Helper()
 	t.Setenv("PRIVATE_IMAGE_ROUTING", managedImageRoutes)
 	var accounts []service.Account
-	for i, id := range []int64{156, 154, 177, 173, 222} {
+	for i, id := range []int64{222, 156, 154, 177, 173} {
 		accounts = append(accounts, service.Account{ID: id, GroupIDs: []int64{22}, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey, Status: service.StatusActive, Schedulable: true, Priority: i, Credentials: map[string]any{"api_key": "dummy-secret", "base_url": fmt.Sprintf("https://image-%d.example/v1", id), "model_mapping": map[string]any{managedModel: managedModel}}})
 	}
 	h, _ := imageChainTestHandler(t, accounts, 10, up, nil)
@@ -113,13 +113,15 @@ func TestFactoryControlAuthUpdateAndDispatch(t *testing.T) {
 	require.Equal(t, 409, call("PUT", "Bearer fake", token, string(payload)).Code)
 	require.Empty(t, up.calls())
 	rec := call("POST", "Bearer fake", "", `{"model":"gpt-image-2.5-flare","prompt":"my private prompt","size":"1024x1024","n":1}`)
-	require.Equal(t, []int64{177, 156, 154, 173}, up.calls(), rec.Body.String())
-	require.Equal(t, 200, rec.Code)
+	require.ElementsMatch(t, []int64{177, 156, 154}, up.calls(), rec.Body.String())
+	require.Equal(t, 503, rec.Code)
+	require.JSONEq(t, orderedImageRejectedBody, rec.Body.String())
 	raw = get()
 	require.NotContains(t, raw, "my private prompt")
-	require.Equal(t, int64(1), gjson.Get(raw, "usedCalls").Int())
-	require.Equal(t, int64(1), gjson.Get(raw, "rows.3.success").Int())
+	require.Zero(t, gjson.Get(raw, "usedCalls").Int())
+	require.Zero(t, gjson.Get(raw, "rows.3.success").Int())
 	require.Contains(t, raw, "declined")
-	require.Contains(t, raw, "isolated")
+	require.NotContains(t, raw, "isolated")
+	require.Contains(t, raw, "rate_limit")
 	require.NotContains(t, raw, "dummy-secret")
 }

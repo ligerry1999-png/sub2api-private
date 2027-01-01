@@ -51,6 +51,20 @@ func TestImageRepairAdmission(t *testing.T) {
 	require.Equal(t, "manual_review", status["repair_disposition"])
 	require.NotContains(t, status, "repair_max_cny_micros")
 	require.NotContains(t, status, "repair_direct_allowed")
+	direct := cloneOpenAIImageJob(parent)
+	direct.Origin.NoReceiptTimeout = false
+	direct.ErrorType = openAIImageJobErrorInvalidRequest
+	direct.HTTPStatus = 400
+	direct.Error = "Bad Request"
+	require.Equal(t, "unclassified_input", h.imageJobPayload(nil, direct)["repair_review_reason"])
+	require.NotContains(t, h.imageJobPayload(nil, direct), "repair_direct_allowed")
+	direct.Origin.ChargeEvidence = true
+	require.Equal(t, "lookup_only", h.imageJobPayload(nil, direct)["repair_disposition"])
+	direct.Origin.ChargeEvidence = false
+	direct.Error = "invalid prompt"
+	require.NotContains(t, h.imageJobPayload(nil, direct), "repair_review_reason")
+	review.Origin.ReviewStatus = 400
+	require.Equal(t, "unclassified_input", h.imageJobPayload(nil, review)["repair_review_reason"])
 	_, offered := repairOffer(review, time.Now())
 	require.False(t, offered)
 	for _, change := range []func(*openAIImageJob){
@@ -117,6 +131,28 @@ func TestImageRepairAdmission(t *testing.T) {
 	pending, err := s.listPending()
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
+	require.NotContains(t, h.imageJobPayload(nil, parent), "repair_declined_id")
+	require.True(t, s.markFailed(childID, time.Now(), 503, orderedImageRejectedBody, openAIImageJobErrorUnavailable, false))
+	require.Equal(t, childID, h.imageJobPayload(nil, parent)["repair_declined_id"])
+	for _, change := range []func(*openAIImageJob){
+		func(c *openAIImageJob) { c.Origin = &service.ImageOriginReceipt{AccountID: 3, Host: "three"} },
+		func(c *openAIImageJob) { c.RequestHash = "other" },
+		func(c *openAIImageJob) { c.Error = "503" },
+		func(c *openAIImageJob) { c.ErrorType = openAIImageJobErrorDelivery },
+		func(c *openAIImageJob) { c.Retryable = openAIImageJobBoolPtr(true) },
+		func(c *openAIImageJob) { c.ResultBytes = 100 },
+	} {
+		require.NoError(t, s.update(childID, change))
+		require.NotContains(t, h.imageJobPayload(nil, parent), "repair_declined_id")
+		require.NoError(t, s.update(childID, func(c *openAIImageJob) {
+			c.Origin = nil
+			c.RequestHash = parent.RequestHash
+			c.Error = orderedImageRejectedBody
+			c.ErrorType = openAIImageJobErrorUnavailable
+			c.Retryable = openAIImageJobBoolPtr(false)
+			c.ResultBytes = 0
+		}))
+	}
 }
 
 func TestImageRepairHistoryRestart(t *testing.T) {

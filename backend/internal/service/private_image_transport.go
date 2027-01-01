@@ -15,10 +15,8 @@ func imageTransportDisposition(status int, h http.Header, raw []byte) (automatic
 	if status == 524 || status >= 600 || (status < 500 && status != 408 && !unknownClient) || len(raw) > 1024 {
 		return false, false
 	}
-	for _, key := range []string{"Location", "Content-Location", "X-Task-ID", "X-Job-ID", "X-Billing-ID", "X-Charged", "X-Usage", "X-Image-URL", "X-Request-Cost", "Operation-Location", "X-Upstream-Request-ID"} {
-		if len(h.Values(key)) != 0 {
-			return false, false
-		}
+	if imageRejectionHasReceipt(h, raw) || imageAcceptanceEvidence(raw) {
+		return false, false
 	}
 	for _, key := range []string{"X-Request-ID", "X-Client-Request-ID", "X-OneAPI-Request-ID"} {
 		if ids := h.Values(key); len(ids) > 0 {
@@ -28,18 +26,13 @@ func imageTransportDisposition(status int, h http.Header, raw []byte) (automatic
 		}
 	}
 	text := strings.ToLower(strings.TrimSpace(string(raw)))
-	// Only an empty or explicitly transient gateway response may enter
-	// the separate capped replacement path. Never replay the original POST.
+	// An empty gateway error does not identify a transport failure.
 	gateway := status == 502 || status == 503 || status == 504 || status == 520
 	if gateway && !orderedImageOutcomeUnknown(status, raw) {
 		return false, false // explicit pre-admission rejection: continue ordered failover
 	}
-	if text == "" && gateway {
-		return true, false
-	}
 	if text == "" {
-		// No diagnostic body. Require a trace for human reconciliation.
-		return false, len(imageBillingReferences(h)) != 0
+		return false, gateway || len(imageBillingReferences(h)) != 0
 	}
 	if strings.HasPrefix(text, "{") {
 		var valid bool
@@ -48,14 +41,10 @@ func imageTransportDisposition(status int, h http.Header, raw []byte) (automatic
 			return false, false
 		}
 	}
-	if gateway {
-		switch text {
-		case "upstream service temporarily unavailable", "the origin web server returned an invalid or incomplete response.":
-			return true, false
-		}
-	}
 	switch text {
-	case "upstream request failed", "gateway timeout", "bad gateway", "upstream timeout", "upstream timed out", "connection reset by peer", "upstream connection reset", "deadline exceeded", "unexpected eof":
+	case "upstream request failed", "bad gateway", "upstream service temporarily unavailable", "the origin web server returned an invalid or incomplete response.":
+		return false, true
+	case "gateway timeout", "upstream timeout", "upstream timed out", "connection reset by peer", "upstream connection reset", "deadline exceeded", "unexpected eof":
 		return true, false
 	}
 	return false, false

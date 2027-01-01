@@ -66,7 +66,7 @@ func imageRegistry(raw string) (imageRouteRegistry, error) {
 		return reg, ErrImageRouteAbsent
 	}
 	if decodeImageSettings(raw, &reg) != nil || len(reg.Bindings) == 0 || len(reg.Bindings) > 32 || len(reg.Suppliers) == 0 || len(reg.Suppliers) > 32 ||
-		reg.BusyWaitMS < 0 || reg.BusyWaitMS > 5000 || reg.DailyCalls < 0 || reg.DailyCalls > reserveLimit || reg.DailyMicros < 0 || reg.DailyMicros > reserveMicros {
+		reg.BusyWaitMS < 0 || reg.BusyWaitMS > 30000 || reg.DailyCalls < 0 || reg.DailyCalls > reserveLimit || reg.DailyMicros < 0 || reg.DailyMicros > reserveMicros {
 		return imageRouteRegistry{}, ErrImageRouteInvalid
 	}
 	keys := map[int64]bool{}
@@ -262,6 +262,7 @@ func (s *OpenAIGatewayService) ImageRouteContext(ctx context.Context, key *APIKe
 		return ctx
 	}
 	ctx = WithOrderedImages(ctx, key.Group, model)
+	ctx = WithImageEditOperation(ctx, req.baseImageOperation() == "edit")
 	if req.Stream {
 		return ctx
 	}
@@ -296,15 +297,82 @@ func (s *OpenAIGatewayService) ImageRouteContext(ctx context.Context, key *APIKe
 			}
 		}
 	}
-	p.prioritize(s.imageHealth())
 	ctx = context.WithValue(ctx, imageRouteScope{}, key.Group.ID)
 	ctx = context.WithValue(ctx, imagePlanKey{}, p)
 	return context.WithValue(ctx, orderedImagesKey{}, slices.Concat(p.primary, p.reserve))
 }
 
-// This is a pre-submission admission, never a retry of a potentially accepted
-// order. Two passes isolate overflow within the normal tier. No lease is held
-// while waiting, and duplicate hosts remain excluded across both passes.
+// Let the native scheduler rank the entire allowed pool by priority and
+// availability. A rejected lease is released before selecting another account.
+// No customer request reaches the supplier until the gate is acquired.
+func (h *imageCircuits) selectNative(ctx context.Context, ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+	p := requestPlan(ctx)
+	group, _ := ctx.Value(imageRouteScope{}).(int64)
+	edit, _ := ctx.Value(imageEditContextKey{}).(bool)
+	history := withFailedImageHosts(ctx, accounts, excluded)
+	skip := make(map[int64]struct{}, len(accounts))
+	for id := range excluded {
+		skip[id] = struct{}{}
+	}
+	available := make(map[int64]bool, len(ids))
+	for i := range accounts {
+		a := &accounts[i]
+		_, used := skip[a.ID]
+		if !used && slices.Contains(ids, a.ID) && history.permits(p.suppliers[a.ID]) && history.allows(a) && p.admissible(a, group, model, false) {
+			available[a.ID] = true
+		} else {
+			skip[a.ID] = struct{}{}
+		}
+	}
+	var d OpenAIAccountScheduleDecision
+	for len(available) > 0 {
+		if ctx.Err() != nil {
+			return nil, d, ctx.Err()
+		}
+		r, decision, err := pick(skip)
+		d = decision
+		if err != nil || r == nil || r.Account == nil || !available[r.Account.ID] {
+			if r != nil && r.ReleaseFunc != nil {
+				r.ReleaseFunc()
+			}
+			if err != nil {
+				return nil, d, err
+			}
+			break
+		}
+		id := r.Account.ID
+		delete(available, id)
+		skip[id] = struct{}{}
+		switch {
+		case !history.allows(r.Account) || !p.admissible(r.Account, group, model, false):
+			p.note(id, "unavailable")
+		case !r.Acquired && r.WaitPlan != nil:
+			p.busy = true
+			p.note(id, "busy")
+		default:
+			k := imageRouteKey(group, id, imageHost(r.Account.GetOpenAIBaseURL()), model)
+			permit, _, isolated := h.admit(k, id, edit, time.Now(), false, history.repair != 0)
+			if permit != nil {
+				permit.scope, _ = ctx.Value(imageHealthKey{}).(imageHealthScope)
+				r.imagePermit = permit
+				return r, d, nil
+			}
+			if isolated {
+				p.note(id, "isolated")
+			} else {
+				p.busy = true
+				p.note(id, "limited")
+			}
+		}
+		if r.ReleaseFunc != nil {
+			r.ReleaseFunc()
+		}
+	}
+	return nil, d, ErrNoAvailableAccounts
+}
+
+// Exhaust the compatible normal pool before considering an enrolled reserve.
+// A single shared wait never holds an account slot.
 func (h *imageCircuits) selectRoute(ctx context.Context, ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	p := requestPlan(ctx)
 	journal, _ := ctx.Value(originJournalKey{}).(imageOriginJournal)
@@ -313,33 +381,41 @@ func (h *imageCircuits) selectRoute(ctx context.Context, ids []int64, accounts [
 	}
 	history, _ := ctx.Value(imageHistoryKey{}).(imageHistory)
 	var d OpenAIAccountScheduleDecision
+	if len(withFailedImageHosts(ctx, accounts, excluded).visits) >= MaxImageSuppliers {
+		return nil, d, ErrImageRouteExhausted
+	}
 	if ctx.Err() != nil {
 		return nil, d, ctx.Err()
 	}
+	wait := time.Duration(p.registry.BusyWaitMS) * time.Millisecond
+	if _, scoped := ctx.Value(imageHealthKey{}).(imageHealthScope); scoped {
+		wait = 30 * time.Second
+	}
+	if p.waited {
+		wait = 0
+	}
+	until := time.Now().Add(wait)
 	for {
 		p.busy = false
-		selection, decision, err := h.selectOrdered(ctx, p.primary, accounts, model, excluded, pick)
+		selection, decision, err := h.selectNative(ctx, p.primary, accounts, model, excluded, pick)
 		if err == nil || !errors.Is(err, ErrNoAvailableAccounts) {
 			return selection, decision, err
 		}
-		if history.repair != 0 {
-			return nil, decision, err
-		}
-		if !p.busy || p.waited || p.registry.BusyWaitMS == 0 {
+		if !p.busy || !time.Now().Before(until) {
 			break
 		}
 		p.waited = true
 		select {
 		case <-ctx.Done():
 			return nil, decision, ctx.Err()
-		case <-time.After(time.Duration(p.registry.BusyWaitMS) * time.Millisecond):
+		case <-time.After(min(time.Second, time.Until(until))):
 		}
 	}
 	if !p.noRescue && history.repair == 0 && len(p.reserve) > 0 && ctx.Err() == nil {
 		// A site whose upper bound exceeds the remainder does not block
 		// another eligible, less expensive emergency supplier.
 		for _, id := range p.reserve {
-			selection, decision, err := h.selectOrdered(ctx, []int64{id}, accounts, model, excluded, pick)
+			selection, decision, err := h.selectNative(ctx, []int64{id}, accounts, model, excluded, pick)
 			if errors.Is(err, ErrNoAvailableAccounts) {
 				continue
 			}
@@ -385,29 +461,45 @@ func PreventImageReserve(ctx context.Context) {
 }
 
 // Paid delayed repairs have their own per-page permissions and ledger.
-// They may only use the independent, currently enabled normal target.
+// The quote and actual dispatch share the same price, history and health filters.
 func (s *OpenAIGatewayService) ImageRepairTarget(ctx context.Context, key *APIKey, group, id int64, model, op, tier string) (managed, ready bool) {
+	history, hasHistory := ctx.Value(imageHistoryKey{}).(imageHistory)
+	if !hasHistory {
+		history.repair = id
+	}
+	if history.repair != id || len(history.visits) >= MaxImageSuppliers {
+		return true, false
+	}
+	legacy := func() (bool, bool) {
+		a := s.imageRepairAccount(group, id, model, op == "edit")
+		return false, a != nil && history.allows(a)
+	}
 	if os.Getenv("PRIVATE_IMAGE_ROUTING") == "" {
-		return false, s.ImageRepairReady(group, id, model)
+		return legacy()
 	}
 	if s == nil || key == nil || key.GroupID == nil || *key.GroupID != group {
 		return true, false
 	}
 	p, err := s.imagePlan(key, model)
 	if errors.Is(err, ErrImageRouteAbsent) {
-		return false, s.ImageRepairReady(group, id, model)
+		return legacy()
 	}
 	if err != nil || (op != "generation" && op != "edit") || !slices.Contains(openAIImageSizeTierOrder, tier) ||
 		!GroupAllowsImageGeneration(key.Group) || s.IsModelRestricted(ctx, group, model) || s.ResolveChannelMapping(ctx, group, model).MappedModel != model {
 		return true, false
 	}
-	v, ok := p.suppliers[id]
-	if !ok || v.ReserveOnly || !v.supports(op, tier) || !slices.Contains(p.Order, ImageRouteChoice{id, "normal"}) {
-		return true, false
-	}
-	a := s.imageRepairAccount(group, id, model)
 	p.trace.Tier = tier
-	return true, a != nil && p.admissible(a, group, model, false)
+	for _, row := range p.Order {
+		v, ok := p.suppliers[row.ID]
+		if !ok || row.Mode != "normal" || !v.supports(op, tier) || !history.permits(v) {
+			continue
+		}
+		a := s.imageRepairAccount(group, row.ID, model, op == "edit")
+		if a != nil && history.allows(a) && p.admissible(a, group, model, false) {
+			return true, true
+		}
+	}
+	return true, false
 }
 
 func (p *imageRoutePlan) admissible(a *Account, group int64, model string, resume bool) bool {

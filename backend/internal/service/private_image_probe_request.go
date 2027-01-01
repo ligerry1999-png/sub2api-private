@@ -20,6 +20,8 @@ import (
 
 type privateImageProbeKey struct{}
 
+const imageProbeGray = 192
+
 // Construct a fresh request without a user, job ID, incoming headers,
 // conversation or original assets. The edit input is a synthetic gray square.
 func imageProbeBody(model string, edit bool) (string, string, []byte, error) {
@@ -41,7 +43,7 @@ func imageProbeBody(model string, edit bool) (string, string, []byte, error) {
 	}
 	img := image.NewGray(image.Rect(0, 0, 1024, 1024))
 	for i := range img.Pix {
-		img.Pix[i] = 192
+		img.Pix[i] = imageProbeGray
 	}
 	if err = png.Encode(part, img); err != nil {
 		return "", "", nil, err
@@ -128,9 +130,26 @@ func validProbeImage(body, source []byte, fetch func(string) ([]byte, error)) bo
 		return false
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width != 1024 || cfg.Height != 1024 {
+	// Some 1K routes normalize total pixels and deliver 1254x1254. Check
+	// actual dimensions before allocating a decoder. Never accept a thumbnail.
+	if err != nil || cfg.Width != cfg.Height || cfg.Width < 1024 || cfg.Width > 1536 {
+		slog.Warn("image_probe_invalid_dimensions", "width", cfg.Width, "height", cfg.Height)
 		return false
 	}
-	_, _, err = image.Decode(bytes.NewReader(raw))
-	return err == nil
+	result, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || len(source) == 0 {
+		return err == nil
+	}
+	// The only edit probe is a solid gray square. Transcoding, changing
+	// compression or resizing that square is not proof of image generation.
+	const gray = imageProbeGray * 0x101
+	for y := range cfg.Height {
+		for x := range cfg.Width {
+			r, g, b, a := result.At(x, y).RGBA()
+			if a != 0xffff || r != gray || g != gray || b != gray {
+				return true
+			}
+		}
+	}
+	return false
 }

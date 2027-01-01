@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -47,8 +48,12 @@ func (h *OpenAIGatewayHandler) imageOriginContext(ctx context.Context, c *gin.Co
 	}
 	if job.RepairOf != "" && job.Origin == nil {
 		rule, allowed := repairRule(job)
+		parent, ok := h.imageJobStore.get(job.RepairOf)
+		if !ok || parent.FinishedAt == nil || time.Since(*parent.FinishedAt) < 3*time.Minute || time.Since(*parent.FinishedAt) >= repairWindow || repairID(parent) != job.ID {
+			return ctx, errImageOriginUnavailable
+		}
 		key, found := middleware2.GetAPIKeyFromContext(c)
-		if !allowed || !found || key.GroupID == nil || *key.GroupID != rule.Group || rule.Account != job.RepairAccount || rule.Cost != job.RepairCost || !service.HasOrderedImages(ctx) || time.Since(job.CreatedAt) > 10*time.Minute {
+		if _, eligible := repairOffer(parent, time.Now()); !eligible || !allowed || !found || key.GroupID == nil || *key.GroupID != rule.Group || rule.Account != job.RepairAccount || rule.Cost != job.RepairCost || !service.HasOrderedImages(ctx) || time.Since(job.CreatedAt) > 10*time.Minute {
 			return ctx, errImageOriginUnavailable
 		}
 	}
@@ -56,7 +61,8 @@ func (h *OpenAIGatewayHandler) imageOriginContext(ctx context.Context, c *gin.Co
 		if !service.HasOrderedImages(ctx) {
 			return ctx, errImageOriginUnavailable
 		}
-		ctx = service.WithImageHistory(ctx, job.Visits, job.RepairAccount)
+		ctx = service.WithBudgetedImageHistory(ctx, job.Visits, job.RepairAccount, job.RepairCost)
+		ctx = service.WithImageHealthScope(ctx, job.TaskScope, job.PageScope)
 	}
 	if job.Origin == nil && !service.HasOrderedImages(ctx) {
 		return ctx, nil
@@ -84,6 +90,12 @@ func (s *openAIImageJobStore) originWriter(execution *openAIImageJob) func(*serv
 			}
 			if next != nil && expected == nil {
 				visit := service.ImageVisit{Account: next.AccountID, Host: next.Host}
+				if current.PageScope != "" && (len(current.Visits) >= service.MaxImageSuppliers ||
+					slices.ContainsFunc(current.Visits, func(old service.ImageVisit) bool {
+						return old.Account == visit.Account || (old.Host != "" && old.Host == visit.Host)
+					})) {
+					return
+				}
 				if !slices.Contains(current.Visits, visit) {
 					current.Visits = append(current.Visits, visit)
 				}
@@ -117,4 +129,19 @@ func syncImageOrigin(directory string) bool {
 		}
 	}
 	return true
+}
+
+// Never retry a rejection, or interpret a missing second decision as approval.
+func recheckImageAudit(ctx context.Context, first *securityaudit.Decision, check func() *securityaudit.Decision, after time.Duration) *securityaudit.Decision {
+	if first == nil || first.AllowNextStage || first.Kind != securityaudit.DecisionUnavailable || (first.Legacy != nil && first.Legacy.Blocked) {
+		return first
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(after):
+		if next := check(); next != nil {
+			return next
+		}
+	}
+	return first
 }

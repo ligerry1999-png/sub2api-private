@@ -11,7 +11,7 @@ import (
 )
 
 // Cloudflare's structured error pages have 17 fields, including an instance
-// bound to CF-Ray. This recognizes a timeout for manual review only. The
+// bound to CF-Ray. This authenticates the timeout shape only. The
 // origin can still complete or charge. Never interpret retryable as a refund.
 // https://developers.cloudflare.com/fundamentals/reference/error-responses/
 // Caller already checked the 524 status, size, Ray format, duplicate fields

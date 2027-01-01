@@ -14,7 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const repairWindow = 30 * time.Minute
+const repairWindow = 7 * time.Minute
 
 var pageScopePattern = regexp.MustCompile("^[0-9a-f]{32}$")
 
@@ -31,7 +31,7 @@ func repairRule(j *openAIImageJob) (imageRepairRule, bool) {
 	var r imageRepairRule
 	if json.Unmarshal([]byte(os.Getenv("PRIVATE_IMAGE_REPAIR")), &r) != nil || j.GroupID == nil ||
 		r.Key <= 0 || r.Key != j.APIKeyID || r.Group <= 0 || r.Group != *j.GroupID || r.Model == "" || r.Model != j.Model ||
-		r.Account <= 0 || r.Cost <= 0 || r.Cost > 5000000 {
+		r.Account <= 0 || r.Cost <= 0 || r.Cost > 500000 {
 		return r, false
 	}
 	return r, true
@@ -48,15 +48,15 @@ func repairEligibility(j *openAIImageJob, now time.Time) (imageRepairRule, bool,
 	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
 		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
 		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
-		j.Origin == nil || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
+		j.Origin == nil || j.ResultBytes > 0 || j.Origin.ChargeEvidence || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
 		return r, false, false
 	}
 	if !j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure) {
 		return r, false, false
 	}
-	tracked, visited := false, false
+	tracked, visited := false, len(j.Visits) >= service.MaxImageSuppliers
 	for _, v := range j.Visits {
-		visited = visited || v.Account == r.Account
+		visited = visited || (v.Account == r.Account && os.Getenv("PRIVATE_IMAGE_ROUTING") == "")
 		if v.Host == "" {
 			return r, false, false
 		}
@@ -94,7 +94,8 @@ func (h *OpenAIGatewayHandler) imageRepairTarget(c *gin.Context, job *openAIImag
 			}
 		}
 	}
-	return h.gatewayService.ImageRepairTarget(c.Request.Context(), key, rule.Group, rule.Account, rule.Model, op, tier)
+	ctx := service.WithBudgetedImageHistory(c.Request.Context(), job.Visits, rule.Account, rule.Cost)
+	return h.gatewayService.ImageRepairTarget(ctx, key, rule.Group, rule.Account, rule.Model, op, tier)
 }
 
 func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, job *openAIImageJob) {
@@ -102,16 +103,27 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 		payload["repair_of"] = job.RepairOf
 		return
 	}
-	if h == nil || h.imageJobStore == nil || job.Status != openAIImageJobStatusFailed || job.ErrorType != openAIImageJobErrorDelivery {
+	if h == nil || h.imageJobStore == nil || job.Status != openAIImageJobStatusFailed {
+		return
+	}
+	// Old direct 400s kept the diagnostic but not the new review flag.
+	// Preserve the lookup-only default on incomplete or conflicting records.
+	review400 := job.ErrorType == openAIImageJobErrorInvalidRequest && job.HTTPStatus == 400 &&
+		job.Retryable != nil && !*job.Retryable && job.Origin != nil && job.Origin.Host != "" &&
+		job.RequestHash != "" && job.Error != "" && service.ReviewableImage400(nil, []byte(job.Error))
+	if !review400 && job.ErrorType != openAIImageJobErrorDelivery {
 		return
 	}
 	// A lost response or a known receipt must not unlock an independent paid POST.
-	if job.Origin == nil || job.Origin.TaskID != "" || job.Origin.Finalizing || (!job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
+	if job.Origin == nil || job.ResultBytes > 0 || job.Origin.ChargeEvidence || job.Origin.TaskID != "" || job.Origin.Finalizing || (!review400 && !job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
 		payload["repair_disposition"] = "lookup_only"
 		return
 	}
-	if job.Origin.ReviewOnly {
+	if job.Origin.ReviewOnly || review400 {
 		payload["repair_disposition"] = "manual_review"
+		if job.Origin.ReviewStatus == 400 || review400 {
+			payload["repair_review_reason"] = "unclassified_input"
+		}
 	} else if job.Origin.TransportFailure {
 		payload["repair_disposition"] = "transport_failure"
 	} else {
@@ -126,6 +138,15 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 	}
 	if child, ok := h.imageJobStore.get(repairID(job)); ok && child.RepairOf == job.ID && child.APIKeyID == job.APIKeyID && child.UserID == job.UserID {
 		payload["repair_job_id"] = child.ID
+		// A retry is still the same purchase. Only this exact terminal
+		// gateway rejection with an empty origin journal releases the next
+		// provider. A missing child or a bare 503 is never sufficient.
+		if child.Status == openAIImageJobStatusFailed && child.Origin == nil && child.ResultBytes == 0 && child.PageScope == job.PageScope &&
+			child.RequestHash == job.RequestHash && child.RequestHash != "" && child.Model == job.Model && child.Endpoint == job.Endpoint &&
+			child.ErrorType == openAIImageJobErrorUnavailable && child.HTTPStatus == http.StatusServiceUnavailable &&
+			child.Retryable != nil && !*child.Retryable && child.Error == orderedImageRejectedBody {
+			payload["repair_declined_id"] = child.ID
+		}
 	} else if rule, ok, visited := repairEligibility(job, time.Now()); ok {
 		if _, ready := h.imageRepairTarget(c, job, rule, nil); visited || !ready {
 			payload["repair_direct_allowed"] = true
@@ -177,7 +198,8 @@ func (h *OpenAIGatewayHandler) RepairImageJob(c *gin.Context) {
 	child := &openAIImageJob{ID: id, Status: openAIImageJobStatusPending, Endpoint: parent.Endpoint, UserID: parent.UserID,
 		APIKeyID: parent.APIKeyID, GroupID: parent.GroupID, Model: parent.Model, ImageSize: parent.ImageSize,
 		CreatedAt: now, UpdatedAt: now, RequestHash: parent.RequestHash, RepairOf: parent.ID,
-		RepairAccount: rule.Account, RepairCost: rule.Cost, Visits: parent.Visits}
+		RepairAccount: rule.Account, RepairCost: rule.Cost, Visits: parent.Visits,
+		TaskScope: parent.TaskScope, PageScope: parent.PageScope, RouteOperation: parent.RouteOperation}
 	if err := store.createWithRequest(child, req); err != nil {
 		c.Status(http.StatusConflict)
 		return

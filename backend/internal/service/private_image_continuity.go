@@ -7,6 +7,9 @@ import (
 	"time"
 )
 
+// The fourth and final provider is the independent factory fallback.
+const MaxImageSuppliers = 3
+
 // Private history is read from the store, never supplied as a list by a client.
 type ImageVisit struct {
 	Account int64  `json:"account"`
@@ -16,10 +19,34 @@ type imageHistoryKey struct{}
 type imageHistory struct {
 	visits []ImageVisit
 	repair int64
+	budget int64
 }
 
 func WithImageHistory(ctx context.Context, visits []ImageVisit, repair int64) context.Context {
-	return context.WithValue(ctx, imageHistoryKey{}, imageHistory{visits, repair})
+	return WithBudgetedImageHistory(ctx, visits, repair, 0)
+}
+
+// One repair ticket may move between eligible accounts only after an
+// unambiguous rejection. Legacy routes remain restricted to the named account.
+func WithBudgetedImageHistory(ctx context.Context, visits []ImageVisit, repair, cost int64) context.Context {
+	return context.WithValue(ctx, imageHistoryKey{}, imageHistory{visits: visits, repair: repair, budget: cost})
+}
+func (history imageHistory) permits(v imageSupplier) bool {
+	if history.repair == 0 {
+		return true
+	}
+	if v.ReserveOnly {
+		return false
+	}
+	if history.budget == 0 {
+		return history.repair == v.ID
+	}
+	// The legacy named account has an explicit price approval. An
+	// indicative unit price alone cannot authorize a new account.
+	if v.MaxMicros == 0 {
+		return history.repair == v.ID && v.UnitMicros <= history.budget
+	}
+	return v.MaxMicros <= history.budget
 }
 func imageHost(raw string) string {
 	u, err := url.Parse(raw)
@@ -33,7 +60,7 @@ func (history imageHistory) allows(a *Account) bool {
 		return true
 	}
 	host := imageHost(a.GetOpenAIBaseURL())
-	if history.repair != 0 && (history.repair != a.ID || a.Type != AccountTypeAPIKey || host == "") {
+	if history.repair != 0 && ((history.repair != a.ID && history.budget == 0) || a.Type != AccountTypeAPIKey || host == "") {
 		return false
 	}
 	for _, visit := range history.visits {
@@ -48,7 +75,7 @@ func (history imageHistory) allows(a *Account) bool {
 // Keep unscoped, non-factory clients on the existing scheduling policy.
 func withFailedImageHosts(ctx context.Context, accounts []Account, excluded map[int64]struct{}) imageHistory {
 	history, scoped := ctx.Value(imageHistoryKey{}).(imageHistory)
-	if !scoped || len(excluded) == 0 {
+	if (!scoped && requestPlan(ctx) == nil) || len(excluded) == 0 {
 		return history
 	}
 	history.visits = append([]ImageVisit(nil), history.visits...)
@@ -62,17 +89,17 @@ func withFailedImageHosts(ctx context.Context, accounts []Account, excluded map[
 }
 
 func (st imageCircuit) repairReady(account int64, now time.Time) bool {
-	return st.Until.IsZero() && st.Ramp == 0 && st.goodAccount == account && !st.lastGood.IsZero() &&
+	return !now.Before(st.AvoidUntil) && st.Until.IsZero() && st.Ramp == 0 && st.goodAccount == account && !st.lastGood.IsZero() &&
 		!now.Before(st.lastGood) && now.Sub(st.lastGood) <= 30*time.Minute
 }
 
 // ImageRepairReady is an advisory preflight only. It neither takes a slot nor
 // changes health. Recheck under the same gate at actual dispatch.
 func (s *OpenAIGatewayService) ImageRepairReady(group, account int64, model string) bool {
-	return s.imageRepairAccount(group, account, model) != nil
+	return s.imageRepairAccount(group, account, model, false) != nil
 }
 
-func (s *OpenAIGatewayService) imageRepairAccount(group, account int64, model string) *Account {
+func (s *OpenAIGatewayService) imageRepairAccount(group, account int64, model string, edit bool) *Account {
 	if s == nil || group <= 0 || account <= 0 || model == "" || s.accountRepo == nil {
 		return nil
 	}
@@ -92,8 +119,11 @@ func (s *OpenAIGatewayService) imageRepairAccount(group, account int64, model st
 	if host == "" {
 		return nil
 	}
+	if g, ok := s.imageHealth().accountFault(account); !ok || g.AccountFault {
+		return nil
+	}
 	var ready bool
-	ok := s.imageHealth().change(imageRouteKey(group, account, host, model), func(st *imageCircuit) {
+	ok := s.imageHealth().change(imageRouteKey(group, account, host, model).line(account, edit), func(st *imageCircuit) {
 		ready = st.repairReady(account, time.Now())
 	})
 	if !ok || !ready {

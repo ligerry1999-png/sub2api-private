@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,7 +70,8 @@ func TestFactoryRouteControlOwnsOnlyOneKeyAndModel(t *testing.T) {
 	update := &ImageRouteUpdate{Version: before.Version, ImageRouteSettings: ImageRouteSettings{Adaptive: true, Order: []ImageRouteChoice{{177, "normal"}, {154, "off"}, {173, "reserve"}}}}
 	after, err := s.ManageImageRoutes(ctx, key, flare, update)
 	require.NoError(t, err)
-	require.True(t, after.Adaptive)
+	require.True(t, after.NativeScheduler)
+	require.False(t, after.Adaptive)
 	require.NotEqual(t, before.Version, after.Version)
 	require.Equal(t, []int64{154, 177}, key.Group.ModelRouting[flare])
 	_, err = s.ManageImageRoutes(ctx, key, flare, update)
@@ -110,10 +112,11 @@ func TestFactoryEmergencyProbeAndRepairRespectControl(t *testing.T) {
 		return ok
 	}
 	require.False(t, ready(177, "edit", "1K"), "cold target")
-	pick, err := pickRouteTest(t, s, s.ImageRouteContext(t.Context(), key, flare, &OpenAIImagesRequest{N: 1, SizeTier: "1K"}, ""), a, nil, 154)
+	pick, err := pickRouteTest(t, s, s.ImageRouteContext(t.Context(), key, flare, &OpenAIImagesRequest{N: 1, SizeTier: "1K", Endpoint: openAIImagesEditsEndpoint}, ""), a, nil, 154)
 	require.NoError(t, err)
 	pick.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
 	require.True(t, ready(177, "edit", "1K"))
+	require.False(t, ready(177, "generation", "1K"))
 	require.False(t, ready(177, "gif", "1K"))
 	require.False(t, ready(177, "", "1K"))
 	require.False(t, ready(177, "edit", ""))
@@ -205,4 +208,78 @@ func TestFactoryRegistryCannotPromoteReserveOrOverstateTiers(t *testing.T) {
 	_, err = pickRouteTest(t, s, ctx, a, nil)
 	require.ErrorIs(t, err, ErrImageRouteExhausted)
 	require.NoFileExists(t, filepath.Join(s.imageHealth().dir, reserveFile))
+}
+
+func TestFactoryBudgetedRepairUsesAnotherApprovedUnvisitedNormalAccount(t *testing.T) {
+	s, key, a := routeFixture(t)
+	s.accountRepo = imageRouteAccounts{accounts: a}
+	req := &OpenAIImagesRequest{N: 1, SizeTier: "1K"}
+	warm, err := pickRouteTest(t, s, s.ImageRouteContext(t.Context(), key, flare, req, ""), a, nil, 154)
+	require.NoError(t, err)
+	warm.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
+	for _, test := range []struct {
+		label, cap, seen string
+		want             bool
+	}{
+		{"unpriced", "0", "a.example", false},
+		{"over approved price", "500001", "a.example", false},
+		{"only visited aliases", "13000", "b.example", false},
+		{"under shared reservation", "13000", "a.example", true},
+	} {
+		t.Run(test.label, func(t *testing.T) {
+			t.Setenv("PRIVATE_IMAGE_ROUTING", strings.Replace(testImageRoutes, `"unitMicros":9000`, `"unitMicros":9000,"maxMicros":`+test.cap, 1))
+			ctx := WithBudgetedImageHistory(t.Context(), []ImageVisit{{154, test.seen}}, 154, 450000)
+			managed, ok := s.ImageRepairTarget(ctx, key, 22, 154, flare, "generation", "1K")
+			require.True(t, managed)
+			require.Equal(t, test.want, ok)
+			got, err := pickRouteTest(t, s, s.ImageRouteContext(ctx, key, flare, req, ""), a, nil)
+			if !test.want {
+				require.ErrorIs(t, err, ErrImageRouteExhausted)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, int64(177), got.Account.ID)
+			got.ReleaseImagePermit()
+		})
+	}
+}
+
+func TestFactoryControlShowsOperationsAndAcceptsOnlyCurrentProof(t *testing.T) {
+	s, key, a := routeFixture(t)
+	s.accountRepo = imageRouteAccounts{accounts: a}
+	t.Setenv("PRIVATE_IMAGE_PROBES", `{"enabled":true,"daily_limit":4,"daily_max_cny_micros":100000,"targets":[{"group_id":22,"account_id":154,"host":"a.example","model":"gpt-image-2.6-flare","unit_max_cny_micros":25000}]}`)
+	h := s.imageHealth()
+	now := time.Now().Add(-4 * time.Minute)
+	for i := 0; i < 3; i++ {
+		q, _, _ := h.admit(imageRouteKey(22, 154, "a.example", flare), 154, true, now, false, false)
+		q.scope = imageHealthScope{task: fmt.Sprint(i), page: fmt.Sprint(i)}
+		q.finish(now, imageTransient)
+	}
+	view, err := s.ManageImageRoutes(t.Context(), key, flare, nil)
+	require.NoError(t, err)
+	require.True(t, view.NativeScheduler)
+	require.Equal(t, 30000, view.BusyWaitMS)
+	require.Equal(t, 4, view.Verification.CallsLeft)
+	require.Equal(t, int64(100000), view.Verification.MicrosLeft)
+	require.Len(t, view.Rows[0].Lines, 2)
+	gen, line := view.Rows[0].Lines[0], view.Rows[0].Lines[1]
+	require.Equal(t, "ready", gen.Health)
+	require.Equal(t, "technical", line.Reason)
+	require.Equal(t, 3, line.Failures)
+	require.True(t, line.CanVerify)
+	option := fmt.Sprintf(`{"version":"%s","verify":{"id":154,"operation":"edit","epoch":%d}}`, view.Version, line.Epoch)
+	for _, raw := range []string{strings.Replace(option, "edit", "all", 1), strings.Replace(option, "154", "154,\"id\":151", 1), strings.Replace(option, `"verify":`, `"order":[],"verify":`, 1)} {
+		_, err = DecodeImageRouteUpdate([]byte(raw))
+		require.Error(t, err)
+	}
+	update, err := DecodeImageRouteUpdate([]byte(option))
+	require.NoError(t, err)
+	next, err := s.ManageImageRoutes(t.Context(), key, flare, update)
+	require.NoError(t, err)
+	require.True(t, next.Rows[0].Lines[1].Requested)
+	require.Equal(t, view.Version, next.Version)
+	require.Equal(t, 4, next.Verification.CallsLeft, "button never performs a paid POST")
+	_, err = s.ManageImageRoutes(t.Context(), key, flare, update)
+	require.ErrorIs(t, err, ErrImageRouteConflict)
 }
