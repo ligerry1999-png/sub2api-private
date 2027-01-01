@@ -93,15 +93,16 @@ type openAIImageJob struct {
 	FinishedAt    *time.Time `json:"finished_at,omitempty"`
 	DurationMs    *int64     `json:"duration_ms,omitempty"`
 
-	TaskScope      string               `json:"task_scope,omitempty"`
-	PageScope      string               `json:"page_scope,omitempty"`
-	SingleImage    bool                 `json:"single_image,omitempty"`
-	RouteOperation string               `json:"route_operation,omitempty"`
-	Visits         []service.ImageVisit `json:"visits,omitempty"`
-	RetainUntil    *time.Time           `json:"retain_until,omitempty"`
-	RepairOf       string               `json:"repair_of,omitempty"`
-	RepairAccount  int64                `json:"repair_account,omitempty"`
-	RepairCost     int64                `json:"repair_cost,omitempty"`
+	TaskScope       string               `json:"task_scope,omitempty"`
+	PageScope       string               `json:"page_scope,omitempty"`
+	SingleImage     bool                 `json:"single_image,omitempty"`
+	TextOnlyEnabled bool                 `json:"text_only_enabled,omitempty"`
+	RouteOperation  string               `json:"route_operation,omitempty"`
+	Visits          []service.ImageVisit `json:"visits,omitempty"`
+	RetainUntil     *time.Time           `json:"retain_until,omitempty"`
+	RepairOf        string               `json:"repair_of,omitempty"`
+	RepairAccount   int64                `json:"repair_account,omitempty"`
+	RepairCost      int64                `json:"repair_cost,omitempty"`
 	// Private execution checkpoint. Never expose through imageJobPayload.
 	Origin *service.ImageOriginReceipt `json:"origin,omitempty"`
 }
@@ -359,9 +360,12 @@ func (h *OpenAIGatewayHandler) createImageJob(c *gin.Context, endpoint string) {
 	}
 
 	if scope := c.GetHeader("X-Image-Page-Scope"); pageScopePattern.MatchString(scope) && apiKey.GroupID != nil && apiKey.Group != nil && apiKey.Group.ModelRoutingEnabled && !parsed.Stream && parsed.N == 1 {
-		job.PageScope = openAIImageJobIdempotencyScope(apiKey.ID, endpoint, fmt.Sprintf("%d/%d/%s/%s", subject.UserID, *apiKey.GroupID, job.Model, scope))
+		taskPrefix, pagePrefix := job.imageScopePrefixes()
+		job.PageScope = pagePrefix + scope
 		if task := c.GetHeader("X-Image-Task-Scope"); pageScopePattern.MatchString(task) {
-			job.TaskScope = fmt.Sprintf("%d/%d/%d/%s", apiKey.ID, subject.UserID, *apiKey.GroupID, task)
+			job.TaskScope = taskPrefix + task
+			// An older queued request must not gain this permission after an upgrade.
+			_, job.TextOnlyEnabled = repairRule(job)
 		}
 		job.SingleImage = true
 		job.RouteOperation = parsed.ImageRouteOperation()

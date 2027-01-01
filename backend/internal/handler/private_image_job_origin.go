@@ -63,6 +63,9 @@ func (h *OpenAIGatewayHandler) imageOriginContext(ctx context.Context, c *gin.Co
 		}
 		ctx = service.WithBudgetedImageHistory(ctx, job.Visits, job.RepairAccount, job.RepairCost)
 		ctx = service.WithImageHealthScope(ctx, job.TaskScope, job.PageScope)
+		if job.Origin == nil && job.canRecordTextOnly() {
+			ctx = service.WithTextOnlyImageOrigin(ctx)
+		}
 	}
 	if job.Origin == nil && !service.HasOrderedImages(ctx) {
 		return ctx, nil

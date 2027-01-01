@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -42,16 +44,49 @@ func repairOffer(j *openAIImageJob, now time.Time) (imageRepairRule, bool) {
 	return r, eligible && !visited
 }
 
+func (j *openAIImageJob) imageScopePrefixes() (task, page string) {
+	task = fmt.Sprintf("%d/%d/%d/", j.APIKeyID, j.UserID, *j.GroupID)
+	page = openAIImageJobIdempotencyScope(j.APIKeyID, j.Endpoint, fmt.Sprintf("%d/%d/%s/", j.UserID, *j.GroupID, j.Model))
+	return task, page
+}
+
+// Both scope values are bound to this authenticated parent at creation. An
+// old queued job, a repair child and an unscoped request cannot opt in later.
+func (j *openAIImageJob) canRecordTextOnly() bool {
+	if !j.TextOnlyEnabled || !j.SingleImage || j.RepairOf != "" || j.RequestHash == "" || j.GroupID == nil {
+		return false
+	}
+	task, page := j.imageScopePrefixes()
+	t, taskOK := strings.CutPrefix(j.TaskScope, task)
+	p, pageOK := strings.CutPrefix(j.PageScope, page)
+	return taskOK && pageOK && pageScopePattern.MatchString(t) && pageScopePattern.MatchString(p)
+}
+
+// The worker also has to finish with the canonical redacted failure. A marker
+// alone cannot override a different final error, restart or late receipt.
+func (j *openAIImageJob) textOnlyFailure() bool {
+	o := j.Origin
+	return o != nil && o.TextOnly && j.canRecordTextOnly() && o.AccountID > 0 && o.Host != "" && o.Binding != "" &&
+		o.RequestID == "" && !o.TransportFailure && !o.NoReceiptTimeout && !o.ReviewOnly && o.ReviewStatus == 0 &&
+		j.Status == openAIImageJobStatusFailed && j.FinishedAt != nil && j.HTTPStatus == http.StatusBadRequest &&
+		j.ErrorType == openAIImageJobErrorInvalidRequest && j.Retryable != nil && !*j.Retryable &&
+		j.Error == `{"error":{"code":"upstream_text_reply","message":"Upstream returned text without an image","type":"invalid_request_error"}}`
+}
+
 // A used account cannot take a second paid request for the same page.
 func repairEligibility(j *openAIImageJob, now time.Time) (imageRepairRule, bool, bool) {
 	r, ok := repairRule(j)
 	if !ok || !j.SingleImage || j.RepairOf != "" || j.PageScope == "" || j.Status != openAIImageJobStatusFailed ||
-		j.ErrorType != openAIImageJobErrorDelivery || j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
+		j.Retryable == nil || *j.Retryable || j.FinishedAt == nil ||
 		now.Before(*j.FinishedAt) || now.Sub(*j.FinishedAt) >= repairWindow || j.RequestHash == "" ||
 		j.Origin == nil || j.ResultBytes > 0 || j.Origin.ChargeEvidence || j.Origin.ReviewOnly || j.Origin.TaskID != "" || j.Origin.Finalizing || j.Origin.Host == "" {
 		return r, false, false
 	}
-	if !j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure) {
+	if j.Origin.TextOnly {
+		if !j.textOnlyFailure() {
+			return r, false, false
+		}
+	} else if j.ErrorType != openAIImageJobErrorDelivery || (!j.Origin.NoReceiptTimeout && (!r.AllowTransport || !j.Origin.TransportFailure)) {
 		return r, false, false
 	}
 	tracked, visited := false, len(j.Visits) >= service.MaxImageSuppliers
@@ -124,7 +159,9 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 	review400 := job.ErrorType == openAIImageJobErrorInvalidRequest && job.HTTPStatus == 400 &&
 		job.Retryable != nil && !*job.Retryable && job.Origin != nil && job.Origin.Host != "" &&
 		job.RequestHash != "" && job.Error != "" && service.ReviewableImage400(nil, []byte(job.Error))
-	if !review400 && job.ErrorType != openAIImageJobErrorDelivery {
+	textOnly := job.textOnlyFailure()
+	marked := job.Origin != nil && job.Origin.TextOnly
+	if !marked && !review400 && job.ErrorType != openAIImageJobErrorDelivery {
 		return
 	}
 	scope := job.PageScope
@@ -142,11 +179,14 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 		payload["repair_job_id"] = child.ID
 	}
 	// A later receipt protects the existing order without hiding the child.
-	if job.Origin == nil || receipt || (!review400 && !job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
+	if job.Origin == nil || receipt || (marked && !textOnly) ||
+		(!textOnly && !review400 && !job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
 		payload["repair_disposition"] = "lookup_only"
 		return
 	}
-	if job.Origin.ReviewOnly || review400 {
+	if textOnly {
+		payload["repair_disposition"] = "text_only"
+	} else if job.Origin.ReviewOnly || review400 {
 		payload["repair_disposition"] = "manual_review"
 		if job.Origin.ReviewStatus == 400 || review400 {
 			payload["repair_review_reason"] = "unclassified_input"
