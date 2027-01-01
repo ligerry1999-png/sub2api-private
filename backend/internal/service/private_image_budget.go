@@ -13,8 +13,12 @@ type imageDaySpend struct {
 	Micros int64
 }
 
+func imageBudgetDay(now time.Time) string {
+	return now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+}
+
 func readImageSpend(path string, now time.Time, callsCap int, moneyCap int64) (imageDaySpend, bool) {
-	day := now.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	day := imageBudgetDay(now)
 	var spent imageDaySpend
 	data, err := os.ReadFile(path)
 	if err == nil {

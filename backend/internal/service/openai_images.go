@@ -777,7 +777,7 @@ func (s *OpenAIGatewayService) ForwardImages(
 			if requestPlan(ctx) != nil && !ConfirmedImageRejection(safe) {
 				// A managed switch requires evidence that the last POST
 				// was not accepted. Preserve the original checkpoint.
-				return nil, holdImageOrigin(c)
+				return nil, holdImageHTTP(c, safe.StatusCode, safe.ResponseHeaders)
 			}
 			if journal.save != nil && safe.Source == "private_image_delivery_timeout" {
 				return nil, holdImageOrigin(c)
@@ -872,7 +872,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			}
 			if imageRejectionHasReceipt(resp.Header, respBody) || orderedImageOutcomeUnknown(resp.StatusCode, respBody) {
 				_ = resp.Body.Close()
-				return nil, holdImageOrigin(c)
+				return nil, holdImageHTTP(c, resp.StatusCode, resp.Header)
 			}
 		}
 		if ordered && orderedCapacityRejection(resp.StatusCode, respBody) {
@@ -908,6 +908,11 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 				Kind:               "failover",
 				Message:            upstreamMsg,
 			})
+			// The factory gate owns account health. Do not also impose a
+			// platform-wide cooldown based solely on this image status.
+			if requestPlan(ctx) != nil {
+				return nil, &UpstreamFailoverError{StatusCode: resp.StatusCode, ResponseBody: respBody, ResponseHeaders: resp.Header}
+			}
 			shouldDisable := s.handleFailoverSideEffects(upstreamCtx, resp, account, respBody, upstreamModel)
 			retryableOnSameAccount := !shouldDisable && account.IsPoolMode() && account.IsPoolModeRetryableStatus(resp.StatusCode)
 			if account.IsOpenAIOAuthLike() && resp.StatusCode == http.StatusTooManyRequests {
@@ -1087,7 +1092,10 @@ func (s *OpenAIGatewayService) submitImageAttempt(ctx context.Context, c *gin.Co
 				return nil, errImageHeaderTimeout
 			}
 			if !imageDialFailed(err) {
-				return nil, holdImageOrigin(c)
+				if ctx.Err() != nil {
+					return nil, holdImageHTTP(c, 0)
+				}
+				return nil, holdImageHTTP(c, http.StatusBadGateway)
 			}
 			if ctx.Err() == nil {
 				return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway, Source: "private_image_transport"}
@@ -1308,7 +1316,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
 			return OpenAIUsage{}, 0, nil, nil, refusal
 		}
 		if orderedImageOutcomeUnknown(resp.StatusCode, body) {
-			return OpenAIUsage{}, 0, nil, nil, holdImageOrigin(c)
+			return OpenAIUsage{}, 0, nil, nil, holdImageHTTP(c, resp.StatusCode, resp.Header)
 		}
 	}
 	if transientOpenAIImagesBusinessFailure(body) {

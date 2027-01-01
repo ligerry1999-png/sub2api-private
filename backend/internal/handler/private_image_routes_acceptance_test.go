@@ -25,7 +25,7 @@ func TestFactoryAcceptanceGateway(t *testing.T) {
 		body, extra string
 		want        []int64
 	}{
-		{"confirmed refusal", 503, `{"error":{"message":"no available compatible accounts"}}`, "", []int64{156, 154, 177, 173}},
+		{"confirmed refusal", 503, `{"error":{"message":"no available compatible accounts"}}`, "", []int64{156, 154, 177}},
 		{"lost response", 524, "A timeout occurred", "", []int64{156}},
 		{"ambiguous rate limit", 429, `{"error":{"message":"request failed"}}`, "", []int64{156}},
 		{"accepted", 202, `{"task_id":"imgtask_001"}`, "", []int64{156}},
@@ -56,10 +56,10 @@ func TestFactoryAcceptanceGateway(t *testing.T) {
 				require.Contains(t, string(raw), fmt.Sprintf(`"status":%d`, tc.status))
 				require.NotContains(t, string(raw), tc.body)
 			}
-			if len(tc.want) == 4 {
+			if tc.name == "confirmed refusal" {
 				require.Equal(t, 503, w.Code)
 				require.Equal(t, orderedImageRejectedBody, w.Body.String())
-				require.Equal(t, 1, view.UsedCalls)
+				require.Zero(t, view.UsedCalls)
 			} else {
 				require.Zero(t, view.UsedCalls)
 			}

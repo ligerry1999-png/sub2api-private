@@ -108,14 +108,11 @@ func (h *imageCircuits) routeHistory(file string, now time.Time) []imageDispatch
 	return slices.Clone(log[:n])
 }
 
-func recentSamples(log []imageDispatch, op, tier string) map[int64]imageSample {
+func recentSamples(log []imageDispatch) map[int64]imageSample {
 	stats := map[int64]imageSample{}
 	for _, r := range log {
-		if op != "" && (r.Operation != op || r.Tier != tier) {
-			continue
-		}
 		for _, e := range r.Steps {
-			if e.MS == 0 || (op != "" && e.Reason == "refused") {
+			if e.MS == 0 {
 				continue
 			}
 			v := stats[e.ID]
@@ -134,48 +131,4 @@ func recentSamples(log []imageDispatch, op, tier string) map[int64]imageSample {
 		}
 	}
 	return stats
-}
-
-// Opt-in only. Never change tiers, never promote an unmeasured station on a
-// price guess. First demote unhealthy routes; only compare cost among peers.
-func (p *imageRoutePlan) prioritize(h *imageCircuits) {
-	if !p.Adaptive || len(p.primary) < 2 {
-		return
-	}
-	stats := recentSamples(h.routeHistory(p.file, time.Now()), p.trace.Operation, p.trace.Tier)
-	rank := func(id int64) int {
-		v := stats[id]
-		if v.Calls < 5 {
-			return 0
-		}
-		if 5*v.Success < 4*v.Calls {
-			return 2
-		}
-		if v.MeanMS >= 90000 {
-			return 1
-		}
-		return 0
-	}
-	initial := slices.Clone(p.primary)
-	slices.SortStableFunc(p.primary, func(a, b int64) int { return rank(a) - rank(b) })
-	// Preserve the operator's priority if reliability is uneven. Only adjacent
-	// successful routes with similar latency can exchange places for cost.
-	for i := 1; i < len(p.primary); i++ {
-		for j := i; j > 0; j-- {
-			a, b := p.primary[j-1], p.primary[j]
-			x, y := stats[a], stats[b]
-			ca, cb := p.suppliers[a].UnitMicros, p.suppliers[b].UnitMicros
-			if rank(a) != 0 || rank(b) != 0 || x.Calls < 5 || y.Calls < 5 || x.Success != x.Calls || y.Success != y.Calls || ca <= 0 || cb <= 0 || cb >= ca || y.MeanMS*4 > x.MeanMS*5 {
-				break
-			}
-			p.primary[j-1], p.primary[j] = b, a
-		}
-	}
-	if initial[0] != p.primary[0] {
-		if rank(initial[0]) == 0 {
-			p.note(p.primary[0], "lower_cost")
-		} else {
-			p.note(initial[0], "degraded")
-		}
-	}
 }

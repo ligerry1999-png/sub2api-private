@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,7 +23,7 @@ func (s *OpenAIGatewayService) imageHealth() *imageCircuits {
 				if t.InitialFailure == "" {
 					continue
 				}
-				s.orderedHealth.change(t.key(), func(st *imageCircuit) {
+				s.orderedHealth.change(t.key().line(t.Account, t.InitialFailure == "edit"), func(st *imageCircuit) {
 					if st.Epoch == 0 {
 						st.trip(time.Now(), t.Account, t.InitialFailure == "edit")
 					}
@@ -84,17 +85,59 @@ func (k imagePoolKey) fileID() string {
 	return sha256Hex([]byte(strconv.FormatInt(k.account, 10) + "\x00" + k.model))
 }
 
-// Only the gate, not normal traffic, needs a durable transition. A monotonic
-// generation survives successful recovery and fences stale completions.
+// Keep the rolling evidence and the gate in a single locked record. Only
+// digests and result times enter the file, never user content or credentials.
+type imageCircuitFile struct {
+	imageGate
+	Events map[string]imageOutcome `json:",omitempty"`
+}
+
+func (k imagePoolKey) line(account int64, edit bool) imagePoolKey {
+	if strings.Contains(k.model, "\x00") {
+		k.model += "\x00line/" + strconv.FormatInt(account, 10) + "/" + strconv.FormatBool(edit)
+	}
+	return k
+}
+
+// V1 keyed a single gate by group, host and model. Import it only on the
+// matching account and operation. Never discard a quarantine during upgrade.
+func legacyImageGate(dir string, k imagePoolKey) (imageGate, error) {
+	model, _, ok := strings.Cut(k.model, "\x00line/")
+	if !ok {
+		return imageGate{}, nil
+	}
+	base := imagePoolKey{k.account, model}
+	data, err := os.ReadFile(filepath.Join(dir, base.fileID()+".json"))
+	if os.IsNotExist(err) {
+		return imageGate{}, nil
+	}
+	var g imageGate
+	if err != nil || json.Unmarshal(data, &g) != nil || !g.valid() {
+		return imageGate{}, errors.New("invalid legacy image gate")
+	}
+	if base.line(g.FailedAccount, g.Edit) == k {
+		return g, nil
+	}
+	return imageGate{}, nil
+}
+
 type imageGate struct {
-	Version       int
-	Epoch         uint64
-	Until         time.Time
-	Cooldown      time.Duration
-	FailedAccount int64
-	Edit          bool
-	Ramp          int
-	Leases        [2]imageRampLease
+	Version         int
+	Epoch           uint64
+	Until           time.Time
+	Cooldown        time.Duration
+	FailedAccount   int64
+	Edit            bool
+	Ramp            int
+	Leases          [2]imageRampLease
+	Revision        uint64
+	LastProbe       time.Time
+	AccountFault    bool
+	FaultLine       string
+	Requested       bool
+	Technical       bool
+	InflightSuccess bool
+	AvoidUntil      time.Time
 }
 type imageRampLease struct {
 	ID    string
@@ -135,14 +178,14 @@ func (h *imageCircuits) update(k imagePoolKey, fn func(*imageCircuit)) error {
 		data, err := os.ReadFile(path)
 		switch {
 		case err == nil:
-			var g imageGate
+			var g imageCircuitFile
 			if json.Unmarshal(data, &g) != nil || !g.valid() || g.Epoch < st.Epoch {
 				return errors.New("invalid or stale image gate")
 			}
 			if g.Epoch != st.Epoch {
 				st.lastGood = time.Time{}
 			}
-			st.imageGate = g
+			st.imageGate, st.events = g.imageGate, g.Events
 		case !os.IsNotExist(err):
 			return err
 		case st.Epoch > 0:
@@ -150,13 +193,20 @@ func (h *imageCircuits) update(k imagePoolKey, fn func(*imageCircuit)) error {
 		}
 	}
 	prev := st.imageGate
+	if path != "" && st.Epoch == 0 {
+		gate, err := legacyImageGate(h.dir, k)
+		if err != nil {
+			return err
+		}
+		st.imageGate = gate
+	}
 	fn(&st)
 	if prev != st.imageGate && path != "" {
 		st.Version = 1
 		if !st.valid() {
 			return errors.New("invalid image gate transition")
 		}
-		if err := writeImageRecord(path, st.imageGate); err != nil {
+		if err := writeImageRecord(path, imageCircuitFile{st.imageGate, st.events}); err != nil {
 			// Never fall back to ordinary traffic after failing to persist a trip.
 			if !st.Until.IsZero() {
 				h.state[k] = st
@@ -164,10 +214,29 @@ func (h *imageCircuits) update(k imagePoolKey, fn func(*imageCircuit)) error {
 			return err
 		}
 	}
-	if st.pending == 0 && st.lastGood.IsZero() && st.Epoch == 0 {
+	if st.pending == 0 && st.lastGood.IsZero() && st.Epoch == 0 && len(st.events) == 0 && st.AvoidUntil.IsZero() {
 		delete(h.state, k)
 	} else {
 		h.state[k] = st
 	}
 	return nil
+}
+
+// Account credentials and balance are shared across operations. This extra
+// record exists only after a confirmed account problem; ordinary 401s,
+// 429s and technical faults must not poison the whole account.
+func accountGateKey(account int64) imagePoolKey {
+	return imagePoolKey{account, "account-credentials"}
+}
+
+func (h *imageCircuits) accountFault(account int64) (imageGate, bool) {
+	key := accountGateKey(account)
+	if h.dir != "" {
+		if _, err := os.Stat(filepath.Join(h.dir, key.fileID()+".json")); os.IsNotExist(err) {
+			return imageGate{}, true
+		}
+	}
+	var g imageGate
+	ok := h.change(key, func(s *imageCircuit) { g = s.imageGate })
+	return g, ok
 }

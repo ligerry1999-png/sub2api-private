@@ -24,8 +24,8 @@ func WithImageEditOperation(ctx context.Context, edit bool) context.Context {
 	return context.WithValue(ctx, imageEditContextKey{}, edit)
 }
 
-// Account aliases on one station share quarantine inside this group only.
-// The exact faulting account remains pinned for independent verification.
+// A legacy station key is retained for reading older quarantines.
+// New gates additionally bind the actual account and operation.
 func imageRouteKey(group, account int64, host, model string) imagePoolKey {
 	if group <= 0 || host == "" {
 		return imagePoolKey{account, model}
@@ -61,6 +61,9 @@ func HasOrderedImages(ctx context.Context) bool { return ctx.Value(orderedImages
 // Keep the gateway-wide cap as the upper bound even for a very long list.
 func OrderedImageSwitchLimit(ctx context.Context, limit int) int {
 	if ids, ok := ctx.Value(orderedImagesKey{}).([]int64); ok {
+		if prior, scoped := ctx.Value(imageHistoryKey{}).(imageHistory); scoped || requestPlan(ctx) != nil {
+			limit = min(limit, MaxImageSuppliers-len(prior.visits)-1)
+		}
 		return max(0, min(limit, len(ids)-1))
 	}
 	return limit
@@ -96,16 +99,13 @@ type imagePick func(map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountS
 
 func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts []Account, model string, excluded map[int64]struct{}, pick imagePick) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	var decision OpenAIAccountScheduleDecision
-	// Preserve the legacy cursor. Managed requests may revisit an earlier
-	// busy or cold candidate, but never a station that received this page.
+	// Preserve explicit order only for unrelated legacy keys and pinned GETs.
 	plan := requestPlan(ctx)
 	group, _ := ctx.Value(imageRouteScope{}).(int64)
 	candidates := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		if _, used := excluded[id]; used {
-			if plan == nil {
-				candidates = candidates[:0]
-			}
+			candidates = candidates[:0]
 			continue
 		}
 		candidates = append(candidates, id)
@@ -115,6 +115,7 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 	// It stays available during quarantine and cannot change route health.
 	resume := journal.previous != nil
 	history := withFailedImageHosts(ctx, accounts, excluded)
+	history.budget = 0 // Only the managed scheduler can check additional approved price limits.
 	primaryCount := len(candidates)
 	blocked, attempted := false, false
 	for index := 0; index < len(candidates); index++ {
@@ -174,14 +175,11 @@ func (h *imageCircuits) selectOrdered(ctx context.Context, ids []int64, accounts
 		decision = d
 		if e == nil && selected != nil && selected.Account != nil && selected.Account.ID == id && imageHost(selected.Account.GetOpenAIBaseURL()) == host && (selected.Acquired || selected.WaitPlan == nil) &&
 			(plan == nil || plan.admissible(selected.Account, group, model, resume)) {
+			if permit != nil {
+				permit.scope, _ = ctx.Value(imageHealthKey{}).(imageHealthScope)
+			}
 			selected.imagePermit = permit
 			return selected, d, nil
-		}
-		if p := requestPlan(ctx); p != nil && selected != nil && selected.WaitPlan != nil && !selected.Acquired {
-			p.busy = true
-			p.note(id, "busy")
-		} else {
-			plan.note(id, "unavailable")
 		}
 		permit.finish(time.Now(), imageNeutral)
 		if selected != nil && selected.ReleaseFunc != nil {

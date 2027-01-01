@@ -76,11 +76,12 @@ func TestFactoryReserveNeverReceivesColdOverflow(t *testing.T) {
 		inflight = append(inflight, got)
 		counts[got.Account.ID]++
 	}
-	require.Equal(t, map[int64]int{154: 1, 177: 5}, counts)
+	require.Equal(t, map[int64]int{154: 6}, counts)
 	for _, got := range inflight {
 		got.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
 	}
-	tripTestRoute(t, s.imageHealth(), imageProbeTarget{Group: 22, Account: 154, Host: "a.example", Model: flare})
+	gate, _, _ := s.imageHealth().admit(imageRouteKey(22, 154, "a.example", flare), 154, false, time.Now(), false, false)
+	gate.finish(time.Now(), imageUnavailable)
 	ctx := s.ImageRouteContext(t.Context(), key, flare, &OpenAIImagesRequest{N: 1, SizeTier: "2K"}, "")
 	before := time.Now()
 	got, err := pickRouteTest(t, s, ctx, accounts, map[int64]bool{177: true})
@@ -130,7 +131,7 @@ func TestFactoryReserveBudgetAndCompatibility(t *testing.T) {
 	got.ReleaseImagePermit()
 }
 
-func TestFactoryPriorityOnlyLearnsFromComparableCalls(t *testing.T) {
+func TestFactoryNativeChoiceIndependentOfDiagnostics(t *testing.T) {
 	s, key, _ := routeFixture(t)
 	sample := func(op string, id int64, ms int64) {
 		req := &OpenAIImagesRequest{N: 1, SizeTier: "2K", Endpoint: op}
@@ -145,16 +146,18 @@ func TestFactoryPriorityOnlyLearnsFromComparableCalls(t *testing.T) {
 	}
 	ctx := s.ImageRouteContext(t.Context(), key, flare, &OpenAIImagesRequest{N: 1, SizeTier: "2K"}, "")
 	p := requestPlan(ctx)
-	require.Equal(t, []int64{154, 177}, p.primary) // manual default
-	p.Adaptive = true
-	p.prioritize(s.imageHealth())
-	require.Equal(t, []int64{177, 154}, p.primary) // comparable speed/success, lower price
-	require.Equal(t, []int64{173}, p.reserve)
-	ctx = s.ImageRouteContext(t.Context(), key, flare, &OpenAIImagesRequest{N: 1, SizeTier: "2K", Endpoint: openAIImagesEditsEndpoint}, "")
-	p = requestPlan(ctx)
-	p.Adaptive = true
-	p.prioritize(s.imageHealth())
 	require.Equal(t, []int64{154, 177}, p.primary)
+	require.Equal(t, []int64{173}, p.reserve)
+	_, _, accounts := routeFixture(t)
+	result, _, err := s.imageHealth().selectRoute(ctx, nil, accounts, flare, nil, func(skip map[int64]struct{}) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
+		require.NotContains(t, skip, int64(154))
+		require.NotContains(t, skip, int64(177))
+		require.Contains(t, skip, int64(173))
+		return &AccountSelectionResult{Account: &accounts[1], Acquired: true}, OpenAIAccountScheduleDecision{}, nil
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 177, result.Account.ID)
+	result.ReleaseImagePermit()
 	logs := s.imageHealth().routeHistory(p.file, time.Now())
 	require.Len(t, logs, 15)
 	require.Empty(t, logs[0].Ref)
@@ -230,7 +233,7 @@ func TestFactoryExampleAndDispatchMatrix(t *testing.T) {
 				tripTestRoute(t, h, imageProbeTarget{Group: group.ID, Account: v.ID, Host: v.Host, Model: model})
 				continue
 			}
-			if !stopped {
+			if !stopped && len(want) < MaxImageSuppliers {
 				want = append(want, v.ID)
 				stopped = state != rejected
 			}
@@ -266,7 +269,7 @@ func TestFactoryExampleAndDispatchMatrix(t *testing.T) {
 	}
 }
 
-func TestFactoryAutomaticRankingBoundariesAndTrustedJobRef(t *testing.T) {
+func TestFactoryDiagnosticsNeverOverrideNativeRankingAndTrustedJobRef(t *testing.T) {
 	s, key, _ := routeFixture(t)
 	const job = "imgjob_0123456789abcdef0123456789abcdef"
 	request := func() context.Context {
@@ -296,9 +299,7 @@ func TestFactoryAutomaticRankingBoundariesAndTrustedJobRef(t *testing.T) {
 			s.FinishImageRoute(ctx)
 		}
 		p := requestPlan(request())
-		p.Adaptive = true
-		p.prioritize(h)
-		require.Equal(t, tc.first, p.primary[0], tc)
+		require.EqualValues(t, 154, p.primary[0], tc)
 		require.Equal(t, []int64{173}, p.reserve)
 		history := h.routeHistory(p.file, time.Now())
 		require.Empty(t, history[0].Ref)

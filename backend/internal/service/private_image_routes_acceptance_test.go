@@ -42,7 +42,7 @@ func TestFactoryAcceptanceColdSkipThenDecline(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 154, first.Account.ID)
 	ctx := s.ImageRouteContext(t.Context(), key, flare, req, "")
-	spread, err := pickRouteTest(t, s, ctx, a, nil)
+	spread, err := pickRouteTest(t, s, ctx, a, map[int64]bool{154: true})
 	require.NoError(t, err)
 	require.EqualValues(t, 177, spread.Account.ID)
 	first.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
@@ -127,15 +127,21 @@ func TestFactoryAcceptanceReserveReopensOnlyAfterProbe(t *testing.T) {
 	require.True(t, due)
 	require.True(t, s.probeAuthorized(target, key.Group, &a[2], true))
 	policy := imageProbePolicy{Enabled: true, Limit: 1, Budget: 200000, Targets: []imageProbeTarget{target}}
+	require.False(t, h.verify(target, gate, policy, time.Now(), func() bool { t.Fatal("expensive probe"); return true }))
+	target.Cost = 25000
+	policy.Targets = []imageProbeTarget{target}
 	require.True(t, h.verify(target, gate, policy, time.Now(), func() bool { return true }))
 	first, err := route()
 	require.NoError(t, err)
 	defer first.ReleaseImagePermit()
+	second, err := route()
+	require.NoError(t, err)
+	defer second.ReleaseImagePermit()
 	_, err = route()
 	require.ErrorIs(t, err, ErrImageRouteExhausted)
 	spent, ok := readImageSpend(filepath.Join(h.dir, reserveFile), time.Now(), reserveLimit, reserveMicros)
 	require.True(t, ok)
-	require.Equal(t, 1, spent.Calls)
+	require.Equal(t, 2, spent.Calls)
 }
 
 func TestFactoryAcceptanceSeparateKeyAndModel(t *testing.T) {

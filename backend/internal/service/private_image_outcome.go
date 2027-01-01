@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -34,6 +35,24 @@ var errImageOriginUncertain = errors.New("image origin outcome unknown; automati
 func holdImageOrigin(c *gin.Context) error {
 	c.Header(OpenAIImagesOutcomeUnknownHeader, "true")
 	return errImageOriginUncertain
+}
+
+// Keep the unknown-delivery contract (including the public error), but
+// do not let a single rejected input poison every other customer's route.
+type imageHTTPHold struct {
+	status int
+	wait   time.Duration
+}
+
+func (*imageHTTPHold) Error() string { return errImageOriginUncertain.Error() }
+func (*imageHTTPHold) Unwrap() error { return errImageOriginUncertain }
+func holdImageHTTP(c *gin.Context, status int, headers ...http.Header) error {
+	c.Header(OpenAIImagesOutcomeUnknownHeader, "true")
+	var delay time.Duration
+	if status == 429 && len(headers) > 0 {
+		delay, _ = parseUpstreamRetryAfterDelay(headers[0], nil)
+	}
+	return &imageHTTPHold{status: status, wait: delay}
 }
 
 func imageDialFailed(err error) bool {
@@ -99,8 +118,12 @@ func orderedImageOutcomeUnknown(status int, body []byte) bool {
 func imageAcceptanceEvidence(body []byte) bool {
 	// A canonical async envelope uses id and task_id for the order we
 	// are already polling. A second ID inside its error/data is different.
-	root := gjson.ParseBytes(body)
-	for _, path := range []string{"", "error", "data", "error.data", "result", "error.result"} {
+	raw := bytes.TrimSpace(body)
+	if len(raw) != 0 && (raw[0] == '{' || raw[0] == '[') && !gjson.ValidBytes(raw) {
+		return true // A truncated envelope cannot prove absence of a charge.
+	}
+	root := gjson.ParseBytes(raw)
+	for _, path := range []string{"", "error", "data", "error.data", "result", "error.result", "metadata", "error.metadata"} {
 		part := root
 		if path != "" {
 			part = root.Get(path)
@@ -108,10 +131,12 @@ func imageAcceptanceEvidence(body []byte) bool {
 		if !part.IsObject() {
 			continue
 		}
-		if path != "" && (part.Get("task_id").Exists() || part.Get("id").Exists()) {
+		if hasDuplicateJSONObjectKeys(part) || (path != "" && (part.Get("task_id").Exists() || part.Get("id").Exists())) {
 			return true
 		}
-		for _, field := range []string{"usage", "job_id", "output", "url", "b64_json", "data.0", "image_url", "accepted", "charged", "billing", "billed_amount_cny", "charged_amount_cny"} {
+		for _, field := range []string{"usage", "job_id", "output", "url", "b64_json", "data.0", "image_url", "accepted",
+			"order_id", "orderId", "receipt", "receipt_id", "transaction_id", "billing_id", "payment_id", "paid",
+			"charged", "billing", "amount_paid", "charged_amount", "billed_amount_cny", "charged_amount_cny"} {
 			v := part.Get(field)
 			if v.Exists() && v.Type != gjson.Null && v.Type != gjson.False && !(v.Type == gjson.Number && v.Float() == 0) {
 				return true

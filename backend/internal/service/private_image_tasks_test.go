@@ -572,7 +572,8 @@ func TestOrderedEdge524(t *testing.T) {
 				require.Equal(t, "true", unknown)
 			}
 			require.Equal(t, 1, o.calls)
-			require.Equal(t, tc.want, saved != nil && saved.NoReceiptTimeout)
+			require.Equal(t, tc.want, saved != nil && saved.ReviewOnly)
+			require.False(t, saved != nil && saved.NoReceiptTimeout)
 		})
 	}
 }
@@ -581,7 +582,7 @@ func TestImage524RejectsAmbiguousTrace(t *testing.T) {
 	for _, trace := range [][]string{
 		{"imgjob_abc"}, {"trace", "imgtask_abc"}, {"trace, 11111111-1111-1111-1111-111111111111"},
 	} {
-		require.False(t, unreceiptedImage524(http.Header{"X-Request-Id": trace}, []byte("timeout")))
+		require.False(t, reviewableImage524(http.Header{"X-Request-Id": trace}, []byte("timeout")))
 	}
 }
 
@@ -597,13 +598,14 @@ func TestImageTransportFailure(t *testing.T) {
 	require.True(t, review)
 	_, review = imageTransportDisposition(434, nil, nil)
 	require.False(t, review)
-	require.True(t, imageTransportFailure(434, h, []byte(`{"error":{"message":"Upstream request failed","type":"upstream_error","code":"server_error"}}`)))
+	require.False(t, imageTransportFailure(434, h, []byte(`{"error":{"message":"Upstream request failed","type":"upstream_error","code":"server_error"}}`)))
 	for _, msg := range []string{`{"error":{"message":"bad gateway","type":"content_policy_violation"}}`, `{"error":{"message":"bad gateway","type":"server_error","type":"server_error"}}`, `{"message":"bad gateway","error":"bad gateway"}`, `{"message":"bad gateway"}{}`} {
 		auto, review := imageTransportDisposition(434, h, []byte(msg))
 		require.False(t, auto || review)
 	}
 	for _, code := range []int{434, 408, 502, 504, 599} {
-		require.True(t, imageTransportFailure(code, h, []byte("Upstream request failed")))
+		require.False(t, imageTransportFailure(code, h, []byte("Upstream request failed")))
+		require.True(t, imageTransportFailure(code, h, []byte("Connection reset by peer")))
 		require.True(t, imageTransportFailure(code, nil, []byte(`{"error":{"message":"Gateway Timeout"}}`)))
 	}
 	for _, code := range []int{200, 202, 302, 400, 401, 403, 404, 409, 422, 429, 524, 600} {
@@ -628,9 +630,10 @@ func TestGatewayRecoveryEvidence(t *testing.T) {
 		require.False(t, a || review)
 	}
 	for _, s := range []int{502, 503, 504, 520} {
-		for _, body := range []string{"", "Upstream service temporarily unavailable"} {
-			a, _ := imageTransportDisposition(s, nil, []byte(body))
-			require.True(t, a)
+		for _, body := range []string{"", "Upstream service temporarily unavailable", "Bad gateway", "upstream request failed"} {
+			a, review := imageTransportDisposition(s, nil, []byte(body))
+			require.False(t, a)
+			require.True(t, review)
 		}
 		for _, body := range []string{"not allowed", "access forbidden", "content_policy_violation", `{"error":"bad gateway","charged":true}`, "unknown", "<html>Gateway Timeout: charged</html>"} {
 			a, _ := imageTransportDisposition(s, nil, []byte(body))

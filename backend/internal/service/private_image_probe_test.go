@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testImageProbeConfig = `{"enabled":true,"daily_limit":4,"daily_max_cny_micros":1000000,"targets":[{"group_id":11,"account_id":31,"host":"relay.example","model":"gpt-image-2","unit_max_cny_micros":200000}]}`
+const testImageProbeConfig = `{"enabled":true,"daily_limit":4,"daily_max_cny_micros":1000000,"targets":[{"group_id":11,"account_id":31,"host":"relay.example","model":"gpt-image-2","unit_max_cny_micros":25000}]}`
 
 func probeFixture(t *testing.T) (*imageCircuits, imageProbePolicy, imageProbeTarget) {
 	t.Helper()
@@ -55,7 +55,7 @@ func TestPrivateImageQuarantineSurvivesRestart(t *testing.T) {
 	_, due = reboot.due(alias, time.Now())
 	require.False(t, due)
 	for _, repair := range []bool{true, false} {
-		permit, overflow, _ := reboot.admit(key, alias.Account, false, time.Now().Add(30*24*time.Hour), true, repair)
+		permit, overflow, _ := reboot.admit(key, target.Account, true, time.Now().Add(30*24*time.Hour), true, repair)
 		require.Nil(t, permit)
 		require.False(t, overflow)
 	}
@@ -66,17 +66,10 @@ func TestPrivateImageQuarantineSurvivesRestart(t *testing.T) {
 	permit.finish(time.Now(), imageHealthy)
 	require.True(t, reboot.verify(target, gate, p, time.Now(), func() bool { return true }))
 	stale.finish(time.Now(), imageUnavailable)
-	// One slot at first, even across two independent gateway instances.
-	for i := range 2 {
-		a, _, _ := h.admit(key, target.Account, false, time.Now(), false, false)
-		require.NotNil(t, a, i)
-		b, _, _ := reboot.admit(key, target.Account, false, time.Now(), false, false)
-		require.Nil(t, b)
-		a.finish(time.Now(), imageHealthy)
-	}
-	a, _, _ := h.admit(key, target.Account, false, time.Now(), false, false)
-	b, _, _ := reboot.admit(key, target.Account, false, time.Now(), false, false)
-	c, _, _ := reboot.admit(key, target.Account, false, time.Now(), false, false)
+	// Two leases are shared across processes even immediately after a probe.
+	a, _, _ := h.admit(key, target.Account, true, time.Now(), false, false)
+	b, _, _ := reboot.admit(key, target.Account, true, time.Now(), false, false)
+	c, _, _ := reboot.admit(key, target.Account, true, time.Now(), false, false)
 	require.NotNil(t, a)
 	require.NotNil(t, b)
 	require.Nil(t, c)
@@ -84,7 +77,7 @@ func TestPrivateImageQuarantineSurvivesRestart(t *testing.T) {
 	b.finish(time.Now(), imageHealthy)
 	gate, due = reboot.due(target, time.Now())
 	require.False(t, due)
-	require.Equal(t, 6*time.Minute, gate.Cooldown)
+	require.Equal(t, 3*time.Minute, gate.Cooldown)
 	require.Zero(t, gate.Ramp)
 }
 
@@ -93,7 +86,7 @@ func TestPrivateImageProbeRampFinishesAndBackoffResets(t *testing.T) {
 	tripTestRoute(t, h, target)
 	g, _ := h.due(target, time.Now())
 	require.True(t, h.verify(target, g, p, time.Now(), func() bool { return true }))
-	for range 5 {
+	for range 2 {
 		a, _, _ := h.admit(target.key(), target.Account, true, time.Now(), false, false)
 		require.NotNil(t, a)
 		a.finish(time.Now(), imageHealthy)
@@ -124,7 +117,7 @@ func TestPrivateImageProbeRaceAndStaleTicket(t *testing.T) {
 		}
 		wg.Wait()
 		require.Equal(t, int64(1), calls.Load())
-		for _, m := range []int{6, 12, 24, 24} {
+		for _, m := range []int{3, 3, 3, 3} {
 			gate, due := h.due(target, time.Now())
 			require.False(t, due)
 			require.Equal(t, time.Duration(m)*time.Minute, gate.Cooldown)
@@ -290,7 +283,7 @@ func TestPrivateImageProbeWorkerUsesIsolatedSlot(t *testing.T) {
 	require.Equal(t, 1, gate.Ramp)
 	s.probeImageRoute(t.Context(), p, target)
 	require.Equal(t, 1, u.calls)
-	require.False(t, validProbeImage([]byte(u.out), out.Bytes()), "an unchanged edit input is not a successful probe")
+	require.False(t, validProbeImage([]byte(u.out), out.Bytes(), nil), "an unchanged edit input is not a successful probe")
 }
 func TestPrivateImageInvalidOrderedGroupDoesNotFallBack(t *testing.T) {
 	group := int64(11)
@@ -361,14 +354,74 @@ func TestPrivateImageRepairReadinessChecksExactAccount(t *testing.T) {
 	a.Schedulable = false
 	require.False(t, ready())
 	a.Schedulable = true
+	// A failure on edits does not take pure text generations offline.
 	tripTestRoute(t, h, target)
+	require.True(t, ready())
+	fault, _, _ := h.admit(target.key(), 31, false, time.Now().Add(-4*time.Minute), false, false)
+	require.NotNil(t, fault)
+	fault.finish(time.Now().Add(-4*time.Minute-time.Second), imageUnavailable)
 	require.False(t, ready())
 	g, _ := h.due(target, time.Now())
 	require.True(t, h.verify(target, g, p, time.Now(), func() bool { return true }))
-	for range 5 {
+	for range 2 {
 		require.False(t, ready())
 		deliver(time.Now())
 	}
 	require.True(t, ready())
-	require.Zero(t, h.state[target.key()].pending)
+	require.Zero(t, h.state[target.key().line(31, false)].pending)
+}
+
+func TestPrivateImageSharedBudgetAndFirstChecks(t *testing.T) {
+	h, p, a := probeFixture(t)
+	b, c := a, a
+	b.Account, b.Host = a.Account+1, "b.example"
+	c.Account, c.Host = a.Account+2, "c.example"
+	p.Targets = []imageProbeTarget{a, b, c}
+	now := time.Now()
+	tripTestRoute(t, h, a)
+	g, due := h.due(a, now)
+	require.True(t, due)
+	require.False(t, h.verify(a, g, p, now, func() bool { return false }))
+	tripTestRoute(t, h, b)
+	tripTestRoute(t, h, c)
+	h = testImagePool(h.dir)
+	require.Equal(t, []imageProbeTarget{b, c, a}, h.pendingChecks(p.Targets, now.Add(4*time.Minute)))
+	for range 3 {
+		require.True(t, p.charge(h.dir, a, now), "no fixed allocation")
+	}
+	require.False(t, p.charge(h.dir, b, now))
+	spent, ok := readImageSpend(filepath.Join(h.dir, "probe-budget.json"), now, 4, 1000000)
+	require.True(t, ok)
+	require.Equal(t, 4, spent.Calls)
+	require.EqualValues(t, 100000, spent.Micros)
+	require.True(t, p.charge(h.dir, c, now.Add(24*time.Hour)))
+}
+
+func TestPrivateImageProbeHonorsPriorSpendAndUnitCost(t *testing.T) {
+	h, p, a := probeFixture(t)
+	now := time.Now()
+	path := filepath.Join(h.dir, "probe-budget.json")
+	require.True(t, reserveImageSpend(path, now, 75000, 4, 1000000, 4, 1000000))
+	require.True(t, p.charge(h.dir, a, now))
+	require.False(t, p.charge(h.dir, a, now))
+	a.Cost++
+	p.Targets = []imageProbeTarget{a}
+	require.False(t, p.charge(h.dir, a, now.Add(24*time.Hour)))
+}
+
+func TestPrivateImageNewOutageGetsFirstCheckBeforeRetry(t *testing.T) {
+	h, p, a := probeFixture(t)
+	b := a
+	b.Account, b.Host = 32, "b.example"
+	p.Targets = []imageProbeTarget{a, b}
+	for _, target := range p.Targets {
+		tripTestRoute(t, h, target)
+		g, due := h.due(target, time.Now())
+		require.True(t, due)
+		require.Equal(t, target == b, h.verify(target, g, p, time.Now(), func() bool { return target == b }))
+	}
+	// b recovered, then encountered a distinct incident. a is waiting for a retry.
+	tripTestRoute(t, h, b)
+	h = testImagePool(h.dir)
+	require.Equal(t, []imageProbeTarget{b, a}, h.pendingChecks(p.Targets, time.Now().Add(5*time.Minute)))
 }

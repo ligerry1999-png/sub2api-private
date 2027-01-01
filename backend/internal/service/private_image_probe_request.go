@@ -7,9 +7,11 @@ import (
 	"image"
 	_ "image/jpeg"
 	"image/png"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -17,6 +19,8 @@ import (
 )
 
 type privateImageProbeKey struct{}
+
+const imageProbeGray = 192
 
 // Construct a fresh request without a user, job ID, incoming headers,
 // conversation or original assets. The edit input is a synthetic gray square.
@@ -39,7 +43,7 @@ func imageProbeBody(model string, edit bool) (string, string, []byte, error) {
 	}
 	img := image.NewGray(image.Rect(0, 0, 1024, 1024))
 	for i := range img.Pix {
-		img.Pix[i] = 192
+		img.Pix[i] = imageProbeGray
 	}
 	if err = png.Encode(part, img); err != nil {
 		return "", "", nil, err
@@ -82,21 +86,70 @@ func (s *OpenAIGatewayService) sendImageProbe(ctx context.Context, g *Group, a *
 		}
 		source = parsed.Uploads[0].Data
 	}
-	return validProbeImage(out.Body.Bytes(), source)
+	// Unlike user jobs, probes have no public delivery directory. If the
+	// account did not already attempt URL backfill, read the returned image
+	// once through the normal protected downloader. Never repeat the POST.
+	var fetch func(string) ([]byte, error)
+	if !ImagesURLToB64JSONEnabled(a) {
+		fetch = func(u string) ([]byte, error) {
+			raw, err := s.fetchImageURLAttempts(ctx, a, u, 1)
+			slog.Info("image_probe_url_download", "account_id", a.ID, "downloaded", err == nil)
+			return raw, err
+		}
+	}
+	return validProbeImage(out.Body.Bytes(), source, fetch) && ctx.Err() == nil
 }
 
-func validProbeImage(body, source []byte) bool {
-	if !json.Valid(body) || gjson.GetBytes(body, "error").Exists() || len(gjson.GetBytes(body, "data").Array()) != 1 {
+func validProbeImage(body, source []byte, fetch func(string) ([]byte, error)) bool {
+	if !json.Valid(body) {
 		return false
 	}
-	raw, err := decodeOpenAIImageResultBase64(gjson.GetBytes(body, "data.0.b64_json").String())
+	obj := gjson.ParseBytes(body)
+	data := obj.Get("data")
+	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("error").Exists() || !data.IsArray() || len(data.Array()) != 1 {
+		return false
+	}
+	item := data.Get("0")
+	if !item.IsObject() || hasDuplicateJSONObjectKeys(item) || item.Get("error").Exists() {
+		return false
+	}
+	var raw []byte
+	var err error
+	if encoded := item.Get("b64_json"); encoded.Exists() {
+		raw, err = decodeOpenAIImageResultBase64(encoded.String())
+	} else if u := item.Get("url"); fetch != nil && u.Type == gjson.String {
+		link, parseErr := url.Parse(u.Str)
+		if parseErr != nil || link.Scheme != "https" || link.User != nil || link.Hostname() == "" {
+			return false
+		}
+		raw, err = fetch(u.Str)
+	} else {
+		return false
+	}
 	if err != nil || bytes.Equal(raw, source) || len(raw) > openAIImageMaxDownloadBytes {
 		return false
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || cfg.Width != 1024 || cfg.Height != 1024 {
+	// Some 1K routes normalize total pixels and deliver 1254x1254. Check
+	// actual dimensions before allocating a decoder. Never accept a thumbnail.
+	if err != nil || cfg.Width != cfg.Height || cfg.Width < 1024 || cfg.Width > 1536 {
+		slog.Warn("image_probe_invalid_dimensions", "width", cfg.Width, "height", cfg.Height)
 		return false
 	}
-	_, _, err = image.Decode(bytes.NewReader(raw))
-	return err == nil
+	result, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil || len(source) == 0 {
+		return err == nil
+	}
+	// The only edit probe is a solid gray square. Transcoding, changing
+	// compression or resizing that square is not proof of image generation.
+	const gray = imageProbeGray * 0x101
+	for y := range cfg.Height {
+		for x := range cfg.Width {
+			r, g, b, a := result.At(x, y).RGBA()
+			if a != 0xffff || r != gray || g != gray || b != gray {
+				return true
+			}
+		}
+	}
+	return false
 }

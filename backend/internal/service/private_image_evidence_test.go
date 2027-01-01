@@ -25,6 +25,10 @@ func TestOrderedImageConflictingEvidence(t *testing.T) {
 		{"delivered", 503, `{"error":{"message":"no available compatible accounts"},"data":{"url":"https://example.test/image.png"}}`},
 		{"accepted", 503, `{"error":{"message":"no available compatible accounts"},"data":{"accepted":true}}`},
 		{"amount", 503, `{"error":{"message":"no available compatible accounts"},"charged_amount_cny":0.1}`},
+		{"order in error", 503, `{"error":{"code":"no_available_accounts","data":{"order_id":"ord-1"}}}`},
+		{"processing", 503, `{"status":"processing","error":{"message":"no available compatible accounts"}}`},
+		{"conflicting flags", 503, `{"charged":false,"charged":true,"error":{"code":"no_available_accounts"}}`},
+		{"same key inside error", 503, `{"error":{"charged":true,"charged":false,"code":"no_available_accounts"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := &originScenario{t: t, postStatus: tc.code, responses: []string{tc.body}}
@@ -32,6 +36,22 @@ func TestOrderedImageConflictingEvidence(t *testing.T) {
 			require.ErrorIs(t, err, errImageOriginUncertain)
 			require.Equal(t, "true", unknown)
 			require.False(t, ConfirmedImageRejection(&UpstreamFailoverError{StatusCode: tc.code, ResponseBody: []byte(tc.body)}))
+		})
+	}
+}
+
+func TestPrivateImageOrderHeadersVetoAllPurchases(t *testing.T) {
+	for _, key := range []string{"X-Order-ID", "X-Amount-Paid", "X-Charged", "X-Billing-ID", "X-Receipt-ID", "X-Transaction-ID"} {
+		t.Run(key, func(t *testing.T) {
+			h := make(http.Header)
+			h.Set(key, "paid123")
+			require.False(t, ConfirmedImageRejection(&UpstreamFailoverError{StatusCode: 503, ResponseHeaders: h,
+				ResponseBody: []byte(`{"error":{"code":"no_available_accounts"}}`)}))
+			require.False(t, ReviewableImage400(h, []byte("Bad Request")))
+			automatic, review := classifyImage524(h, []byte("timeout"), ImageOriginReceipt{}, true)
+			require.False(t, automatic || review)
+			automatic, review = imageTransportDisposition(502, h, []byte("bad gateway"))
+			require.False(t, automatic || review)
 		})
 	}
 }

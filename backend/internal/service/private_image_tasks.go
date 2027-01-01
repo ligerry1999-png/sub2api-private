@@ -32,6 +32,7 @@ var (
 type ImageOriginReceipt struct {
 	Host             string    `json:"host,omitempty"`
 	ChargeEvidence   bool      `json:"charge_evidence,omitempty"`
+	ReviewStatus     int       `json:"review_status,omitempty"`
 	ReviewOnly       bool      `json:"review_only,omitempty"`
 	TransportFailure bool      `json:"transport_failure,omitempty"`
 	NoReceiptTimeout bool      `json:"no_receipt_timeout,omitempty"`
@@ -164,7 +165,7 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 			expired := receipt
 			expired.NoReceiptTimeout = true
 			_ = j.store(&expired)
-			return nil, holdImageOrigin(c)
+			return nil, holdImageHTTP(c, http.StatusRequestTimeout)
 		}
 		return nil, err
 	}
@@ -200,6 +201,14 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusAccepted {
 			return nil, holdImageOrigin(c)
 		}
+		if resp.StatusCode == 400 && j.save != nil && ReviewableImage400(resp.Header, raw) {
+			// The journal compares the prior receipt to the persisted copy.
+			// Mutating it in place would discard the manual review evidence.
+			review := receipt
+			review.ReviewOnly, review.ReviewStatus = true, 400
+			_ = j.store(&review)
+			return nil, holdImageHTTP(c, 400)
+		}
 		automatic, review := imageTransportDisposition(resp.StatusCode, resp.Header, raw)
 		if readErr == nil && (automatic || review) {
 			failure := receipt
@@ -208,11 +217,11 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 			logger.FromContext(ctx).Info("openai.images.transport_failure",
 				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
 				zap.Int("upstream_status", resp.StatusCode), zap.Bool("recorded", recorded))
-			return nil, holdImageOrigin(c)
+			return nil, holdImageHTTP(c, resp.StatusCode, resp.Header)
 		}
 		if resp.StatusCode == 524 && readErr == nil {
-			eligible := unreceiptedImage524(resp.Header, raw)
-			review := !eligible && reviewImage524(resp.Header, raw)
+			_, scoped := ctx.Value(imageHealthKey{}).(imageHealthScope)
+			eligible, review := classifyImage524(resp.Header, raw, receipt, scoped)
 			recorded := false
 			if eligible || review {
 				expired := receipt
@@ -221,7 +230,8 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 			}
 			logger.FromContext(ctx).Info("openai.images.edge_timeout",
 				zap.String("image_job_id", safeImageJobID(c)), zap.Int64("account_id", account.ID),
-				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("review", review), zap.Bool("recorded", recorded))
+				zap.Int("body_bytes", len(raw)), zap.Bool("unreceipted", eligible), zap.Bool("review", review),
+				zap.Bool("structured_524", len(raw) <= 4096 && gjson.GetBytes(raw, "cloudflare_error").Type == gjson.True), zap.Bool("recorded", recorded))
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return resp, nil
@@ -275,7 +285,7 @@ func image524NoEvidence(h http.Header, raw []byte) bool {
 	return true
 }
 
-func unreceiptedImage524(h http.Header, raw []byte) bool {
+func reviewableImage524(h http.Header, raw []byte) bool {
 	if !image524NoEvidence(h, raw) {
 		return false
 	}
@@ -306,37 +316,55 @@ func unreceiptedImage524(h http.Header, raw []byte) bool {
 
 // Only recognize tightly bounded, complete timeout envelopes. A Cloudflare
 // trace and byte count alone say nothing about billing or acceptance.
-func reviewImage524(h http.Header, raw []byte) bool {
+func classifyImage524(h http.Header, raw []byte, origin ImageOriginReceipt, scoped bool) (automatic, review bool) {
+	if origin.TaskID != "" || origin.ChargeEvidence || origin.Finalizing || origin.ReviewOnly {
+		return false, false
+	}
+	if reviewableImage524(h, raw) {
+		// A plain timeout, a number or an HTML page lacks the binding
+		// required for an automatic purchase, even on a new order.
+		return false, true
+	}
 	ids := h.Values("CF-Ray")
 	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) || len(raw) > 4096 || !json.Valid(raw) || !image524NoEvidence(h, raw) {
-		return false
+		return false, false
 	}
 	if text, ok := transportMessage(raw, true); ok {
 		switch text {
 		case "gateway timeout", "upstream timeout", "a timeout occurred", "upstream timed out":
-			return true
+			return false, true
 		}
 	}
 	obj := gjson.ParseBytes(raw)
-	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("status").Raw != "524" || !strings.EqualFold(obj.Get("title").String(), "A timeout occurred") {
-		return false
+	if !obj.IsObject() || hasDuplicateJSONObjectKeys(obj) || obj.Get("status").Raw != "524" {
+		return false, false
+	}
+	if obj.Get("cloudflare_error").Exists() {
+		// Only a new request bound to both the original task and page
+		// can enter the existing no-receipt timeout path. Never reinterpret
+		// a previously stored manual/unknown receipt based on its size.
+		matched := structuredImage524(h, obj.Map(), origin)
+		return scoped && matched, !scoped && matched
+	}
+	if !strings.EqualFold(obj.Get("title").String(), "A timeout occurred") {
+		return false, false
 	}
 	for k, v := range obj.Map() {
 		switch k {
 		case "status", "title":
 		case "type":
 			if v.String() != "https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-524/" {
-				return false
+				return false, false
 			}
 		case "detail":
 			if !strings.EqualFold(v.String(), "The origin web server timed out responding to this request.") {
-				return false
+				return false, false
 			}
 		default:
-			return false
+			return false, false
 		}
 	}
-	return true
+	return false, true
 }
 
 // Full matches reject extra fields and duplicate keys, even when the last key looks safe.

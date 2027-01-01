@@ -11,6 +11,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/securityaudit"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -99,7 +100,26 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
-	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, requestModel, parsed.ModerationBody()); decision != nil && !decision.AllowNextStage {
+	audit := func() *securityaudit.Decision {
+		return h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIImages, requestModel, parsed.ModerationBody())
+	}
+	decision := audit()
+	if decision != nil && !decision.AllowNextStage && decision.Kind == securityaudit.DecisionUnavailable && h.imageJobStore != nil {
+		// Only an internal factory job may wait here. No generation/user
+		// lease, billing request, or provider call has happened yet.
+		value, found := h.imageJobStore.originTickets.Load(c.GetHeader(imageOriginHeader))
+		id, valid := value.(string)
+		if found && valid && id != "" && id == c.GetHeader("X-Sub2API-Image-Job-ID") {
+			if job, ok := h.imageJobStore.get(id); ok && job.TaskScope != "" && job.Origin == nil && len(job.Visits) == 0 {
+				decision = recheckImageAudit(c.Request.Context(), decision, audit, 15*time.Second)
+				if decision.Kind == securityaudit.DecisionUnavailable && !decision.AllowNextStage {
+					h.errorResponse(c, http.StatusUnprocessableEntity, "image_check_unavailable", "Image review service unavailable before generation")
+					return
+				}
+			}
+		}
+	}
+	if decision != nil && !decision.AllowNextStage {
 		h.openAISecurityAuditError(c, decision)
 		return
 	}

@@ -49,7 +49,7 @@ func TestPrivateImageBurstAndFaultIsolation(t *testing.T) {
 	require.Equal(t, map[int64]int{31: 1, 32: 1, 33: 3}, counts)
 	next, e := selectOne(ctx)
 	require.NoError(t, e)
-	require.Equal(t, int64(32), next.Account.ID)
+	require.Equal(t, int64(31), next.Account.ID)
 	next.ReleaseImagePermit()
 	// Polling a saved origin never consumes the new-generation probe.
 	ctx = context.WithValue(ctx, originJournalKey{}, imageOriginJournal{previous: &ImageOriginReceipt{AccountID: 31}})
@@ -57,7 +57,7 @@ func TestPrivateImageBurstAndFaultIsolation(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, int64(31), read.Account.ID)
 	read.ReportOrderedImage(&OpenAIForwardResult{ImageCount: 1}, nil)
-	require.True(t, h.state[imagePoolKey{31, "m"}].Until.After(time.Now()))
+	require.Zero(t, h.state[imagePoolKey{31, "m"}].Until)
 }
 
 func TestPrivateImageNoCustomerProbeAndStaleSuccess(t *testing.T) {
