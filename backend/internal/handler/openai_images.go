@@ -107,8 +107,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	if decision != nil && !decision.AllowNextStage && decision.Kind == securityaudit.DecisionUnavailable && h.imageJobStore != nil {
 		// Only an internal factory job may wait here. No generation/user
 		// lease, billing request, or provider call has happened yet.
-		if id, ok := h.imageJobStore.originTickets.Load(c.GetHeader(imageOriginHeader)); ok && id == c.GetHeader("X-Sub2API-Image-Job-ID") {
-			if job, ok := h.imageJobStore.get(id.(string)); ok && job.TaskScope != "" && job.Origin == nil && len(job.Visits) == 0 {
+		value, found := h.imageJobStore.originTickets.Load(c.GetHeader(imageOriginHeader))
+		id, valid := value.(string)
+		if found && valid && id != "" && id == c.GetHeader("X-Sub2API-Image-Job-ID") {
+			if job, ok := h.imageJobStore.get(id); ok && job.TaskScope != "" && job.Origin == nil && len(job.Visits) == 0 {
 				decision = recheckImageAudit(c.Request.Context(), decision, audit, 15*time.Second)
 				if decision.Kind == securityaudit.DecisionUnavailable && !decision.AllowNextStage {
 					h.errorResponse(c, http.StatusUnprocessableEntity, "image_check_unavailable", "Image review service unavailable before generation")
