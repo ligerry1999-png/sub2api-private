@@ -134,6 +134,44 @@ func TestImageRepairAdmission(t *testing.T) {
 	require.NotContains(t, h.imageJobPayload(nil, parent), "repair_declined_id")
 	require.True(t, s.markFailed(childID, time.Now(), 503, orderedImageRejectedBody, openAIImageJobErrorUnavailable, false))
 	require.Equal(t, childID, h.imageJobPayload(nil, parent)["repair_declined_id"])
+	// A later receipt blocks a new purchase, never a GET of our own child.
+	for _, signal := range []func(*openAIImageJob){
+		func(j *openAIImageJob) { j.Origin.ChargeEvidence = true },
+		func(j *openAIImageJob) { j.Origin.TaskID = "accepted" },
+		func(j *openAIImageJob) { j.Origin.Finalizing = true },
+		func(j *openAIImageJob) { j.ResultBytes = 100 },
+	} {
+		prior := cloneOpenAIImageJob(parent)
+		signal(prior)
+		payload := h.imageJobPayload(nil, prior)
+		require.Equal(t, childID, payload["repair_job_id"])
+		require.Equal(t, true, payload["has_delivery_evidence"])
+		require.Equal(t, "lookup_only", payload["repair_disposition"])
+		require.Equal(t, strings.Repeat("a", 32), payload["repair_page_scope"])
+		for _, k := range []string{"repair_direct_allowed", "repair_declined_id", "repair_max_cny_micros", "origin"} {
+			require.NotContains(t, payload, k)
+		}
+	}
+	for _, change := range []func(*openAIImageJob){
+		func(c *openAIImageJob) { c.UserID++ },
+		func(c *openAIImageJob) { c.APIKeyID++ },
+		func(c *openAIImageJob) { c.RepairOf = "other" },
+		func(c *openAIImageJob) { c.RequestHash = "other" },
+		func(c *openAIImageJob) { c.PageScope = "other" },
+		func(c *openAIImageJob) { c.Model = "other" },
+		func(c *openAIImageJob) { c.Endpoint = "other" },
+	} {
+		require.NoError(t, s.update(childID, change))
+		blocked := h.imageJobPayload(nil, parent)
+		require.NotContains(t, blocked, "repair_job_id")
+		require.NotContains(t, blocked, "repair_direct_allowed")
+		require.NotContains(t, blocked, "repair_max_cny_micros")
+		require.Equal(t, 409, submit(11, "450000").Code)
+		require.NoError(t, s.update(childID, func(c *openAIImageJob) {
+			c.UserID, c.APIKeyID, c.RepairOf = parent.UserID, parent.APIKeyID, parent.ID
+			c.RequestHash, c.PageScope, c.Model, c.Endpoint = parent.RequestHash, parent.PageScope, parent.Model, parent.Endpoint
+		}))
+	}
 	for _, change := range []func(*openAIImageJob){
 		func(c *openAIImageJob) { c.Origin = &service.ImageOriginReceipt{AccountID: 3, Host: "three"} },
 		func(c *openAIImageJob) { c.RequestHash = "other" },

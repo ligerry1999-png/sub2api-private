@@ -98,7 +98,20 @@ func (h *OpenAIGatewayHandler) imageRepairTarget(c *gin.Context, job *openAIImag
 	return h.gatewayService.ImageRepairTarget(ctx, key, rule.Group, rule.Account, rule.Model, op, tier)
 }
 
+// Identifying an existing child for a GET is independent of authorizing a new purchase.
+func sameImageRepair(parent, child *openAIImageJob) bool {
+	return child.ID == repairID(parent) && child.RepairOf == parent.ID &&
+		child.UserID == parent.UserID && child.APIKeyID == parent.APIKeyID &&
+		parent.PageScope != "" && child.PageScope == parent.PageScope &&
+		parent.RequestHash != "" && child.RequestHash == parent.RequestHash &&
+		child.Endpoint == parent.Endpoint && child.Model == parent.Model
+}
+
 func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, job *openAIImageJob) {
+	receipt := job.ResultBytes > 0 || (job.Origin != nil && (job.Origin.ChargeEvidence || job.Origin.TaskID != "" || job.Origin.Finalizing))
+	if receipt && job.PageScope != "" && job.Status == openAIImageJobStatusFailed {
+		payload["has_delivery_evidence"] = true
+	}
 	if job.RepairOf != "" {
 		payload["repair_of"] = job.RepairOf
 		return
@@ -114,8 +127,22 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 	if !review400 && job.ErrorType != openAIImageJobErrorDelivery {
 		return
 	}
-	// A lost response or a known receipt must not unlock an independent paid POST.
-	if job.Origin == nil || job.ResultBytes > 0 || job.Origin.ChargeEvidence || job.Origin.TaskID != "" || job.Origin.Finalizing || (!review400 && !job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
+	scope := job.PageScope
+	if !job.SingleImage || len(scope) < 32 || !pageScopePattern.MatchString(scope[len(scope)-32:]) {
+		payload["repair_disposition"] = "lookup_only"
+		return
+	}
+	payload["repair_page_scope"] = scope[len(scope)-32:]
+	child, exists := h.imageJobStore.get(repairID(job))
+	if exists {
+		if !sameImageRepair(job, child) {
+			payload["repair_disposition"] = "lookup_only"
+			return
+		}
+		payload["repair_job_id"] = child.ID
+	}
+	// A later receipt protects the existing order without hiding the child.
+	if job.Origin == nil || receipt || (!review400 && !job.Origin.NoReceiptTimeout && !job.Origin.TransportFailure && !job.Origin.ReviewOnly) {
 		payload["repair_disposition"] = "lookup_only"
 		return
 	}
@@ -129,20 +156,11 @@ func (h *OpenAIGatewayHandler) addRepairStatus(c *gin.Context, payload gin.H, jo
 	} else {
 		payload["repair_disposition"] = "timeout"
 	}
-	if !job.SingleImage || job.PageScope == "" {
-		payload["repair_disposition"] = "lookup_only"
-		return
-	}
-	if scope := job.PageScope; len(scope) >= 32 && pageScopePattern.MatchString(scope[len(scope)-32:]) {
-		payload["repair_page_scope"] = scope[len(scope)-32:]
-	}
-	if child, ok := h.imageJobStore.get(repairID(job)); ok && child.RepairOf == job.ID && child.APIKeyID == job.APIKeyID && child.UserID == job.UserID {
-		payload["repair_job_id"] = child.ID
+	if exists {
 		// A retry is still the same purchase. Only this exact terminal
 		// gateway rejection with an empty origin journal releases the next
 		// provider. A missing child or a bare 503 is never sufficient.
-		if child.Status == openAIImageJobStatusFailed && child.Origin == nil && child.ResultBytes == 0 && child.PageScope == job.PageScope &&
-			child.RequestHash == job.RequestHash && child.RequestHash != "" && child.Model == job.Model && child.Endpoint == job.Endpoint &&
+		if child.Status == openAIImageJobStatusFailed && child.Origin == nil && child.ResultBytes == 0 &&
 			child.ErrorType == openAIImageJobErrorUnavailable && child.HTTPStatus == http.StatusServiceUnavailable &&
 			child.Retryable != nil && !*child.Retryable && child.Error == orderedImageRejectedBody {
 			payload["repair_declined_id"] = child.ID
@@ -171,7 +189,11 @@ func (h *OpenAIGatewayHandler) RepairImageJob(c *gin.Context) {
 	}
 	id := repairID(parent)
 	store := h.imageJobStore
-	if old, exists := store.get(id); exists && old.RepairOf == parent.ID && old.APIKeyID == key.ID && old.UserID == parent.UserID {
+	if old, exists := store.get(id); exists {
+		if !sameImageRepair(parent, old) {
+			c.Status(http.StatusConflict)
+			return
+		}
 		c.JSON(http.StatusAccepted, h.imageJobPayload(c, old))
 		return
 	}
