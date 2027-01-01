@@ -34,6 +34,7 @@ type ImageOriginReceipt struct {
 	ChargeEvidence   bool      `json:"charge_evidence,omitempty"`
 	ReviewStatus     int       `json:"review_status,omitempty"`
 	ReviewOnly       bool      `json:"review_only,omitempty"`
+	TextOnly         bool      `json:"text_only,omitempty"`
 	TransportFailure bool      `json:"transport_failure,omitempty"`
 	NoReceiptTimeout bool      `json:"no_receipt_timeout,omitempty"`
 	AccountID        int64     `json:"account_id"`
@@ -201,6 +202,19 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 		if resp.StatusCode == http.StatusAccepted {
 			return nil, holdImageOrigin(c)
 		}
+		if resp.StatusCode == http.StatusBadRequest && readErr == nil && location == "" && j.save != nil &&
+			ctx.Value(textOnlyImageOriginKey{}) == true && textOnlyImageReply(resp, raw) {
+			// Keep only the verified signal, never the upstream's free-form text.
+			failed := receipt
+			failed.TextOnly = true
+			if j.store(&failed) != nil {
+				return nil, holdImageHTTP(c, http.StatusBadRequest)
+			}
+			reply := &OpenAIImagesUpstreamError{StatusCode: http.StatusBadRequest, ErrorType: "invalid_request_error",
+				Code: "upstream_text_reply", Message: "Upstream returned text without an image"}
+			writeOpenAIImagesUpstreamErrorResponse(c, reply)
+			return nil, reply
+		}
 		if resp.StatusCode == 400 && j.save != nil && ReviewableImage400(resp.Header, raw) {
 			// The journal compares the prior receipt to the persisted copy.
 			// Mutating it in place would discard the manual review evidence.
@@ -256,9 +270,9 @@ func (s *OpenAIGatewayService) requestImageOrigin(ctx context.Context, c *gin.Co
 	return s.pollImageOrigin(ctx, c, account, req, proxyURL, root, accepted, resp.Header)
 }
 
-// A 524 still means unknown delivery. A Ray ID identifies an edge response,
-// never a task or a refund. Only the delayed, budgeted repair may use this hint.
-func image524NoEvidence(h http.Header, raw []byte) bool {
+// A transport trace alone does not authorize a new purchase. The original
+// status and body have their own strict allowlist for each failure type.
+func imageNoReceiptEvidence(h http.Header, raw []byte) bool {
 	// A transport trace can accompany a timeout. Only ledger identifiers
 	// or actual task references are evidence of a possible receipt.
 	traces := h.Values("X-Request-Id")
@@ -286,7 +300,7 @@ func image524NoEvidence(h http.Header, raw []byte) bool {
 }
 
 func reviewableImage524(h http.Header, raw []byte) bool {
-	if !image524NoEvidence(h, raw) {
+	if !imageNoReceiptEvidence(h, raw) {
 		return false
 	}
 	text := strings.ToLower(strings.TrimSpace(string(raw)))
@@ -326,7 +340,7 @@ func classifyImage524(h http.Header, raw []byte, origin ImageOriginReceipt, scop
 		return false, true
 	}
 	ids := h.Values("CF-Ray")
-	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) || len(raw) > 4096 || !json.Valid(raw) || !image524NoEvidence(h, raw) {
+	if len(ids) != 1 || !imageRayID.MatchString(ids[0]) || len(raw) > 4096 || !json.Valid(raw) || !imageNoReceiptEvidence(h, raw) {
 		return false, false
 	}
 	if text, ok := transportMessage(raw, true); ok {

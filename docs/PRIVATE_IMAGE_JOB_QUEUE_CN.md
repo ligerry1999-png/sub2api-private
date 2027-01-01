@@ -101,6 +101,8 @@
 
 - `repair_disposition=timeout` 表示无回执超时。对于新 524，必须先核对完整结构化 17 字段、响应头、站点、时间、Ray 和页及原任务绑定，没有受理、图片或扣费信号。旧 CallAI 记录只有状态、耗时和长度，不能倒推已满足条件。笼统 524 只供复核。
 - `transport_failure` 仅在 `allow_transport_failure=true` 且有明确传输故障证据时允许报价。普通 Bad Gateway、空的 502/503 和模糊报错不自动放开。已受理、结果或结算冲突保持 `lookup_only`。
+- `text_only` 只适用于启用补图后创建、绑定任务和页面的单图原单。上游首次提交返回 HTTP 400 和完整 JSON，`error` 仅有 `type=invalid_request_error`、`code=upstream_text_reply` 与字符串 `message`，措辞须明确为收到角色参考图后要求补充文字，或当前对话不能生图但可完善分镜或提示词。审核、拒绝、链接、受理、计费、冲突或不完整证据均不放行。原单仍返回 `invalid_request`、`400` 和 `retryable=false`，仅保存脱敏错误和核验标志。仅凭旧日志、历史错误或已排队旧单不能获得该资格。
+- 上述情况都按原单和页摘要复用一次补单。多页共用任务摘要统计故障，分别核对各自的补单、访问过的站点及预算。重试已受理的补单只返回原编号。
 - 未归类的 400 可给出 `manual_review` 及 `repair_review_reason=unclassified_input`。审核拒绝不可换站。人工复核不能绕过原单证据、并发、权限和预算。
 - 应用须两次读到同一有效故障且相隔至少 60 秒，提交前复核。以原单和补单的真实受理证据决定下一步，预留不能证明原站没有扣费。
 

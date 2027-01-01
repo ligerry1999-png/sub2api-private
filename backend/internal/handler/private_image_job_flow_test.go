@@ -290,6 +290,12 @@ func TestImageRepairThroughGateway(t *testing.T) {
 
 func TestFactoryManagedRepairThroughGateway(t *testing.T) {
 	checkRepairsThroughGateway(t, true)
+	t.Run("text only generation", func(t *testing.T) {
+		runImageRepairThroughGateway(t, true, 400, "generation", `{"error":{"code":"upstream_text_reply","type":"invalid_request_error","message":"我目前无法在此对话中直接生成或编辑图片，但可以帮你完善这张漫画的分镜设计和生图提示词。第一格，清晨，第二格，午后。"}}`, http.Header{"Content-Type": {"application/json"}})
+	})
+	t.Run("text only edit", func(t *testing.T) {
+		runImageRepairThroughGateway(t, true, 400, "edit", `{"error":{"type":"invalid_request_error","message":"已收到角色参考图。我会保留角色的标志性特征。目前剧本的两句文案还是空白。请补充： **上半格文字：**？ **下半格文字：**？ 收到后即可按要求生成 3:4 漫画。","code":"upstream_text_reply"}}`, http.Header{"Content-Type": {"application/json; charset=utf-8"}})
+	})
 	t.Run("unclassified input keeps review evidence through queue", func(t *testing.T) {
 		runImageRepairThroughGateway(t, true, 400, "generation", `{"error":{"type":"invalid_request_error","message":"bad request"}}`, http.Header{"Content-Type": {"application/json"}})
 	})
@@ -429,7 +435,18 @@ func runImageRepairThroughGateway(t *testing.T, managed bool, statusCode int, op
 	}
 	status := call("GET", base+id, "", 200)
 	require.Equal(t, "failed", status.Get("status").String())
-	if statusCode == 400 || (statusCode == 524 && timeoutHeader.Get("Retry-After") == "") {
+	textOnly := statusCode == 400 && gjson.Get(timeoutBody, "error.code").String() == "upstream_text_reply"
+	if textOnly {
+		require.Equal(t, "text_only", status.Get("repair_disposition").String(), status.Raw)
+		require.Equal(t, "invalid_request", status.Get("error_type").String())
+		require.Equal(t, int64(400), status.Get("http_status").Int())
+		require.Equal(t, gjson.False, status.Get("retryable").Type)
+		require.Equal(t, gjson.String, status.Get("error").Type)
+		require.Equal(t, `{"error":{"code":"upstream_text_reply","message":"Upstream returned text without an image","type":"invalid_request_error"}}`, status.Get("error").String())
+		require.False(t, status.Get("has_delivery_evidence").Exists())
+		require.NotContains(t, status.Raw, "角色参考图")
+		require.NotContains(t, status.Raw, "分镜设计")
+	} else if statusCode == 400 || (statusCode == 524 && timeoutHeader.Get("Retry-After") == "") {
 		if statusCode == 400 {
 			require.Equal(t, "unclassified_input", status.Get("repair_review_reason").String(), status.Raw)
 		}
@@ -462,6 +479,10 @@ func runImageRepairThroughGateway(t *testing.T, managed bool, statusCode int, op
 			t.Setenv("PRIVATE_IMAGE_ROUTING", strings.Replace(raw, original, mismatch, 1))
 			offer := call("GET", base+id, "", 200)
 			require.True(t, offer.Get("repair_direct_allowed").Bool(), offer.Raw)
+			if textOnly {
+				require.Equal(t, "text_only", offer.Get("repair_disposition").String())
+				require.Equal(t, strings.Repeat("f", 32), offer.Get("repair_page_scope").String())
+			}
 			require.False(t, offer.Get("repair_max_cny_micros").Exists())
 			call("POST", base+id+"/repair", cost, 409)
 			_, err := store.readRequest(id)
@@ -474,7 +495,9 @@ func runImageRepairThroughGateway(t *testing.T, managed bool, statusCode int, op
 	child := call("GET", base+id, "", 200).Get("repair_job_id").String()
 	require.NotEmpty(t, child)
 	if edit {
-		require.Equal(t, "transport_failure", status.Get("repair_disposition").String())
+		if !textOnly {
+			require.Equal(t, "transport_failure", status.Get("repair_disposition").String())
+		}
 		saved, err := store.readRequest(child)
 		require.NoError(t, err)
 		require.Equal(t, "/v1/images/edits", saved.Endpoint)
